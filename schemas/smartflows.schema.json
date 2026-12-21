@@ -30,7 +30,8 @@
           },
           "effort": {
             "type": "string",
-            "enum": ["low", "medium", "high"]
+            "enum": ["low", "medium", "high"],
+            "default": "medium"
           },
           "requireSubscriptionAuth": {
             "type": "boolean",

@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url'
 import { loadProjectConfig, saveProjectConfig } from '../engine/configLoader'
 import { getSmartFlowsHomeDir, writeTextAtomic } from '../engine/utils'
 import type { PresetName } from '../schemas/config'
-import { getPresetTemplate } from '../schemas/presets'
 import { ProjectsRegistry } from '../server/projectsRegistry'
 
 export interface GlobalInstallOptions {
@@ -159,11 +158,15 @@ export function runProjectInit(opts: ProjectInitOptions): {
   let createdConfig = false
 
   if (!existing.existsOnDisk || opts.overwrite) {
-    const tpl = getPresetTemplate(opts.preset ?? 'plan-standard')
-    if (opts.leanPr) {
-      tpl.git.ignoreIntermediateArtifacts = true
+    const rawConfig: Record<string, unknown> = {
+      $schema: './schemas/smartflows.schema.json',
+      version: 1,
+      preset: opts.preset ?? 'plan-standard'
     }
-    saveProjectConfig(repoRoot, tpl)
+    if (opts.leanPr) {
+      rawConfig.git = { ignoreIntermediateArtifacts: true }
+    }
+    saveProjectConfig(repoRoot, rawConfig)
     createdConfig = true
   }
 

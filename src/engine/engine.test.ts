@@ -71,6 +71,34 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
     expect(cfg.planning.masterReviewPasses[0]?.id).toBe('custom-only')
     // Unspecified slots keep preset defaults
     expect(cfg.planning.crossReview.reviewsPerSuggestion).toBe('all-peers')
+    // plan-deep sets effort to high by default
+    expect(cfg.agents['claude-opus']?.effort).toBe('high')
+    expect(cfg.agents['agy-gemini']?.effort).toBe('high')
+    expect(cfg.agents['agy-gemini']?.model).toBe('gemini-4-neon-high')
+    expect(cfg.agents.codex?.effort).toBe('high')
+
+    // plan-standard (and omitted effort on custom agents) defaults to medium
+    const standardCfg = resolveEffectiveConfig({
+      version: 1,
+      preset: 'plan-standard'
+    })
+    expect(standardCfg.agents['claude-opus']?.effort).toBe('medium')
+    expect(standardCfg.agents['agy-gemini']?.effort).toBe('medium')
+    expect(standardCfg.agents['agy-gemini']?.model).toBe('gemini-4-neon-medium')
+    expect(standardCfg.agents.codex?.effort).toBe('medium')
+
+    const customAgentCfg = resolveEffectiveConfig({
+      version: 1,
+      agents: {
+        ...standardCfg.agents,
+        'custom-sonnet': {
+          provider: 'claude-code',
+          model: 'sonnet',
+          family: 'anthropic'
+        }
+      }
+    })
+    expect(customAgentCfg.agents['custom-sonnet']?.effort).toBe('medium')
   })
 
   it('pairs only the 2 configured plan-standard planners (claude-opus <-> agy-gemini) without pulling a 3rd catalog agent', () => {

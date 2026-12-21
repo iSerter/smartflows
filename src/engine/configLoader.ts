@@ -62,9 +62,12 @@ export function saveProjectConfig(
 export function ensureDefaultConfigOnDisk(repoRoot: string): EffectiveSmartFlowsConfig {
   const loaded = loadProjectConfig(repoRoot)
   if (!loaded.existsOnDisk) {
-    const template = getPresetTemplate('plan-standard')
-    writeJsonAtomic(loaded.configPath, template)
-    return template
+    const saved = saveProjectConfig(repoRoot, {
+      $schema: './schemas/smartflows.schema.json',
+      version: 1,
+      preset: 'plan-standard'
+    })
+    return saved.effective
   }
   return loaded.effective
 }

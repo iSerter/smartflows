@@ -3,39 +3,45 @@ import {
   RawSmartFlowsConfigSchema,
   type AgentConfig,
   type EffectiveSmartFlowsConfig,
+  type Effort,
   type PresetName,
   type RawSmartFlowsConfig
 } from './config'
 
-export const DEFAULT_AGENTS: Record<string, AgentConfig> = {
-  'claude-opus': {
-    provider: 'claude-code',
-    model: 'opus',
-    family: 'anthropic',
-    effort: 'high',
-    requireSubscriptionAuth: true
-  },
-  'agy-gemini': {
-    provider: 'antigravity',
-    model: 'gemini-4-neon-high',
-    family: 'google',
-    effort: 'high',
-    requireSubscriptionAuth: true
-  },
-  codex: {
-    provider: 'codex',
-    model: 'gpt-5.3-codex',
-    family: 'openai',
-    effort: 'high',
-    requireSubscriptionAuth: true
-  },
-  opencode: {
-    provider: 'opencode',
-    model: 'opencode/deepseek-v4.1-flash-free',
-    family: 'other',
-    requireSubscriptionAuth: true
+export function buildDefaultAgents(effort: Effort = 'medium'): Record<string, AgentConfig> {
+  return {
+    'claude-opus': {
+      provider: 'claude-code',
+      model: 'opus',
+      family: 'anthropic',
+      effort,
+      requireSubscriptionAuth: true
+    },
+    'agy-gemini': {
+      provider: 'antigravity',
+      model: `gemini-4-neon-${effort}`,
+      family: 'google',
+      effort,
+      requireSubscriptionAuth: true
+    },
+    codex: {
+      provider: 'codex',
+      model: 'gpt-5.3-codex',
+      family: 'openai',
+      effort,
+      requireSubscriptionAuth: true
+    },
+    opencode: {
+      provider: 'opencode',
+      model: 'opencode/deepseek-v4.1-flash-free',
+      family: 'other',
+      effort,
+      requireSubscriptionAuth: true
+    }
   }
 }
+
+export const DEFAULT_AGENTS: Record<string, AgentConfig> = buildDefaultAgents('medium')
 
 export const DEFAULT_FALLBACKS: Record<string, string[]> = {
   codex: ['opencode', 'agy-gemini', 'claude-opus'],
@@ -108,6 +114,7 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
   'plan-deep': {
     ...BASE_SHARED,
     preset: 'plan-deep',
+    agents: buildDefaultAgents('high'),
     planning: {
       clarify: { enabled: true, agent: 'claude-opus' },
       suggestions: {
@@ -147,6 +154,7 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
   'full-factory': {
     ...BASE_SHARED,
     preset: 'full-factory',
+    agents: buildDefaultAgents('high'),
     planning: {
       clarify: { enabled: true, agent: 'claude-opus' },
       suggestions: {

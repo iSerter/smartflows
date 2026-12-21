@@ -16,6 +16,7 @@ export const ModelFamilySchema = z.enum([
 ])
 
 export const EffortSchema = z.enum(['low', 'medium', 'high'])
+export type Effort = z.infer<typeof EffortSchema>
 
 export const PresetNameSchema = z.enum([
   'plan-standard',
@@ -29,7 +30,7 @@ export const AgentConfigSchema = z.object({
   provider: CliProviderIdSchema,
   model: z.string().min(1),
   family: ModelFamilySchema,
-  effort: EffortSchema.optional(),
+  effort: EffortSchema.default('medium'),
   requireSubscriptionAuth: z.boolean().default(true)
 })
 export type AgentConfig = z.infer<typeof AgentConfigSchema>
