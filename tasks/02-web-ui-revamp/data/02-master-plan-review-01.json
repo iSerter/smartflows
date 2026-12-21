@@ -1,0 +1,161 @@
+{
+  "version": 1,
+  "id": "M-R01",
+  "createdAt": "2026-12-21T08:17:15.583Z",
+  "passId": "sufficiency",
+  "rubric": "builtin:plan-sufficiency",
+  "reviewerAgentId": "agy-gemini",
+  "configuredModel": "gemini-4-neon-high",
+  "modelSource": "configured",
+  "family": "google",
+  "briefSha256": "2664683266f2dcc30bcccacbf867a8a688d609cf7a95bedb17eb4c1a946c5026",
+  "targetSha256": "c66d7840dac295bfd5c1ce40b408505a891027c4a8a62a05497bd6488e123ac0",
+  "inputNoteIds": [],
+  "approved": false,
+  "summary": "Master Plan `02-master-plan.md` is well-structured, thorough, and genuinely integrates all sampled ledger entries in substance under their cited headings. However, it cannot be approved yet due to two MAJOR data-contract bugs verified against the codebase: (1) §11.6 defines `WireCliEvent` with `type: string` instead of `@iserter/cli-agents`'s actual `kind: string` discriminator, which will break `src/schemas/wireTypes.test.ts` under `tsc` and miswire `EventStream`; and (2) §7 specifies `POST /api/tasks/:slug/preview` `preset` resolution via `{ ...loadProjectConfig(repoRoot).raw, preset }`, which silently ignores `preset` on materialized `smartflows.json` repos (including this repository) because populated `raw.planning.*` slots take precedence under `resolveEffectiveConfig`. Fixing these two contracts will make the plan ready for deterministic task decomposition.",
+  "rubricChecks": [
+    {
+      "criterion": "Data contracts, file paths, and TypeScript boundary sufficiency for deterministic task decomposition",
+      "passed": false,
+      "notes": "Almost all file paths, routes, DTOs, and boundaries are crisp and grounded in the repo, but two concrete data-contract errors exist against verified code: `WireCliEvent` uses `type` instead of `CliEvent`'s `kind` (§11.6, M-R01-B01), and `POST /api/tasks/:slug/preview` `preset` resolution fails silently on materialized `smartflows.json` files (§7, M-R01-B02)."
+    },
+    {
+      "criterion": "Error handling, concurrency, CAS protection, and security guardrails sufficiency",
+      "passed": true,
+      "notes": "CAS base capture at edit start, locked atomic brief CAS via `withTaskLock`, `AbortController` + monotonic sequence guards, draft-preserving 401 SignIn sheet, single rAF-batched EventSource with 250-event cap and CLOSED recovery, anchored non-`#/` token bootstrap, external `theme-boot.js` with strict SPA CSP, `path.relative` static containment, and 404 on missing assets are all concretely specified."
+    },
+    {
+      "criterion": "Verification strategy concreteness and determinism",
+      "passed": true,
+      "notes": "Unit tests (router, bootstrap, theme, `node:vm` themeBoot, WCAG tokens, taskPresentation, approvalChecklist, docCatalog, findings, editorSession, diffModel, headingAnchors, liveEvents, taskDetail, settingsModel), server/engine concurrency and static-serving tests, static guard tests, bundle budget check, and manual QA script are thorough and deterministic."
+    },
+    {
+      "criterion": "Adoption Spot-Check of `data/02-ledger.json` against `02-master-plan.md`",
+      "passed": true,
+      "notes": "Sampled 14 `adopted` entries across all source reviews (`S01-R01`, `S02-R01`, `S02-R02`). Every sampled entry's exact `targetHeading` exists in `02-master-plan.md` and its substance is genuinely integrated into the prose (with two partial contract defects flagged as blocking issues M-R01-B01 and M-R01-B02)."
+    }
+  ],
+  "spotChecks": [
+    {
+      "findingId": "S02-R01-A01",
+      "targetHeading": "### 4. Client data layer (`web/src/state/*`)",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. Prose specifies `apiFetch` `AbortSignal`, `AbortController` + monotonic request sequence in `useTaskDetail`/`projectData`, and draft-preserving 401 SignIn sheet over the mounted workspace."
+    },
+    {
+      "findingId": "S02-R01-A02",
+      "targetHeading": "### 5. Workbench reading, comparing and diffing",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. Prose specifies `TaskDagView` grouped by `wave` with `dependsOn` chips, `ownedPaths`, and click-to-open task specs; Human Notes Inspector tab and inline `addTaskNote` composer are specified in §8."
+    },
+    {
+      "findingId": "S02-R01-A03",
+      "targetHeading": "### 9. Settings & Doctor (adopts `S02-R01-A03`, `S02-R02-A03`)",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. Prose specifies editing `raw` config across Agents (`effort`, `requireSubscriptionAuth`), Fallbacks, Planning, Passes, Concurrency, and Git & Safety, with project-scoped `#/p/:projectId/settings` routing in §2/§3."
+    },
+    {
+      "findingId": "S02-R01-A05",
+      "targetHeading": "### 6. CAS-safe editing (adopts `S01-R01-A01`, `S02-R01-A05`, `S02-R02-A01`; fixes `S02-R01-F01`, `S02-R02-F01`)",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. Prose specifies `editorSession` capturing immutable `{baseSha256, baseContent}` at edit start for both master and brief, sending `baseSha256` on save, SSE drift banner, 409 conflict sheet, and `sessionStorage` draft persistence."
+    },
+    {
+      "findingId": "S02-R01-F02",
+      "targetHeading": "### 3. Hash router and token bootstrap (`web/src/lib/router.ts`, `web/src/lib/bootstrap.ts`)",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. Prose specifies `isBootstrapTokenHash` excluding `#/` routes, anchored `/^#token=([^&/#\\s]{32,})$/`, `replaceState` to `#/` before `loginWithToken`, and mounting router only after bootstrap resolves."
+    },
+    {
+      "findingId": "S02-R01-F03",
+      "targetHeading": "### 11. Server and engine adjustments (additive and backwards compatible)",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. §11.5 specifies `path.relative` containment, 404 for missing `/assets/*` or paths with file extensions, `no-cache` for `index.html` and `/theme-boot.js`, `immutable` only for existing files under `staticDir/assets/`, and strict SPA CSP with `img-src 'self' data:`."
+    },
+    {
+      "findingId": "S02-R01-F04",
+      "targetHeading": "### 7. Action sheets and run previews (adopts `S02-R02-A09`; fixes `S02-R01-F04`)",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. Prose adopts `_new` sentinel slug, optional `preset`, and `skipInitialSynthesis` in `previewBatchCost`; however, `preset` resolution over materialized `smartflows.json` has a contract bug flagged in M-R01-B02."
+    },
+    {
+      "findingId": "S01-R01-F01",
+      "targetHeading": "### 1. Dependencies (exact-pinned devDependencies)",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. Prose specifies `shiki/core` with JS regex engine and `codeToTokens` mapped directly to React `<span>`s with dual-theme CSS variables, explicitly dropping `hast-util-to-jsx-runtime`."
+    },
+    {
+      "findingId": "S01-R01-F02",
+      "targetHeading": "### 12. File layout (representative)",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. Prose places `themeBoot.test.ts` in `web/src/lib/`, excludes tests from `web/tsconfig.json`, adds `web/tsconfig.test.json`, updates `vitest.config.ts`, and asserts no tests in `web/public/` or `dist/web/`."
+    },
+    {
+      "findingId": "S01-R01-F03",
+      "targetHeading": "### 11. Server and engine adjustments (additive and backwards compatible)",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. §11.1 moves `expectedSha256` verification inside `withTaskLock` in `SmartFlowsEngine.updateBrief`, throwing `CasConflictError` mapped to 409, with a concurrent-PUT test in Verification Strategy."
+    },
+    {
+      "findingId": "S01-R01-F04",
+      "targetHeading": "### 11. Server and engine adjustments (additive and backwards compatible)",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. §11.6 introduces zero-import `src/schemas/wireTypes.ts`, re-exports `TaskLifecycleBadge` from `state.ts`, adds `wireTypes.test.ts`, and constrains `web/tsconfig.json` `types`; however, `WireCliEvent` wrongly uses `type` instead of `kind` (flagged in M-R01-B01)."
+    },
+    {
+      "findingId": "S01-R01-A05",
+      "targetHeading": "### 5. Workbench reading, comparing and diffing",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. Prose directly imports `src/engine/headings.ts`, instruments `h1`–`h4` with per-render duplicate suffixing, scopes DOM lookups to the reader container ref, and uses `{heading, nonce}` jump triggers."
+    },
+    {
+      "findingId": "S02-R02-A07",
+      "targetHeading": "### Unit tests (pure, node environment)",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. Prose specifies `tokens.test.ts` parsing `:root` and `.dark` blocks for WCAG 4.5:1/3:1 contrast and `themeBoot.test.ts` executing `web/public/theme-boot.js` in `node:vm` across all 6 preference × OS combinations plus error/corrupt storage."
+    },
+    {
+      "findingId": "S02-R02-A11",
+      "targetHeading": "### 8. Inspector tabs and the Notes panel",
+      "verifiedInSubstance": true,
+      "notes": "Heading exists verbatim. Prose specifies the Inspector Notes tab listing `records.notes` with `global`/`scoped` badges and inline `addTaskNote` composer, paired with guarded `removeProject` in §2 and §11.4."
+    }
+  ],
+  "blockingIssues": [
+    {
+      "id": "M-R01-B01",
+      "category": "data-contract",
+      "severity": "MAJOR",
+      "title": "WireCliEvent uses 'type' instead of actual CliEvent 'kind' discriminator, breaking wireTypes parity and EventStream",
+      "evidence": "02-master-plan.md §11.6 specifies `WireCliEvent` structurally as `event: { type: string; [k: string]: unknown }` and requires `src/schemas/wireTypes.test.ts` to assert that `SmartFlowsLiveEvent & { projectId: string }` is assignable to `LiveEventWire`. In the codebase (`src/cli/bin.ts:41-43`, `src/engine/snapshots.ts:295`, `web/src/screens/LiveRunScreen.tsx:115-175`), `@iserter/cli-agents`'s `CliEvent` is discriminated by `kind` (`'session-start' | 'tool-call' | 'tool-result' | 'thinking' | 'message' | 'session-end' | 'error'`), not `type`. Implementing §11.6 as written will immediately fail `tsc --noEmit` on `wireTypes.test.ts` and cause `EventStream` to read the wrong discriminator field.",
+      "suggestedFix": "Change `WireCliEvent` in §11.6 to discriminate on `kind: string` (e.g. `export interface WireCliEvent { kind: string; [k: string]: unknown }` or a union of the known `kind` variants plus a `{ kind: string; [k: string]: unknown }` fallback so `CliEvent` remains assignable), and state explicitly that `EventStream` dispatches on `ev.kind`.",
+      "reopensFindingId": "S01-R01-F04",
+      "anchor": {
+        "kind": "plan_section",
+        "targetId": "02-master-plan.md",
+        "heading": "### 11. Server and engine adjustments (additive and backwards compatible)"
+      }
+    },
+    {
+      "id": "M-R01-B02",
+      "category": "data-contract",
+      "severity": "MAJOR",
+      "title": "Preview preset override silently ignored on materialized smartflows.json repos because raw.planning slots take precedence",
+      "evidence": "§7 specifies that when `POST /api/tasks/:slug/preview` receives `preset`, it computes `resolveEffectiveConfig({ ...loadProjectConfig(repoRoot).raw, preset })`, and Verification Strategy asserts \"`preset:'plan-deep'` changes the review count against a `plan-standard` repo\". However, `ensureDefaultConfigOnDisk` (`src/engine/configLoader.ts:62-69`) and `runGlobalInstall` write the full preset template to `smartflows.json` (including this repo's own `smartflows.json`), where `raw.planning.suggestions`, `raw.planning.crossReview`, and `raw.planning.masterReviewPasses` are explicitly populated. Under the slot-override rule in `resolveEffectiveConfig` (`src/schemas/presets.ts:232-286`), present `raw.planning.*` slots take precedence over `preset`, so `{ ...raw, preset: 'plan-deep' }` silently ignores the `plan-deep` planning defaults on initialized repos and under-reports run counts compared to the `plan` launch payload.",
+      "suggestedFix": "Clarify in §7 and §11.3 how `POST /api/tasks/:slug/preview` applies an explicit `preset` override on materialized configs: (1) when `body.preset` is supplied and differs from `raw.preset`, base planning defaults on `getPresetTemplate(body.preset)` while retaining `raw.agents`/`raw.safety`/`raw.concurrency` (safely handling custom agent sets without tripping `validateAgentReferences`), and (2) require the New Task sheet to send `agents: selectedAgents` and `reviewsPerPlan` matching its `triggerTaskAction('plan')` payload so preview and execution match byte-for-byte. Cover a repo with an on-disk `smartflows.json` in the preview test.",
+      "reopensFindingId": "S02-R01-F04",
+      "anchor": {
+        "kind": "plan_section",
+        "targetId": "02-master-plan.md",
+        "heading": "### 7. Action sheets and run previews (adopts `S02-R02-A09`; fixes `S02-R01-F04`)"
+      }
+    }
+  ],
+  "nonBlockingNotes": [
+    "In `web/src/api.ts`, ensure `apiFetch` attaches `code` and `currentSha256` from 409 error responses onto the thrown error object so `editorSession` can transition directly to `conflict(currentSha256)`.",
+    "In Edge Cases ('Registered repo path missing'), note that `ProjectsRegistry.list()` (`src/server/projectsRegistry.ts:30-33`) already filters out entries whose paths do not exist on disk. Clarify that the sidebar 'Unavailable' state handles runtime fetch failures for repos deleted after load rather than changing `ProjectsRegistry.list()` (which startup cleanup in `src/server/app.ts:169` assumes returns existing paths).",
+    "In §9 Settings, ensure the agent-removal reference check inspects the resolved effective config (including inherited preset slots) rather than only `raw`, so removing an agent referenced by an inherited slot is blocked before server-side `validateAgentReferences` returns 400.",
+    "In §11.4 (`DELETE /api/projects/:id`), consider calling `engines.get(id)?.cancelAllRuns()` before `engines.delete(id)` so active child processes are not orphaned when a project is removed.",
+    "In `web/src/styles/tokens.test.ts`, if any tested token (such as `border-strong` or `diff-add-bg`) uses `rgba(...)`, ensure the test alpha-composites it against the underlying surface color before computing WCAG relative luminance."
+  ]
+}

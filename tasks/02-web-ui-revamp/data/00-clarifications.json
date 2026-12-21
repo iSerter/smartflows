@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-21T07:29:20.380Z",
+  "agentId": "claude-opus",
+  "briefSha256": "2664683266f2dcc30bcccacbf867a8a688d609cf7a95bedb17eb4c1a946c5026",
+  "questions": [
+    {
+      "id": "navigation-shell",
+      "question": "Should the revamp keep the 5 separate top-level views, or merge them into a single workspace shell (a project/task sidebar with the Workbench as the main area, Clarify shown inline or as a sheet, and Live Runs as a docked panel)? Should views also get URL routes so they can be deep-linked?",
+      "whyCodeCannotAnswer": "The brief leaves this open on purpose ('whether kept as 5 refined top-level views or unified into a cleaner workspace shell'). Right now App.tsx switches screens through local state with no router, so the code shows what exists today, not which information architecture you want.",
+      "options": [
+        "Unified workspace shell (sidebar + task-centric main area, Clarify inline/sheet, Live Runs as dockable panel) with hash-based deep links",
+        "Keep 5 refined top-level views, add hash-based deep links",
+        "Unified workspace shell, no URL routing (state-only navigation as today)",
+        "Keep 5 refined top-level views, state-only navigation as today"
+      ],
+      "defaultOption": "Unified workspace shell (sidebar + task-centric main area, Clarify inline/sheet, Live Runs as dockable panel) with hash-based deep links",
+      "answer": "Unified workspace shell (sidebar + task-centric main area, Clarify inline/sheet, Live Runs as dockable panel) with hash-based deep links",
+      "answeredBy": "human",
+      "answeredAt": "2026-12-21T07:31:47.837Z"
+    },
+    {
+      "id": "new-dependencies",
+      "question": "Can the revamp add new frontend dependencies (for example, headless accessible primitives like Radix UI, an animation library like Motion, a lightweight router, or a syntax highlighter like Shiki), or should it stick to the current stack (React 19, Tailwind v4, lucide-react, react-markdown, remark-gfm, diff)?",
+      "whyCodeCannotAnswer": "package.json only lists today's dependencies. It doesn't say how strict you want to be about bundle size or supply chain for an npm-published local tool, and that choice changes how the sheets, segmented controls, transitions, and code highlighting get built.",
+      "options": [
+        "Allow a small, curated set of well-maintained deps (e.g., Radix primitives + Motion + Shiki) where they materially improve a11y/polish",
+        "Allow only headless a11y primitives (e.g., Radix); hand-roll animations with CSS transitions",
+        "Zero new runtime dependencies — build everything with existing stack + CSS"
+      ],
+      "defaultOption": "Allow only headless a11y primitives (e.g., Radix); hand-roll animations with CSS transitions",
+      "answer": "Allow a small, curated set of well-maintained deps (e.g., Radix primitives + Motion + Shiki) where they materially improve a11y/polish",
+      "answeredBy": "human",
+      "answeredAt": "2026-12-21T07:31:47.837Z"
+    },
+    {
+      "id": "viewport-target",
+      "question": "Which screen sizes should the revamped UI fully support?",
+      "whyCodeCannotAnswer": "The brief doesn't mention responsiveness. The current layout uses max-w-7xl with some flex-wrap, but that doesn't say whether tablet or phone use matters for this localhost daemon UI. The answer decides whether side-by-side diffs, sidebars, and inspectors need collapsed layouts for small screens.",
+      "options": [
+        "Desktop/laptop first (≥1024px fully polished), graceful but basic degradation below",
+        "Desktop + tablet (≥768px) fully polished",
+        "Fully responsive down to mobile phones (≥375px)"
+      ],
+      "defaultOption": "Desktop/laptop first (≥1024px fully polished), graceful but basic degradation below",
+      "answer": "Desktop/laptop first (≥1024px fully polished), graceful but basic degradation below",
+      "answeredBy": "human",
+      "answeredAt": "2026-12-21T07:31:47.837Z"
+    },
+    {
+      "id": "default-theme",
+      "question": "What theme should a first-time user (with no stored preference) see?",
+      "whyCodeCannotAnswer": "Today index.html hard-codes class=\"dark\". The brief adds a Light/Dark/System preference but doesn't say which one is the default.",
+      "options": [
+        "System (follow OS prefers-color-scheme)",
+        "Dark (preserve current look by default)",
+        "Light"
+      ],
+      "defaultOption": "System (follow OS prefers-color-scheme)",
+      "answer": "System (follow OS prefers-color-scheme)",
+      "answeredBy": "human",
+      "answeredAt": "2026-12-21T07:31:47.837Z"
+    }
+  ]
+}

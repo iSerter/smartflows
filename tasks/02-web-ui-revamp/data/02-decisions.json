@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-21T08:12:43.711Z",
+  "targetMasterSha256": "c66d7840dac295bfd5c1ce40b408505a891027c4a8a62a05497bd6488e123ac0",
+  "executiveSummary": "The master plan combines S02's layout and feature breadth with S01's correctness and security work. S02 contributes the horizontal Document Bar, the collapsible sidebar rail, an Inspector pinned at ≥1280px, the Task DAG view, the Notes tab, full visual Settings coverage, project-scoped Settings and Runs routes, AbortController and sequence guards, the >500-line word-diff fallback, and server preview on every run-launching sheet. S01 contributes CAS base capture at edit start with sessionStorage drafts, an external theme-boot.js with a strict SPA CSP and remote-image blocking, an anchored token bootstrap, direct reuse of src/engine/headings.ts, a rAF-batched useSyncExternalStore SSE store, the approval checklist, and automated contrast and node:vm tests.\n\nAll 36 required items (25 must-adopt ideas and 11 BLOCKER/MAJOR findings) are adopted. Each one maps to an exact master-plan heading. The cross-review defects are fixed as follows:\n- Shiki renders through codeToTokens, so there is no phantom hast-util-to-jsx-runtime import.\n- The theme-boot test lives in web/src, with a split tsconfig.\n- Brief CAS runs inside withTaskLock in engine.updateBrief, with a CasConflictError that maps to 409.\n- Wire types are shared through a zero-import src/schemas/wireTypes.ts with a parity test.\n- Static serving uses path.relative containment, returns 404 for missing assets, and caches only resolved assets as immutable.\n- The preview endpoint gains a `_new` sentinel slug plus `preset` and `skipInitialSynthesis` options.\n\nTwo must-adopt ideas are adopted with refinements. The token regex is anchored and excludes `#/` routes, but accepts non-hex tokens of 32+ characters because the server accepts them (S01-R01-F09). The exhaustive badge Record is type-imported from wireTypes.ts rather than from Node-coupled state.ts, to respect S01-R01-F04.",
+  "decisions": [
+    {
+      "id": "D01",
+      "topic": "Zero-flash theme boot script placement and SPA CSP",
+      "chosenDesign": "An external classic synchronous web/public/theme-boot.js loaded in <head> before CSS. It uses strict localStorage validation inside try/catch, defaults to system, and is served no-cache. SPA responses carry a strict CSP (script-src 'self', img-src 'self' data:), nosniff and Referrer-Policy.",
+      "rejectedAlternatives": [
+        "Inline <script> in web/index.html (S02)",
+        "No CSP headers on SPA responses"
+      ],
+      "rationale": "On localhost the external script prevents flash just as well. It keeps script-src 'self' strict with no inline or hash exception, it can be unit-tested in node:vm, and it lets the CSP block remote image beacons from untrusted agent-authored Markdown.",
+      "sourceIds": [
+        "S01",
+        "S02",
+        "S01-R01",
+        "S02-R01",
+        "S02-R02"
+      ]
+    },
+    {
+      "id": "D02",
+      "topic": "Shiki rendering pipeline",
+      "chosenDesign": "shiki/core with createJavaScriptRegexEngine, lazy-loaded. codeToTokens is mapped directly to React spans with dual themes {light: github-light, dark: github-dark-dimmed} and defaultColor: false (CSS variables). A trimmed grammar set, and a plain <pre> fallback.",
+      "rejectedAlternatives": [
+        "codeToHast -> hast-util-to-jsx-runtime relying on a transitive dependency (S01)",
+        "Single-theme tokens re-highlighted on theme switch"
+      ],
+      "rationale": "Under pnpm's strict node_modules, a transitive-only dependency cannot be imported. codeToTokens has no HTML sinks and needs no extra dependency, and dual-theme CSS variables make theme switching pure CSS.",
+      "sourceIds": [
+        "S01",
+        "S02",
+        "S01-R01",
+        "S02-R01",
+        "S02-R02"
+      ]
+    },
+    {
+      "id": "D03",
+      "topic": "Workbench document navigation and 1024px layout budget",
+      "chosenDesign": "A horizontal Document Bar (core tabs plus grouped type-ahead popover pickers and quick-compare chips), a sidebar that collapses to a 56px rail, and a 4-tab Inspector (Outline | Findings | Notes | Info) pinned at ≥1280px and shown as a slide-over sheet at 1024-1279px.",
+      "rejectedAlternatives": [
+        "Persistent left Document Rail plus a 320px Inspector beside the reader at all ≥1024px widths (S01)"
+      ],
+      "rationale": "At the 1024px laptop floor, three vertical panels next to the sidebar leave less than about 260px for the reader, which breaks the 65-75ch measure and makes Compare and Split unusable. Grouped pickers with type-ahead still scale to 20+ documents, which was S02-R02's argument for the rail.",
+      "sourceIds": [
+        "S01",
+        "S02",
+        "S01-R01",
+        "S02-R01",
+        "S02-R02"
+      ]
+    },
+    {
+      "id": "D04",
+      "topic": "Sharing heading logic and wire types between src/ and web/",
+      "chosenDesign": "Value-import only the pure, zero-import src/engine/headings.ts. Move TaskLifecycleBadge into a new zero-import src/schemas/wireTypes.ts (re-exported from state.ts) and add a structural LiveEventWire with a compile-time parity test. Set web/tsconfig types to [\"vite/client\"]. A guard test enforces the boundary.",
+      "rejectedAlternatives": [
+        "Mirror heading helpers in web/src/lib/headings.ts (S02)",
+        "Type-import directly from Node-coupled src/engine/state.ts and workflows.ts (S01)"
+      ],
+      "rationale": "A mirror creates drift risk for no benefit, since headings.ts has no imports. Following imports into state.ts or workflows.ts makes the web typecheck load node:fs and the CLI-agent types, and the missing types array let @types/node mask leakage. wireTypes.ts keeps exhaustive badge checking without Node coupling.",
+      "sourceIds": [
+        "S01",
+        "S02",
+        "S01-R01",
+        "S02-R01",
+        "S02-R02"
+      ]
+    },
+    {
+      "id": "D05",
+      "topic": "Bootstrap token hash matching",
+      "chosenDesign": "isBootstrapTokenHash: an anchored /^#token=([^&/#\\s]{32,})$/ applied only when the hash does not start with #/. replaceState to #/ before login, and the router mounts after bootstrap.",
+      "rejectedAlternatives": [
+        "Keep hash.includes('token=') (S02)",
+        "Hex-only /^#token=([0-9a-f]{32,})$/i (S01, S02-R01-A07)"
+      ],
+      "rationale": "The anchor and the #/ exclusion remove the deep-link collision. Hex-only would break valid non-hex tokens of 32+ characters that ensureServerBootstrapToken accepts (S01-R01-F09), so the character class is broadened without weakening collision safety.",
+      "sourceIds": [
+        "S01",
+        "S02",
+        "S01-R01",
+        "S02-R01",
+        "S02-R02"
+      ]
+    },
+    {
+      "id": "D06",
+      "topic": "Route structure and Settings scope",
+      "chosenDesign": "A hand-rolled hash router: #/p/:projectId (alias /inbox), #/p/:projectId/t/:slug[/clarify], #/p/:projectId/runs, #/p/:projectId/settings?tab=doctor|agents|planning|passes|safety|json, with fragment query params for doc, cmp, mode, diff, h, inspector and runs.",
+      "rejectedAlternatives": [
+        "Global #/settings (S01)",
+        "React Router or another router dependency"
+      ],
+      "rationale": "/api/config, /api/doctor and /api/runs are per-project, so a global Settings route makes the target repo ambiguous after a reload. About 120 LOC of router avoids a dependency outside the approved set.",
+      "sourceIds": [
+        "S01",
+        "S02",
+        "S01-R01",
+        "S02-R01",
+        "S02-R02"
+      ]
+    },
+    {
+      "id": "D07",
+      "topic": "Brief CAS location",
+      "chosenDesign": "An optional expectedSha256 on SmartFlowsEngine.updateBrief, checked inside withTaskLock. A shared CasConflictError carries currentSha256, and the route maps it to 409 {code: CAS_CONFLICT}. Omitting the field keeps today's behaviour.",
+      "rejectedAlternatives": [
+        "SHA check in app.ts before calling updateBrief (S01)",
+        "No brief CAS (S02)"
+      ],
+      "rationale": "A check outside the lock leaves a TOCTOU window. Doing it inside the lock mirrors saveHumanMasterPlanEdit, stays backwards compatible for CLI callers, and protects the brief, where an overwrite cascades into staleBrief state.",
+      "sourceIds": [
+        "S01",
+        "S02",
+        "S01-R01",
+        "S02-R01",
+        "S02-R02"
+      ]
+    },
+    {
+      "id": "D08",
+      "topic": "Lifecycle stepper granularity",
+      "chosenDesign": "5 stages (Brief → Clarify → Plans & Reviews → Master Plan → Approved & Split), with a sub-status caption on the current stage derived from taskPresentation.",
+      "rejectedAlternatives": [
+        "8 stages Brief→Clarify→Plans→Reviews→Master→Verified→Approved→Split (S01)"
+      ],
+      "rationale": "Fewer nodes can be read at a glance, which serves the 1-second comprehension goal. Captions keep the finer states visible.",
+      "sourceIds": [
+        "S01",
+        "S02",
+        "S02-R02"
+      ]
+    },
+    {
+      "id": "D09",
+      "topic": "Settings editing model",
+      "chosenDesign": "The visual and JSON editors both edit the raw config. Inherited preset values appear as placeholders with Override and Reset-to-preset controls, and the preset selector changes only `preset`. Removing an agent is blocked while slots reference it, and the JSON-to-visual switch is blocked while the JSON does not parse.",
+      "rejectedAlternatives": [
+        "Seed and save the effective config as raw smartflows.json (current code, S02)",
+        "Add a config CAS in this task"
+      ],
+      "rationale": "Saving the effective config freezes every preset default into the file and breaks preset slot-override semantics. Reference checks avoid 400s from validateAgentReferences. Config CAS is deferred because smartflows.json has no task lock.",
+      "sourceIds": [
+        "S02",
+        "S02-R01",
+        "S02-R02"
+      ]
+    },
+    {
+      "id": "D10",
+      "topic": "Run-count preview contract",
+      "chosenDesign": "Server previewBatchCost is the source of truth for every run-launching sheet. New Task uses the _new sentinel slug. The route gains an optional preset (resolved over the raw config) and previewBatchCost gains an optional skipInitialSynthesis. A client estimate is shown only while the request is loading or after it fails.",
+      "rejectedAlternatives": [
+        "Client-side estimate only (current InboxScreen)",
+        "Placeholder slug without preset or skipInitialSynthesis support"
+      ],
+      "rationale": "It shares the source of truth with the CLI, so requiresConfirmation against safety.confirmBatchAboveRuns is always accurate. It fixes the 404 on an empty slug and the over-count for preset changes and passes-only reruns.",
+      "sourceIds": [
+        "S01",
+        "S02",
+        "S01-R01",
+        "S02-R01",
+        "S02-R02"
+      ]
+    },
+    {
+      "id": "D11",
+      "topic": "Static SPA serving and caching",
+      "chosenDesign": "path.relative containment. 404 for missing /assets/* and for missing paths with an extension; the index.html fallback applies only to extensionless paths. no-cache for index.html and theme-boot.js, and immutable only for resolved files under assets/.",
+      "rejectedAlternatives": [
+        "Prefix-based immutable caching with the SPA fallback for every missing path (S01, S02)"
+      ],
+      "rationale": "A stale tab requesting an old hashed chunk would otherwise cache index.html as immutable for a year. startsWith without a separator boundary is weak containment.",
+      "sourceIds": [
+        "S01",
+        "S02",
+        "S01-R01",
+        "S02-R01"
+      ]
+    }
+  ]
+}
