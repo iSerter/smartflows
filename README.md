@@ -1,22 +1,45 @@
-# SmartFlows
+# SmartFlows (`@iserter/smartflows`)
 
-Local-first, subscription-native multi-agent planning & software factory built in TypeScript. SmartFlows orchestrates **2 to 4+ coding-agent CLIs** (`claude`, `agy`, `codex`, `opencode`) over your existing vendor subscriptions—never raw AI API keys.
+Local-first, subscription-native multi-agent planning & software factory built in TypeScript. SmartFlows orchestrates **2 to 4+ coding-agent CLIs** (`claude`, `agy`, `codex`, `opencode`) strictly over your existing vendor subscriptions—never raw AI API keys.
 
-## Quick Start
+## Install & Global Setup
 
 ```bash
-pnpm install
-pnpm build
+npm install -g @iserter/smartflows
+smartflows install
+```
 
-# Check CLI installations, subscription auth, and quota status
-pnpm smartflows doctor
+`smartflows install` sets up:
+- Global AI agent skills in `~/.agents/skills/smartflows/SKILL.md` (Antigravity `agy`, OpenCode, Codex) and `~/.claude/skills/smartflows/SKILL.md` (Claude Code);
+- `~/.local/bin/smartflows` symlink so `smartflows` works across all repositories and `nvm` Node versions;
+- Live `smartflows doctor` subscription auth check.
 
-# Start the localhost Planning Workbench Web UI (127.0.0.1:4317)
-pnpm smartflows serve
+*(Zero-install alternative: `npx @iserter/smartflows install` or `npx @iserter/smartflows serve`.)*
+
+## Using SmartFlows in Any Project
+
+```bash
+cd /path/to/your-project
+
+# Optional: write smartflows.json and register repo in the Web UI switcher
+smartflows init --preset plan-standard
+
+# Create a task brief and run blind multi-agent planning + cross-family reviews
+smartflows new 01-my-feature
+smartflows plan 01-my-feature
+
+# Synthesize 02-master-plan.md + 100% verified 02-ledger.md, then approve & split
+smartflows master 01-my-feature
+smartflows approve 01-my-feature --split
+
+# Or manage all your repositories visually in the Planning Workbench Web UI (127.0.0.1:4317)
+smartflows serve
 ```
 
 ## CLI Commands
 
+- `smartflows install [--init]` — Install global `SKILL.md` files, link `~/.local/bin/smartflows`, and run `doctor`.
+- `smartflows init [--preset plan-standard|plan-deep] [--lean-pr]` — Write `smartflows.json` in a project and register it in `~/.smartflows/projects.json`.
 - `smartflows doctor [--json]` — Verify subscription logins (`claude`, `agy`, `codex`, `opencode`), `ffmpeg`/`ffprobe`, and prune orphaned worktrees.
 - `smartflows new <slug> [--preset plan-standard|plan-deep]` — Create `tasks/<slug>/00-task-brief.md` and `data/manifest.json`.
 - `smartflows plan <slug> [--agents a,b,...] [--detach]` — Run deterministic inventory (`data/00-context.json` + `ffmpeg` frames), conditional Clarify Gate, parallel blind suggestions, and cross-reviews.
@@ -26,3 +49,7 @@ pnpm smartflows serve
 - `smartflows approve <slug> [--split]` — Human approval (including diff-based approval on direct IDE edits) and optional Task DAG decomposition.
 - `smartflows split <slug>` — Emit `data/03-task-graph.json` and `tasks/<slug>/tasks/NN-*.md` with Wave-0 contracts and automatic `ownedPaths` overlap serialization.
 - `smartflows serve` — Launch the cookie-authenticated localhost server and 5-screen React Planning Workbench UI.
+
+## License
+
+MIT

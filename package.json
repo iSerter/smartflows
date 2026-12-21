@@ -1,21 +1,54 @@
 {
-  "name": "smartflows",
+  "name": "@iserter/smartflows",
   "version": "0.1.0",
   "description": "Subscription-native multi-agent planning & software factory orchestrating Claude Code, Antigravity, Codex, and OpenCode CLIs.",
   "type": "module",
-  "private": true,
   "license": "MIT",
+  "author": "Ilyas Serter",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iSerter/smartflows.git"
+  },
+  "homepage": "https://github.com/iSerter/smartflows#readme",
+  "bugs": {
+    "url": "https://github.com/iSerter/smartflows/issues"
+  },
+  "keywords": [
+    "ai",
+    "agents",
+    "planning",
+    "multi-agent",
+    "claude-code",
+    "antigravity",
+    "codex",
+    "opencode",
+    "workflow",
+    "cli"
+  ],
   "engines": {
     "node": ">=22"
   },
   "bin": {
-    "smartflows": "./dist/cli/bin.js"
+    "smartflows": "dist/cli/bin.js"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "schemas",
+    ".agents/skills/smartflows/SKILL.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "pnpm build:node && pnpm build:web",
@@ -26,11 +59,12 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke:m0": "tsx scripts/m0-smoke.ts",
-    "smartflows": "tsx src/cli/bin.ts"
+    "smartflows": "tsx src/cli/bin.ts",
+    "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
   },
   "dependencies": {
     "@hono/node-server": "^1.14.1",
-    "@iserter/cli-agents": "file:../cli-agents",
+    "@iserter/cli-agents": "^0.3.0",
     "commander": "^13.1.0",
     "diff": "^7.0.0",
     "hono": "^4.7.4",

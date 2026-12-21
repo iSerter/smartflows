@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { CliAgentRegistry, FakeProvider } from '@iserter/cli-agents'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { runGlobalInstall } from '../cli/installer'
 import { createSmartFlowsApp } from './app'
 
 describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) & REST API', () => {
@@ -124,5 +125,29 @@ describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) 
     expect(docRes.status).toBe(200)
     const docJson = (await docRes.json()) as any
     expect(docJson.report.overallHealthy).toBe(true)
+  })
+
+  it('installs global agent skills and initializes project config via runGlobalInstall', () => {
+    const fakeUserHome = path.join(tmpDir, 'fake-user-home')
+    fs.mkdirSync(fakeUserHome, { recursive: true })
+
+    const res = runGlobalInstall({
+      userHomeDir: fakeUserHome,
+      smartFlowsHomeDir: homeDir,
+      linkLocalBin: false,
+      initRepoRoot: repoRoot,
+      preset: 'plan-deep',
+      leanPr: true
+    })
+
+    expect(res.installedSkillPaths).toHaveLength(2)
+    for (const sp of res.installedSkillPaths) {
+      expect(fs.existsSync(sp)).toBe(true)
+      expect(fs.readFileSync(sp, 'utf-8')).toContain('name: smartflows')
+    }
+    expect(fs.existsSync(path.join(repoRoot, 'smartflows.json'))).toBe(true)
+    const cfg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'smartflows.json'), 'utf-8'))
+    expect(cfg.preset).toBe('plan-deep')
+    expect(cfg.git.ignoreIntermediateArtifacts).toBe(true)
   })
 })

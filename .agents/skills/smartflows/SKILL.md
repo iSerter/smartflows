@@ -15,38 +15,40 @@ Use `smartflows` whenever the user asks for airtight multi-agent planning, cross
 
 ## Standard Workflow Commands
 
+*(Note: invoke `smartflows` directly when installed globally, or `npx @iserter/smartflows` otherwise.)*
+
 ```bash
 # 1. Verify subscription health & quotas
-npx smartflows doctor
+smartflows doctor
 
 # 2. Create a task and write tasks/<slug>/00-task-brief.md
-npx smartflows new <slug> --preset plan-standard --brief-file /path/to/brief.md
+smartflows new <slug> --preset plan-standard --brief-file /path/to/brief.md
 
 # 3. Launch blind multi-agent planning + cross-reviews without foreground timeout
-npx smartflows plan <slug> --detach
-npx smartflows wait <slug> --until-pause
+smartflows plan <slug> --detach
+smartflows wait <slug> --until-pause
 
 # 4. Inspect task status (JSON)
-npx smartflows status <slug> --json
+smartflows status <slug> --json
 
 # 5. If badge === "NEEDS_CLARIFICATION", surface data/00-clarifications.json to the user, then record answers:
-npx smartflows clarify <slug> --answer Q1="Chosen option"
+smartflows clarify <slug> --answer Q1="Chosen option"
 
 # 6. From the Open Planning Workbench, trigger unbounded iterations as directed by the human:
 #    - Request extra suggestions (blind or informed, with or without notes):
-npx smartflows suggest <slug> --agents claude-opus,agy-gemini --notes "Focus on ..." --detach
-npx smartflows wait <slug> --until-pause
+smartflows suggest <slug> --agents claude-opus,agy-gemini --notes "Focus on ..." --detach
+smartflows wait <slug> --until-pause
 
 #    - Request additional reviews with any rubric:
-npx smartflows review <slug> --target S01 --rubric builtin:security --detach
-npx smartflows wait <slug> --until-pause
+smartflows review <slug> --target S01 --rubric builtin:security --detach
+smartflows wait <slug> --until-pause
 
 #    - Synthesize / revise 02-master-plan.md + 02-ledger.json + ordered masterReviewPasses[]:
-npx smartflows master <slug> --detach
-npx smartflows wait <slug> --until-pause
+smartflows master <slug> --detach
+smartflows wait <slug> --until-pause
 
 # 7. After explicit human approval, record approval and decompose into Wave-0 + parallel Task DAG:
-npx smartflows approve <slug> --split
+smartflows approve <slug> --split
 ```
 
 ## Reading Canonical Task Artifacts

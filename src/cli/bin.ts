@@ -12,6 +12,7 @@ import {
 import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../engine/workflows'
 import type { PresetName } from '../schemas/config'
 import { startSmartFlowsServer } from '../server/app'
+import { runGlobalInstall, runProjectInit } from './installer'
 import { delegateActionToServer } from './serverClient'
 
 function parseAgentList(raw?: string): string[] | undefined {
@@ -137,6 +138,68 @@ export async function runCli(argv = process.argv): Promise<void> {
     .version('0.1.0')
     .option('-C, --repo <dir>', 'Target repository root', process.cwd())
     .option('--direct', 'Run directly in this process without delegating to smartflows serve', false)
+
+  // ── smartflows install (global skills + ~/.local/bin + optional repo init) ──
+  program
+    .command('install')
+    .description(
+      'Install SmartFlows global AI agent skills (~/.agents/skills & ~/.claude/skills), link ~/.local/bin/smartflows, and run doctor'
+    )
+    .option('--no-link-bin', 'Skip linking ~/.local/bin/smartflows')
+    .option('--init', 'Also initialize smartflows.json and register current repo', false)
+    .option('--preset <name>', 'Preset template when --init is used (plan-standard | plan-deep)')
+    .option('--lean-pr', 'Set git.ignoreIntermediateArtifacts=true when --init is used', false)
+    .action(async (opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const res = runGlobalInstall({
+        linkLocalBin: opts.linkBin,
+        initRepoRoot: opts.init ? repoRoot : undefined,
+        preset: opts.preset as PresetName | undefined,
+        leanPr: opts.leanPr
+      })
+      console.log('SmartFlows Global Setup Complete:')
+      for (const sp of res.installedSkillPaths) {
+        console.log(`  ✔ Installed agent skill: ${sp}`)
+      }
+      if (res.linkedBinPath) {
+        console.log(`  ✔ Linked CLI binary:     ${res.linkedBinPath}`)
+      } else if (res.skippedBinLinkReason) {
+        console.log(`  ℹ Binary link note:      ${res.skippedBinLinkReason}`)
+      }
+      if (res.initializedConfigPath) {
+        console.log(`  ✔ Project config ready:  ${res.initializedConfigPath}`)
+      }
+      if (res.registeredProjectPath) {
+        console.log(`  ✔ Registered project:    ${res.registeredProjectPath}`)
+      }
+      console.log('')
+      const engine = new SmartFlowsEngine({ repoRoot })
+      const report = await engine.doctor({ includeUsageProbe: false })
+      console.log(
+        `Doctor check: ${report.overallHealthy ? 'HEALTHY (ready in any repository)' : 'ACTION NEEDED (run `smartflows doctor` for details)'}`
+      )
+    })
+
+  // ── smartflows init (onboard current project repo) ──────────────────
+  program
+    .command('init')
+    .description('Initialize smartflows.json in the target repository and register it in ~/.smartflows/projects.json')
+    .option('--preset <name>', 'Preset template (plan-standard | plan-deep)')
+    .option('--lean-pr', 'Set git.ignoreIntermediateArtifacts=true for lean feature PRs', false)
+    .option('--overwrite', 'Overwrite existing smartflows.json', false)
+    .action(async (opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const res = runProjectInit({
+        repoRoot,
+        preset: opts.preset as PresetName | undefined,
+        leanPr: opts.leanPr,
+        overwrite: opts.overwrite
+      })
+      console.log(
+        `${res.createdConfig ? 'Created' : 'Verified existing'} ${res.configPath}`
+      )
+      console.log(`Registered repository '${res.registeredProjectPath}' in ~/.smartflows/projects.json`)
+    })
 
   // ── smartflows doctor ───────────────────────────────────────────────
   program
