@@ -1,0 +1,2 @@
+# Always ignore SmartFlows ephemeral runtime state
+.smartflows/
