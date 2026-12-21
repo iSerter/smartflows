@@ -1,0 +1,271 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { REQUIRED_PLAN_HEADINGS, type ParsedHeading } from './headings'
+import type { ActiveRequiredFinding } from './ledgerVerifier'
+
+export const BUILTIN_RUBRICS: Record<string, { title: string; instructions: string }> = {
+  'builtin:cross-review': {
+    title: 'Cross-Family Plan Review & Design-Fork Comparison',
+    instructions: [
+      '1. Fact-check concrete claims against the actual repository files (`data/00-context.json` and codebase): verify cited file paths, symbols, package scripts, and CLI flags.',
+      '2. Identify missing edge cases, concurrency races, security/sandbox escapes, or unspoken assumptions (`BLOCKER`, `MAJOR`, `MODERATE`, `MINOR`).',
+      '3. Extract high-leverage `mustAdoptIdeas[]` from the target suggestion (or sibling plans) that any final Master Plan must preserve.',
+      '4. Compare the target suggestion against sibling completed suggestions in the batch and document incompatible `designForks[]` with a justified recommendation.'
+    ].join('\n')
+  },
+  'builtin:plan-sufficiency': {
+    title: 'Master Plan Sufficiency, Completeness & Ledger Spot-Check',
+    instructions: [
+      '1. Verify `02-master-plan.md` is concrete enough for deterministic task decomposition with zero hand-waving around data contracts, file paths, error handling, concurrency, or verification.',
+      '2. Perform an **Adoption Spot-Check**: sample `adopted` entries in `data/02-ledger.json` and verify that each item genuinely appears in substance under its cited `targetHeading` in `02-master-plan.md` (not merely listed in the ledger while omitted from the prose).',
+      '3. Set `approved: true` ONLY if zero `BLOCKER` or `MAJOR` issues remain; otherwise set `approved: false` and emit actionable `blockingIssues[]`.'
+    ].join('\n')
+  },
+  'builtin:security': {
+    title: 'Security, Isolation, Subscription & Trust-Boundary Audit',
+    instructions: [
+      '1. Audit environment variable handling, subscription-only compliance (zero raw AI API-key usage or OAuth token extraction), subprocess isolation, and read-only tool boundaries.',
+      '2. Audit localhost/network endpoints for CSRF, DNS rebinding, token leakage, and untrusted prompt-injection exfiltration paths.',
+      '3. Perform an **Adoption Spot-Check** on security-related `adopted` ledger entries under their cited `targetHeading`s.',
+      '4. Set `approved: true` ONLY if zero `BLOCKER` or `MAJOR` security gaps exist.'
+    ].join('\n')
+  }
+}
+
+export function loadRubricText(rubricSpec: string, repoRoot: string): string {
+  const builtin = BUILTIN_RUBRICS[rubricSpec]
+  if (builtin) {
+    return `### Rubric: ${builtin.title} (\`${rubricSpec}\`)\n\n${builtin.instructions}`
+  }
+
+  const candidatePath = path.resolve(repoRoot, rubricSpec)
+  if (!candidatePath.startsWith(path.resolve(repoRoot)) || !fs.existsSync(candidatePath)) {
+    throw new Error(
+      `Unknown rubric '${rubricSpec}'. Use one of ${Object.keys(BUILTIN_RUBRICS).join(', ')} or a relative markdown path inside the repository (e.g. prompts/security.md).`
+    )
+  }
+  return fs.readFileSync(candidatePath, 'utf-8')
+}
+
+export function buildClarifyPrompt(slug: string, tasksDir: string): string {
+  const taskRel = `${tasksDir}/${slug}`
+  return [
+    `Inspect \`${taskRel}/00-task-brief.md\` and \`${taskRel}/data/00-context.json\` (plus any relevant repository files or extracted frames in \`${taskRel}/.smartflows/assets/\`).`,
+    'Determine ONLY whether there are critical product, UX, or scope ambiguities that reading the codebase CANNOT answer.',
+    '- NEVER ask questions whose answers can be discovered by reading existing code, configs, or docs.',
+    '- If the brief and codebase are sufficient to write concrete engineering plans, return `{ "questions": [] }`.',
+    '- Otherwise return at most 4 multiple-choice questions, each with clear `options` and a sensible `defaultOption`.'
+  ].join('\n')
+}
+
+export function buildPlanSuggestionPrompt(params: {
+  slug: string
+  tasksDir: string
+  suggestionId: string
+  blind: boolean
+  hasScopedNotes: boolean
+  hasClarifications: boolean
+  missingHeadingsRetry?: string[]
+}): string {
+  const taskRel = `${params.tasksDir}/${params.slug}`
+  const requiredList = REQUIRED_PLAN_HEADINGS.map((h) => `- \`## ${h}\``).join('\n')
+
+  const lines = [
+    `You are authoring Plan Suggestion \`${params.suggestionId}\` for task \`${params.slug}\` in read-only mode.`,
+    `Read \`${taskRel}/00-task-brief.md\` and \`${taskRel}/data/00-context.json\`${params.hasClarifications ? `, \`${taskRel}/00-clarifications.md\`` : ''}${params.hasScopedNotes ? `, and \`${taskRel}/notes-for-run.md\`` : ''}.`,
+    `If media frames are listed in \`00-context.json\` under \`${taskRel}/.smartflows/assets/\`, inspect them directly.`,
+    params.blind
+      ? 'You are running in BLIND isolation: inspect the repository inside your current working directory only; do NOT attempt to access paths outside this workspace.'
+      : `Also inspect the existing active suggestions and reviews inside \`${taskRel}/\` to build upon their strongest ideas and address open findings.`,
+    '',
+    'Return ONLY the complete native Markdown document for the plan (do NOT wrap the document in JSON or an outer markdown code fence).',
+    'Your Markdown plan MUST include all 7 of these `##` section headings (numbered prefixes like `## 1. Problem & Constraints` are allowed):',
+    requiredList
+  ]
+
+  if (params.missingHeadingsRetry && params.missingHeadingsRetry.length > 0) {
+    lines.push(
+      '',
+      `IMPORTANT RETRY FIX: Your previous draft was missing these required \`##\` headings: ${params.missingHeadingsRetry.map((h) => `\`## ${h}\``).join(', ')}. Emit the full complete Markdown plan including every required heading.`
+    )
+  }
+
+  return lines.join('\n')
+}
+
+export function buildSuggestionReviewPrompt(params: {
+  slug: string
+  tasksDir: string
+  reviewId: string
+  targetSuggestionId: string
+  targetRelPath: string
+  siblingRelPaths: string[]
+  rubricText: string
+  hasScopedNotes: boolean
+}): string {
+  const taskRel = `${params.tasksDir}/${params.slug}`
+  return [
+    `You are conducting Cross-Review \`${params.reviewId}\` targeting Plan Suggestion \`${params.targetSuggestionId}\` (\`${taskRel}/${params.targetRelPath}\`).`,
+    `Read \`${taskRel}/00-task-brief.md\`, \`${taskRel}/data/00-context.json\`, and the target suggestion \`${taskRel}/${params.targetRelPath}\`.`,
+    params.siblingRelPaths.length > 0
+      ? `Also read sibling completed suggestions (${params.siblingRelPaths.map((p) => `\`${taskRel}/${p}\``).join(', ')}) so you can compare competing designs in \`designForks[]\` and extract cross-plan \`mustAdoptIdeas[]\`.`
+      : 'There are no sibling suggestions in this batch (`designForks` may be `[]`).',
+    params.hasScopedNotes
+      ? `Incorporate the human directives in \`${taskRel}/notes-for-run.md\`.`
+      : '',
+    '',
+    params.rubricText,
+    '',
+    `Assign stable prefixed IDs to findings (e.g. \`${params.reviewId}-F01\`) and must-adopt ideas (e.g. \`${params.reviewId}-A01\`), with \`anchor: { "kind": "plan_section", "targetId": "${params.targetSuggestionId}", "heading": "<section heading>" }\`.`,
+    'Return valid JSON matching the requested JSON Schema.'
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+export function buildSynthesisStepAPrompt(params: {
+  slug: string
+  tasksDir: string
+  activeFindings: ActiveRequiredFinding[]
+  hasPriorMaster: boolean
+  hasScopedNotes: boolean
+  revisionReason?: string
+  missingHeadingsRetry?: string[]
+}): string {
+  const taskRel = `${params.tasksDir}/${params.slug}`
+  const requiredList = REQUIRED_PLAN_HEADINGS.map((h) => `- \`## ${h}\``).join('\n')
+  const findingsDigest =
+    params.activeFindings.length > 0
+      ? params.activeFindings
+          .map(
+            (f) =>
+              `- \`${f.id}\` (${f.sourceId}, ${f.kind}${f.severity ? `/${f.severity}` : ''}): ${f.title}`
+          )
+          .join('\n')
+      : '- (No active BLOCKER/MAJOR findings or must-adopt items)'
+
+  return [
+    `You are synthesizing the authoritative \`02-master-plan.md\` for task \`${params.slug}\` in read-only mode (Step A: Native Markdown).`,
+    `Read \`${taskRel}/00-task-brief.md\`, \`${taskRel}/data/00-context.json\`, all active \`01-plan-suggestion-*.md\` files, and all review records inside \`${taskRel}/\`.`,
+    params.hasPriorMaster
+      ? `Read the current \`${taskRel}/02-master-plan.md\` and \`${taskRel}/data/02-ledger.json\` and preserve previously verified strengths while applying revisions.`
+      : '',
+    params.hasScopedNotes ? `Honor every human directive in \`${taskRel}/notes-for-run.md\`.` : '',
+    params.revisionReason ? `\nRevision Focus:\n${params.revisionReason}\n` : '',
+    '',
+    'Every active `must_adopt` idea and `BLOCKER`/`MAJOR` finding below must either be substantively integrated under a clear `#`/`##`/`###` heading in `02-master-plan.md` or consciously rejected with strong engineering rationale in Step B:',
+    findingsDigest,
+    '',
+    ' Your native Markdown output MUST include all 7 required `##` headings:',
+    requiredList,
+    ...(params.missingHeadingsRetry && params.missingHeadingsRetry.length > 0
+      ? [
+          '',
+          `RETRY FIX REQUIRED: Your previous draft was missing: ${params.missingHeadingsRetry.map((h) => `\`## ${h}\``).join(', ')}. Output the full Master Plan Markdown with all 7 headings.`
+        ]
+      : []),
+    '',
+    'Return ONLY the complete native Markdown of `02-master-plan.md` (no JSON wrapper).'
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+export function buildSynthesisStepBPrompt(params: {
+  masterPlanMarkdown: string
+  parsedHeadings: ParsedHeading[]
+  activeFindings: ActiveRequiredFinding[]
+  validNoteIds: string[]
+  retryViolations?: string[]
+}): string {
+  const headingLines = params.parsedHeadings
+    .filter((h) => h.level <= 3)
+    .map((h) => `- ${h.rawLine}`)
+    .join('\n')
+
+  const requiredLines =
+    params.activeFindings.length > 0
+      ? params.activeFindings
+          .map(
+            (f) =>
+              `- findingId: "${f.id}" | sourceId: "${f.sourceId}" | kind: "${f.kind}" | title: ${JSON.stringify(f.title)}`
+          )
+          .join('\n')
+      : '- (None — return `entries: []`)'
+
+  return [
+    'Now produce Step B: the structured Adoption & Resolution Ledger (`02-ledger.json`) and Architectural Decisions (`02-decisions.json`) matching the exact `02-master-plan.md` just authored.',
+    '',
+    'Exact `#` / `##` / `###` headings parsed from `02-master-plan.md` (every `"adopted"` entry MUST set `targetHeading` to one of these exact strings, and `summaryOfChange` MUST be >= 20 characters):',
+    headingLines || '- (none)',
+    '',
+    'Every single `ActiveRequiredFinding` below MUST appear in `entries[]`:',
+    '- If `"adopted"`: set `targetHeading` to an exact heading from the list above and `summaryOfChange` (>= 20 chars).',
+    '- If `"rejected"`: set `rationale` (>= 40 chars explaining why it was rejected).',
+    `- If \`"superseded_by_human_note"\`: set \`noteId\` to one of [${params.validNoteIds.join(', ') || 'none'}] and \`rationale\` (>= 20 chars).`,
+    '',
+    'Required Findings List:',
+    requiredLines,
+    ...(params.retryViolations && params.retryViolations.length > 0
+      ? [
+          '',
+          'CRITICAL LEDGER VERIFIER ERRORS FROM PREVIOUS ATTEMPT — FIX ALL OF THESE:',
+          ...params.retryViolations.map((v) => `- ${v}`)
+        ]
+      : []),
+    '',
+    'Reference `02-master-plan.md` text:',
+    '---',
+    params.masterPlanMarkdown,
+    '---',
+    'Return valid JSON matching the requested JSON Schema.'
+  ].join('\n')
+}
+
+export function buildMasterReviewPrompt(params: {
+  slug: string
+  tasksDir: string
+  reviewId: string
+  passId?: string
+  rubricText: string
+  diffSincePass1?: string
+  hasScopedNotes: boolean
+}): string {
+  const taskRel = `${params.tasksDir}/${params.slug}`
+  return [
+    `You are executing Master Plan Review \`${params.reviewId}\`${params.passId ? ` (Pass \`${params.passId}\`)` : ''} in read-only mode.`,
+    `Inspect \`${taskRel}/00-task-brief.md\`, \`${taskRel}/02-master-plan.md\`, \`${taskRel}/data/02-ledger.json\`, \`${taskRel}/data/02-decisions.json\`, and \`${taskRel}/data/00-context.json\`.`,
+    params.hasScopedNotes ? `Also honor \`${taskRel}/notes-for-run.md\`.` : '',
+    params.diffSincePass1
+      ? [
+          '',
+          '### Markdown Diff Since Pass 1 Verified Baseline (Regression Spot-Check)',
+          'Verify these recent revisions did not introduce regressions against earlier passes:',
+          '```diff',
+          params.diffSincePass1.slice(0, 15_000),
+          '```'
+        ].join('\n')
+      : '',
+    '',
+    params.rubricText,
+    '',
+    `Assign stable IDs (e.g. \`${params.reviewId}-B01\`) to any \`blockingIssues[]\`, with \`anchor: { "kind": "plan_section", "targetId": "02-master-plan.md", "heading": "<section heading>" }\`.`,
+    'Return valid JSON matching the requested JSON Schema.'
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+export function buildSplitTaskGraphPrompt(params: {
+  slug: string
+  tasksDir: string
+}): string {
+  const taskRel = `${params.tasksDir}/${params.slug}`
+  return [
+    `Decompose the APPROVED Master Plan \`${taskRel}/02-master-plan.md\` (alongside \`${taskRel}/data/02-decisions.json\` and \`${taskRel}/data/00-context.json\`) into an acyclic execution Task DAG (\`03-task-graph.json\`).`,
+    '- Put shared TypeScript interfaces, schemas, and cross-cutting contracts in Wave `0` (`wave: 0, isSharedContractWave0: true`) so later parallel waves depend on locked contracts.',
+    '- Every task MUST declare explicit `id` (`T01`, `T02`, ...), `slug`, `title`, `wave`, `dependsOn[]`, non-empty `ownedPaths[]` (exact repo file/dir globs it touches), non-empty `verifyCommands[]`, and detailed implementation `specMarkdown`.',
+    '- Avoid overlapping `ownedPaths` across tasks in the same wave (any overlap will be automatically serialized by the engine).',
+    'Return valid JSON matching the requested JSON Schema.'
+  ].join('\n')
+}

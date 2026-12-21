@@ -1,0 +1,325 @@
+import {
+  EffectiveSmartFlowsConfigSchema,
+  RawSmartFlowsConfigSchema,
+  type AgentConfig,
+  type EffectiveSmartFlowsConfig,
+  type PresetName,
+  type RawSmartFlowsConfig
+} from './config'
+
+export const DEFAULT_AGENTS: Record<string, AgentConfig> = {
+  'claude-opus': {
+    provider: 'claude-code',
+    model: 'opus',
+    family: 'anthropic',
+    effort: 'high',
+    requireSubscriptionAuth: true
+  },
+  'agy-gemini': {
+    provider: 'antigravity',
+    model: 'gemini-4-neon-high',
+    family: 'google',
+    effort: 'high',
+    requireSubscriptionAuth: true
+  },
+  codex: {
+    provider: 'codex',
+    model: 'gpt-5.3-codex',
+    family: 'openai',
+    effort: 'high',
+    requireSubscriptionAuth: true
+  },
+  'opencode-go': {
+    provider: 'opencode',
+    model: 'opencode-go/gpt-6-luna',
+    family: 'openai',
+    requireSubscriptionAuth: true
+  }
+}
+
+export const DEFAULT_FALLBACKS: Record<string, string[]> = {
+  codex: ['opencode-go', 'agy-gemini', 'claude-opus'],
+  'opencode-go': ['codex', 'agy-gemini', 'claude-opus'],
+  'agy-gemini': ['claude-opus', 'opencode-go', 'codex'],
+  'claude-opus': ['agy-gemini', 'opencode-go', 'codex']
+}
+
+const BASE_SHARED = {
+  $schema: './schemas/smartflows.schema.json',
+  version: 1 as const,
+  tasksDir: 'tasks',
+  agents: DEFAULT_AGENTS,
+  fallbacks: DEFAULT_FALLBACKS,
+  concurrency: {
+    'claude-code': 2,
+    antigravity: 2,
+    codex: 1,
+    opencode: 1,
+    fake: 16
+  },
+  git: {
+    autoCommit: false,
+    ignoreIntermediateArtifacts: false
+  },
+  safety: {
+    stepTimeoutMinutes: 20,
+    batchPauseAfterMinutes: 90,
+    confirmBatchAboveRuns: 10,
+    includeWorkingTreeInSnapshots: true
+  },
+  server: {
+    host: '127.0.0.1',
+    port: 4317
+  }
+}
+
+export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
+  'plan-standard': {
+    ...BASE_SHARED,
+    preset: 'plan-standard',
+    planning: {
+      clarify: { enabled: true, agent: 'claude-opus' },
+      suggestions: {
+        agents: ['claude-opus', 'agy-gemini'],
+        blind: true
+      },
+      crossReview: {
+        reviewsPerSuggestion: 1,
+        policy: 'different-family',
+        rubric: 'builtin:cross-review'
+      },
+      synthesis: {
+        agent: 'claude-opus',
+        decomposerAgent: 'claude-opus',
+        allowAutoApproveForSplit: false,
+        maxAutoRevisionsPerInvocation: 2
+      },
+      masterReviewPasses: [
+        {
+          id: 'sufficiency',
+          rubric: 'builtin:plan-sufficiency',
+          reviewers: 'different-family',
+          count: 1,
+          defaultReviseRounds: 1
+        }
+      ]
+    }
+  },
+  'plan-deep': {
+    ...BASE_SHARED,
+    preset: 'plan-deep',
+    planning: {
+      clarify: { enabled: true, agent: 'claude-opus' },
+      suggestions: {
+        agents: ['claude-opus', 'agy-gemini', 'opencode-go'],
+        blind: true
+      },
+      crossReview: {
+        reviewsPerSuggestion: 'all-peers',
+        policy: 'all-peers',
+        rubric: 'builtin:cross-review'
+      },
+      synthesis: {
+        agent: 'claude-opus',
+        decomposerAgent: 'claude-opus',
+        allowAutoApproveForSplit: false,
+        maxAutoRevisionsPerInvocation: 4
+      },
+      masterReviewPasses: [
+        {
+          id: 'sufficiency',
+          rubric: 'builtin:plan-sufficiency',
+          reviewers: 'different-family',
+          count: 1,
+          defaultReviseRounds: 1
+        },
+        {
+          id: 'security',
+          rubric: 'builtin:security',
+          reviewers: 'different-family',
+          count: 1,
+          defaultReviseRounds: 1
+        }
+      ]
+    }
+  },
+  // Phase 3 reserved presets resolve to complete planning defaults in Phase 1
+  'full-factory': {
+    ...BASE_SHARED,
+    preset: 'full-factory',
+    planning: {
+      clarify: { enabled: true, agent: 'claude-opus' },
+      suggestions: {
+        agents: ['claude-opus', 'agy-gemini', 'opencode-go'],
+        blind: true
+      },
+      crossReview: {
+        reviewsPerSuggestion: 'all-peers',
+        policy: 'all-peers',
+        rubric: 'builtin:cross-review'
+      },
+      synthesis: {
+        agent: 'claude-opus',
+        decomposerAgent: 'claude-opus',
+        allowAutoApproveForSplit: false,
+        maxAutoRevisionsPerInvocation: 4
+      },
+      masterReviewPasses: [
+        {
+          id: 'sufficiency',
+          rubric: 'builtin:plan-sufficiency',
+          reviewers: 'different-family',
+          count: 1,
+          defaultReviseRounds: 1
+        },
+        {
+          id: 'security',
+          rubric: 'builtin:security',
+          reviewers: 'different-family',
+          count: 1,
+          defaultReviseRounds: 1
+        }
+      ]
+    }
+  },
+  'quick-build': {
+    ...BASE_SHARED,
+    preset: 'quick-build',
+    planning: {
+      clarify: { enabled: false, agent: 'claude-opus' },
+      suggestions: {
+        agents: ['claude-opus', 'agy-gemini'],
+        blind: true
+      },
+      crossReview: {
+        reviewsPerSuggestion: 1,
+        policy: 'different-family',
+        rubric: 'builtin:cross-review'
+      },
+      synthesis: {
+        agent: 'claude-opus',
+        decomposerAgent: 'claude-opus',
+        allowAutoApproveForSplit: false,
+        maxAutoRevisionsPerInvocation: 1
+      },
+      masterReviewPasses: [
+        {
+          id: 'sufficiency',
+          rubric: 'builtin:plan-sufficiency',
+          reviewers: 'different-family',
+          count: 1,
+          defaultReviseRounds: 1
+        }
+      ]
+    }
+  }
+}
+
+export function getPresetTemplate(preset: PresetName = 'plan-standard'): EffectiveSmartFlowsConfig {
+  return structuredClone(BUILTIN_PRESETS[preset])
+}
+
+/**
+ * Resolves user `smartflows.json` over its chosen preset template.
+ *
+ * Enforces §4.1 Unambiguous Slot Override Rule:
+ * Any top-level slot specified under `planning` (`clarify`, `suggestions`,
+ * `crossReview`, `synthesis`, `masterReviewPasses`) replaces that preset slot
+ * as a whole — arrays replace cleanly and are never implicitly merged.
+ */
+export function resolveEffectiveConfig(rawInput?: unknown): EffectiveSmartFlowsConfig {
+  const raw: RawSmartFlowsConfig = RawSmartFlowsConfigSchema.parse(rawInput ?? { version: 1 })
+  const presetName: PresetName = raw.preset ?? 'plan-standard'
+  const preset = getPresetTemplate(presetName)
+
+  const agents = raw.agents ? structuredClone(raw.agents) : preset.agents
+  const fallbacks = raw.fallbacks ? structuredClone(raw.fallbacks) : preset.fallbacks
+
+  const masterReviewPasses =
+    raw.planning?.masterReviewPasses !== undefined
+      ? structuredClone(raw.planning.masterReviewPasses)
+      : preset.planning.masterReviewPasses
+
+  const sumReviseRounds = masterReviewPasses.reduce((acc, p) => acc + p.defaultReviseRounds, 0)
+  const synthesisBase =
+    raw.planning?.synthesis !== undefined
+      ? structuredClone(raw.planning.synthesis)
+      : preset.planning.synthesis
+
+  const synthesis = {
+    ...synthesisBase,
+    maxAutoRevisionsPerInvocation:
+      synthesisBase.maxAutoRevisionsPerInvocation ?? Math.max(1, sumReviseRounds)
+  }
+
+  const effective: EffectiveSmartFlowsConfig = {
+    ...(raw.$schema ? { $schema: raw.$schema } : preset.$schema ? { $schema: preset.$schema } : {}),
+    version: 1,
+    tasksDir: raw.tasksDir ?? preset.tasksDir,
+    preset: presetName,
+    agents,
+    fallbacks,
+    planning: {
+      clarify:
+        raw.planning?.clarify !== undefined
+          ? structuredClone(raw.planning.clarify)
+          : preset.planning.clarify,
+      suggestions:
+        raw.planning?.suggestions !== undefined
+          ? structuredClone(raw.planning.suggestions)
+          : preset.planning.suggestions,
+      crossReview:
+        raw.planning?.crossReview !== undefined
+          ? structuredClone(raw.planning.crossReview)
+          : preset.planning.crossReview,
+      synthesis,
+      masterReviewPasses
+    },
+    concurrency: {
+      ...preset.concurrency,
+      ...(raw.concurrency ?? {})
+    },
+    git: {
+      ...preset.git,
+      ...(raw.git ?? {})
+    },
+    safety: {
+      ...preset.safety,
+      ...(raw.safety ?? {})
+    },
+    server: {
+      ...preset.server,
+      ...(raw.server ?? {})
+    }
+  }
+
+  const parsed = EffectiveSmartFlowsConfigSchema.parse(effective)
+  validateAgentReferences(parsed)
+  return parsed
+}
+
+function validateAgentReferences(cfg: EffectiveSmartFlowsConfig): void {
+  const known = new Set(Object.keys(cfg.agents))
+  const check = (id: string, where: string): void => {
+    if (!known.has(id)) {
+      throw new Error(`Config error: ${where} references unknown agent '${id}'. Defined agents: ${[...known].join(', ')}`)
+    }
+  }
+
+  if (cfg.planning.clarify.enabled) {
+    check(cfg.planning.clarify.agent, 'planning.clarify.agent')
+  }
+  for (const a of cfg.planning.suggestions.agents) {
+    check(a, 'planning.suggestions.agents')
+  }
+  check(cfg.planning.synthesis.agent, 'planning.synthesis.agent')
+  check(cfg.planning.synthesis.decomposerAgent, 'planning.synthesis.decomposerAgent')
+
+  for (const pass of cfg.planning.masterReviewPasses) {
+    if (Array.isArray(pass.reviewers)) {
+      for (const r of pass.reviewers) {
+        check(r, `planning.masterReviewPasses[${pass.id}].reviewers`)
+      }
+    }
+  }
+}

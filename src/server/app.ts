@@ -1,0 +1,757 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { serve } from '@hono/node-server'
+import type { CliAgentRegistry, CliEvent } from '@iserter/cli-agents'
+import { Hono } from 'hono'
+import { streamSSE } from 'hono/streaming'
+import {
+  loadProjectConfig,
+  previewBatchCost,
+  saveProjectConfig
+} from '../engine/configLoader'
+import { reapStaleInFlightRuns } from '../engine/locks'
+import { pruneOrphanedSnapshots } from '../engine/snapshots'
+import { getSmartFlowsHomeDir, readJsonIfExists } from '../engine/utils'
+import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../engine/workflows'
+import {
+  ClarificationsArtifactSchema,
+  ContextArtifactSchema,
+  DecisionsArtifactSchema,
+  LedgerArtifactSchema,
+  MasterReviewArtifactSchema,
+  NotesArtifactSchema,
+  SuggestionReviewArtifactSchema,
+  TaskGraphArtifactSchema
+} from '../schemas/artifacts'
+import type { PresetName } from '../schemas/config'
+import { BUILTIN_PRESETS } from '../schemas/presets'
+import { ProjectsRegistry } from './projectsRegistry'
+import {
+  buildAllowedHostSet,
+  constantTimeEquals,
+  createApiAuthMiddleware,
+  createHostAndOriginGuard,
+  ensureServerBootstrapToken,
+  isRequestAuthenticated,
+  issueSessionCookie
+} from './security'
+
+export interface LiveAgentRunSummary {
+  agentRunId: string
+  projectId: string
+  taskSlug: string
+  command: string
+  agentId: string
+  provider: string
+  model: string
+  startedAt: string
+  finishedAt?: string
+  status: 'running' | 'completed' | 'failed'
+  durationMs?: number
+  tokensIn?: number
+  tokensOut?: number
+  errorMessage?: string
+  recentEvents: CliEvent[]
+}
+
+export interface CreateSmartFlowsAppOptions {
+  defaultRepoRoot: string
+  host?: string
+  port?: number
+  allowedHosts?: string[]
+  homeDir?: string
+  registry?: CliAgentRegistry
+  lockDir?: string
+  workRootDir?: string
+  staticWebDir?: string
+}
+
+export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
+  const host = opts.host ?? '127.0.0.1'
+  const port = opts.port ?? 4317
+  const homeDir = opts.homeDir ?? getSmartFlowsHomeDir()
+  const bootstrapToken = ensureServerBootstrapToken(homeDir)
+  const allowedHosts = buildAllowedHostSet(host, port, opts.allowedHosts)
+
+  const projectsRegistry = new ProjectsRegistry(homeDir)
+  const defaultProject = projectsRegistry.register(opts.defaultRepoRoot)
+
+  const engines = new Map<string, SmartFlowsEngine>()
+  const liveRuns = new Map<string, LiveAgentRunSummary>()
+  const sseSubscribers = new Set<(event: SmartFlowsLiveEvent & { projectId: string }) => void>()
+
+  const broadcast = (projectId: string, ev: SmartFlowsLiveEvent): void => {
+    if (ev.type === 'agent-run-started') {
+      liveRuns.set(ev.agentRunId, {
+        agentRunId: ev.agentRunId,
+        projectId,
+        taskSlug: ev.taskSlug,
+        command: ev.command,
+        agentId: ev.agentId,
+        provider: ev.provider,
+        model: ev.model,
+        startedAt: ev.startedAt,
+        status: 'running',
+        recentEvents: []
+      })
+    } else if (ev.type === 'agent-cli-event') {
+      const rec = liveRuns.get(ev.agentRunId)
+      if (rec) {
+        rec.recentEvents.push(ev.event)
+        if (rec.recentEvents.length > 250) {
+          rec.recentEvents.splice(0, rec.recentEvents.length - 250)
+        }
+      }
+    } else if (ev.type === 'agent-run-finished') {
+      const rec = liveRuns.get(ev.agentRunId)
+      if (rec) {
+        rec.status = ev.ok ? 'completed' : 'failed'
+        rec.finishedAt = new Date().toISOString()
+        rec.durationMs = ev.durationMs
+        rec.tokensIn = ev.tokensIn
+        rec.tokensOut = ev.tokensOut
+        rec.errorMessage = ev.errorMessage
+      }
+    }
+
+    const enriched = { ...ev, projectId }
+    for (const sub of sseSubscribers) {
+      try {
+        sub(enriched)
+      } catch {
+        /* ignore subscriber failure */
+      }
+    }
+  }
+
+  const getEngineForProject = (projectId?: string, repoRootOverride?: string): {
+    projectId: string
+    engine: SmartFlowsEngine
+  } => {
+    let entry = repoRootOverride
+      ? projectsRegistry.register(repoRootOverride)
+      : projectId
+        ? projectsRegistry.get(projectId)
+        : defaultProject
+    if (!entry) {
+      entry = projectsRegistry.list()[0] ?? defaultProject
+    }
+
+    let engine = engines.get(entry.id)
+    if (!engine) {
+      engine = new SmartFlowsEngine({
+        repoRoot: entry.path,
+        registry: opts.registry,
+        lockDir: opts.lockDir ?? path.join(homeDir, 'locks'),
+        workRootDir: opts.workRootDir ?? path.join(homeDir, 'work'),
+        onEvent: (ev) => broadcast(entry!.id, ev)
+      })
+      engines.set(entry.id, engine)
+    }
+    return { projectId: entry.id, engine }
+  }
+
+  // Startup cleanup: prune orphaned worktrees and stale in-flight runs across registered repos
+  for (const proj of projectsRegistry.list()) {
+    pruneOrphanedSnapshots(proj.path, opts.workRootDir ?? path.join(homeDir, 'work'))
+    const { engine } = getEngineForProject(proj.id)
+    for (const slug of engine.listTaskSlugs()) {
+      void reapStaleInFlightRuns(engine.getTaskDir(slug)).catch(() => {})
+    }
+  }
+
+  const app = new Hono()
+
+  // Global security guard: Host (DNS rebinding) + Origin (browser CSRF)
+  app.use('*', createHostAndOriginGuard({ allowedHosts }))
+  app.use('/api/*', createApiAuthMiddleware(bootstrapToken))
+
+  // ── Public Health & Session Bootstrap ───────────────────────────────
+  app.get('/api/health', (c) => {
+    return c.json({ ok: true, service: 'smartflows', version: '0.1.0' })
+  })
+
+  app.post('/api/session', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { token?: string }
+    const supplied = (body.token ?? '').trim()
+    if (!supplied || !constantTimeEquals(supplied, bootstrapToken)) {
+      return c.json({ ok: false, error: 'Invalid server token.' }, 401)
+    }
+    issueSessionCookie(c, bootstrapToken)
+    return c.json({ ok: true, authenticated: true })
+  })
+
+  app.get('/api/session/status', (c) => {
+    return c.json({
+      ok: true,
+      authenticated: isRequestAuthenticated(c, bootstrapToken),
+      defaultProjectId: defaultProject.id
+    })
+  })
+
+  // ── Multi-Repo Switcher (`~/.smartflows/projects.json`) ─────────────
+  app.get('/api/projects', (c) => {
+    return c.json({
+      ok: true,
+      defaultProjectId: defaultProject.id,
+      projects: projectsRegistry.list()
+    })
+  })
+
+  app.post('/api/projects', async (c) => {
+    try {
+      const body = (await c.req.json()) as { path: string; name?: string }
+      const entry = projectsRegistry.register(body.path, body.name)
+      return c.json({ ok: true, project: entry })
+    } catch (err: any) {
+      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    }
+  })
+
+  app.delete('/api/projects/:id', (c) => {
+    const removed = projectsRegistry.remove(c.req.param('id'))
+    return c.json({ ok: true, removed })
+  })
+
+  // ── Doctor, Presets & Config (`smartflows.json`) ────────────────────
+  app.get('/api/presets', (c) => {
+    return c.json({ ok: true, presets: BUILTIN_PRESETS })
+  })
+
+  app.get('/api/doctor', async (c) => {
+    try {
+      const { engine, projectId } = getEngineForProject(c.req.query('projectId'))
+      const includeUsage = c.req.query('usage') !== 'false'
+      const report = await engine.doctor({ includeUsageProbe: includeUsage })
+      return c.json({ ok: true, projectId, report })
+    } catch (err: any) {
+      return c.json({ ok: false, error: err?.message ?? String(err) }, 500)
+    }
+  })
+
+  app.get('/api/config', (c) => {
+    try {
+      const { engine, projectId } = getEngineForProject(c.req.query('projectId'))
+      const loaded = loadProjectConfig(engine.repoRoot)
+      return c.json({
+        ok: true,
+        projectId,
+        configPath: loaded.configPath,
+        existsOnDisk: loaded.existsOnDisk,
+        raw: loaded.raw,
+        effective: loaded.effective
+      })
+    } catch (err: any) {
+      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    }
+  })
+
+  app.put('/api/config', async (c) => {
+    try {
+      const projectId = c.req.query('projectId')
+      const { engine } = getEngineForProject(projectId)
+      const body = (await c.req.json()) as { config: unknown }
+      const saved = saveProjectConfig(engine.repoRoot, body.config ?? body)
+      const reloaded = loadProjectConfig(engine.repoRoot)
+      return c.json({
+        ok: true,
+        configPath: saved.configPath,
+        raw: reloaded.raw,
+        effective: saved.effective
+      })
+    } catch (err: any) {
+      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    }
+  })
+
+  // ── Tasks List, Creation & Full Workbench Payload ───────────────────
+  app.get('/api/tasks', async (c) => {
+    try {
+      const { engine, projectId } = getEngineForProject(c.req.query('projectId'))
+      const slugs = engine.listTaskSlugs()
+      const tasks = await Promise.all(
+        slugs.map(async (slug) => {
+          const { manifest, state } = await engine.getTaskStatus(slug)
+          return { slug, manifest, state }
+        })
+      )
+      return c.json({ ok: true, projectId, tasks })
+    } catch (err: any) {
+      return c.json({ ok: false, error: err?.message ?? String(err) }, 500)
+    }
+  })
+
+  app.post('/api/tasks', async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        projectId?: string
+        slug: string
+        preset?: PresetName
+        briefContent?: string
+      }
+      const { engine } = getEngineForProject(body.projectId)
+      const created = await engine.createTask({
+        slug: body.slug,
+        preset: body.preset,
+        briefContent: body.briefContent
+      })
+      const { state } = await engine.getTaskStatus(created.slug)
+      return c.json({ ok: true, slug: created.slug, manifest: created.manifest, state })
+    } catch (err: any) {
+      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    }
+  })
+
+  app.get('/api/tasks/:slug', async (c) => {
+    try {
+      const slug = c.req.param('slug')
+      const { engine, projectId } = getEngineForProject(c.req.query('projectId'))
+      const { manifest, state, taskDir, config } = await engine.getTaskStatus(slug)
+
+      const readTextOpt = (rel?: string): string | null => {
+        if (!rel) return null
+        const abs = path.join(taskDir, rel)
+        return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf-8') : null
+      }
+
+      const briefMarkdown = readTextOpt(manifest.brief.path) ?? ''
+      const masterPlanMarkdown = readTextOpt('02-master-plan.md')
+      const decisionSummaryMarkdown = readTextOpt('02-decision-summary.md')
+      const ledgerMarkdown = readTextOpt('02-ledger.md')
+
+      const suggestions = manifest.suggestions.map((s) => ({
+        ...s,
+        markdown: readTextOpt(s.path) ?? ''
+      }))
+
+      const suggestionReviews = manifest.suggestionReviews.map((sr) => ({
+        ...sr,
+        markdown: readTextOpt(sr.markdownPath) ?? '',
+        data: readJsonIfExists(path.join(taskDir, sr.jsonPath), SuggestionReviewArtifactSchema)
+      }))
+
+      const masterReviews = manifest.masterReviews.map((mr) => ({
+        ...mr,
+        markdown: readTextOpt(mr.markdownPath) ?? '',
+        data: readJsonIfExists(path.join(taskDir, mr.jsonPath), MasterReviewArtifactSchema)
+      }))
+
+      const masterHistory = (manifest.masterPlan?.history ?? []).map((h) => ({
+        ...h,
+        markdown: readTextOpt(h.historyPath) ?? ''
+      }))
+
+      const ledger = readJsonIfExists(path.join(taskDir, 'data', '02-ledger.json'), LedgerArtifactSchema)
+      const decisions = readJsonIfExists(
+        path.join(taskDir, 'data', '02-decisions.json'),
+        DecisionsArtifactSchema
+      )
+      const notes = readJsonIfExists(path.join(taskDir, 'data', '00-notes.json'), NotesArtifactSchema)
+      const clarifications = readJsonIfExists(
+        path.join(taskDir, 'data', '00-clarifications.json'),
+        ClarificationsArtifactSchema
+      )
+      const context = readJsonIfExists(
+        path.join(taskDir, 'data', '00-context.json'),
+        ContextArtifactSchema
+      )
+      const taskGraph = readJsonIfExists(
+        path.join(taskDir, 'data', '03-task-graph.json'),
+        TaskGraphArtifactSchema
+      )
+      const splitTasks = (manifest.taskGraph?.renderedTaskPaths ?? []).map((rel) => ({
+        path: rel,
+        markdown: readTextOpt(rel) ?? ''
+      }))
+
+      const conflictCandidateMarkdown = manifest.conflict
+        ? readTextOpt(manifest.conflict.candidatePath)
+        : null
+
+      return c.json({
+        ok: true,
+        projectId,
+        config,
+        manifest,
+        state,
+        documents: {
+          briefMarkdown,
+          masterPlanMarkdown,
+          decisionSummaryMarkdown,
+          ledgerMarkdown,
+          conflictCandidateMarkdown,
+          suggestions,
+          suggestionReviews,
+          masterReviews,
+          masterHistory,
+          splitTasks
+        },
+        records: {
+          ledger,
+          decisions,
+          notes,
+          clarifications,
+          context,
+          taskGraph
+        }
+      })
+    } catch (err: any) {
+      return c.json({ ok: false, error: err?.message ?? String(err) }, 404)
+    }
+  })
+
+  // ── Direct Brief, Master Plan, Notes & Clarifications Mutations ─────
+  app.put('/api/tasks/:slug/brief', async (c) => {
+    try {
+      const slug = c.req.param('slug')
+      const body = (await c.req.json()) as { projectId?: string; content: string }
+      const { engine } = getEngineForProject(body.projectId)
+      const res = await engine.updateBrief(slug, body.content)
+      return c.json({ ok: true, ...res })
+    } catch (err: any) {
+      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    }
+  })
+
+  app.put('/api/tasks/:slug/master-plan', async (c) => {
+    try {
+      const slug = c.req.param('slug')
+      const body = (await c.req.json()) as {
+        projectId?: string
+        content: string
+        expectedSha256?: string
+      }
+      const { engine } = getEngineForProject(body.projectId)
+      const res = await engine.saveHumanMasterPlanEdit({
+        slug,
+        content: body.content,
+        expectedSha256: body.expectedSha256
+      })
+      return c.json({ ok: true, ...res })
+    } catch (err: any) {
+      return c.json({ ok: false, error: err?.message ?? String(err) }, 409)
+    }
+  })
+
+  app.post('/api/tasks/:slug/notes', async (c) => {
+    try {
+      const slug = c.req.param('slug')
+      const body = (await c.req.json()) as {
+        projectId?: string
+        text: string
+        scope?: 'global' | 'scoped'
+      }
+      const { engine } = getEngineForProject(body.projectId)
+      const note = await engine.addHumanNote({
+        slug,
+        text: body.text,
+        scope: body.scope
+      })
+      return c.json({ ok: true, note })
+    } catch (err: any) {
+      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    }
+  })
+
+  app.post('/api/tasks/:slug/clarify', async (c) => {
+    try {
+      const slug = c.req.param('slug')
+      const body = (await c.req.json()) as {
+        projectId?: string
+        answers: Record<string, string>
+        continuePlan?: boolean
+      }
+      const { engine } = getEngineForProject(body.projectId)
+      const clarifications = await engine.answerClarifications({
+        slug,
+        answers: body.answers
+      })
+      if (body.continuePlan) {
+        void engine.runPlanBatch({ slug, skipClarify: true }).catch((err) => {
+          console.error(`Background plan continuation failed for '${slug}':`, err)
+        })
+      }
+      return c.json({ ok: true, clarifications, continued: Boolean(body.continuePlan) })
+    } catch (err: any) {
+      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    }
+  })
+
+  app.post('/api/tasks/:slug/preview', async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        projectId?: string
+        action: 'plan' | 'suggest' | 'review' | 'master' | 'split'
+        agents?: string[]
+        reviewsPerPlan?: number | 'all-peers'
+        autoReview?: boolean
+      }
+      const { engine } = getEngineForProject(body.projectId)
+      const preview = previewBatchCost({
+        action: body.action,
+        config: engine.getConfig(),
+        agents: body.agents,
+        reviewsPerPlan: body.reviewsPerPlan,
+        autoReview: body.autoReview
+      })
+      return c.json({ ok: true, preview })
+    } catch (err: any) {
+      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    }
+  })
+
+  // ── Workbench & CLI-Delegated Actions ───────────────────────────────
+  app.post('/api/tasks/:slug/actions/:action', async (c) => {
+    const slug = c.req.param('slug')
+    const action = c.req.param('action')
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, any>
+    const { engine } = getEngineForProject(body.projectId, body.repoRoot)
+    const wait = body.wait === true
+
+    const executeAction = async (): Promise<unknown> => {
+      switch (action) {
+        case 'plan':
+          return engine.runPlanBatch({
+            slug,
+            agents: body.agents,
+            reviewsPerPlan: body.reviewsPerPlan,
+            includeWorkingTree: body.includeWorkingTree,
+            skipClarify: body.skipClarify,
+            notes: body.notes
+          })
+        case 'suggest':
+          return engine.runSuggest({
+            slug,
+            agents: body.agents,
+            blind: body.blind,
+            notes: body.notes,
+            autoReview: body.autoReview,
+            includeWorkingTree: body.includeWorkingTree
+          })
+        case 'review':
+          return engine.runReview({
+            slug,
+            target: body.target ?? 'master',
+            rubric: body.rubric,
+            agents: body.agents,
+            notes: body.notes,
+            includeWorkingTree: body.includeWorkingTree
+          })
+        case 'master':
+          return engine.runMaster({
+            slug,
+            agent: body.agent,
+            notes: body.notes,
+            approveIfClean: body.approveIfClean,
+            force: body.force,
+            onlyPassIds: body.onlyPassIds,
+            skipInitialSynthesis: body.skipInitialSynthesis,
+            includeWorkingTree: body.includeWorkingTree
+          })
+        case 'approve':
+          return engine.runApprove({
+            slug,
+            split: body.split,
+            acknowledgeStaleBrief: body.acknowledgeStaleBrief
+          })
+        case 'split':
+          return engine.runSplit({
+            slug,
+            agent: body.agent,
+            includeWorkingTree: body.includeWorkingTree
+          })
+        case 'archive-suggestion':
+          return engine.setSuggestionStatus(slug, body.suggestionId, 'inactive')
+        case 'restore-suggestion':
+          return engine.setSuggestionStatus(slug, body.suggestionId, 'active')
+        case 'resolve-conflict':
+          return engine.resolveConflict({
+            slug,
+            strategy: body.strategy
+          })
+        default:
+          throw new Error(`Unknown action '${action}'`)
+      }
+    }
+
+    // Synchronous fast actions or CLI-delegated `wait: true` calls wait for completion
+    const fastActions = new Set(['approve', 'archive-suggestion', 'restore-suggestion'])
+    if (wait || fastActions.has(action) || (action === 'resolve-conflict' && body.strategy !== 'merge')) {
+      try {
+        const result = await executeAction()
+        return c.json({ ok: true, result })
+      } catch (err: any) {
+        return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+      }
+    }
+
+    // Long multi-agent Web UI calls run asynchronously and stream live via `/api/events`
+    void executeAction().catch((err) => {
+      broadcast(defaultProject.id, {
+        type: 'task-updated',
+        taskSlug: slug,
+        badge: 'ERROR',
+        reason: err?.message ?? String(err)
+      })
+    })
+    return c.json({ ok: true, queued: true, slug, action })
+  })
+
+  // ── Live Agent Runs & Per-Run Cancel (`-pgid`) ──────────────────────
+  app.get('/api/runs', (c) => {
+    const projectId = c.req.query('projectId')
+    const slug = c.req.query('slug')
+    const runs = [...liveRuns.values()]
+      .filter((r) => (!projectId || r.projectId === projectId) && (!slug || r.taskSlug === slug))
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+      .slice(0, 100)
+    return c.json({ ok: true, runs })
+  })
+
+  app.post('/api/runs/:agentRunId/cancel', (c) => {
+    const agentRunId = c.req.param('agentRunId')
+    let cancelled = false
+    for (const eng of engines.values()) {
+      if (eng.cancelAgentRun(agentRunId)) {
+        cancelled = true
+      }
+    }
+    return c.json({ ok: true, cancelled })
+  })
+
+  // ── Cookie-Authenticated Native `EventSource` SSE ───────────────────
+  app.get('/api/events', (c) => {
+    return streamSSE(c, async (stream) => {
+      await stream.writeSSE({
+        event: 'connected',
+        data: JSON.stringify({ connectedAt: new Date().toISOString() })
+      })
+
+      const listener = (ev: SmartFlowsLiveEvent & { projectId: string }): void => {
+        void stream.writeSSE({
+          event: ev.type,
+          data: JSON.stringify(ev)
+        })
+      }
+      sseSubscribers.add(listener)
+
+      let closed = false
+      stream.onAbort(() => {
+        closed = true
+        sseSubscribers.delete(listener)
+      })
+
+      while (!closed) {
+        await stream.sleep(15_000)
+        if (!closed) {
+          await stream.writeSSE({ event: 'ping', data: '{}' })
+        }
+      }
+    })
+  })
+
+  // ── Static Compiled React SPA (`dist/web`) ──────────────────────────
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+  const candidateWebDirs = [
+    path.resolve(moduleDir, './web'),
+    path.resolve(moduleDir, '../web'),
+    path.resolve(moduleDir, '../../dist/web'),
+    path.resolve(process.cwd(), 'dist/web')
+  ]
+  const staticDir =
+    opts.staticWebDir ??
+    candidateWebDirs.find(
+      (d) => fs.existsSync(path.join(d, 'index.html')) && fs.existsSync(path.join(d, 'assets'))
+    ) ??
+    candidateWebDirs.find((d) => fs.existsSync(path.join(d, 'index.html')))
+
+  if (staticDir) {
+    app.get('*', (c) => {
+      const reqPath = new URL(c.req.url).pathname
+      if (reqPath.startsWith('/api/')) {
+        return c.json({ ok: false, error: 'Not found' }, 404)
+      }
+      const cleanRel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '')
+      const candidate = path.resolve(staticDir, cleanRel)
+      const targetFile =
+        candidate.startsWith(staticDir) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()
+          ? candidate
+          : path.join(staticDir, 'index.html')
+
+      const ext = path.extname(targetFile).toLowerCase()
+      const mime =
+        ext === '.html'
+          ? 'text/html; charset=utf-8'
+          : ext === '.js'
+            ? 'application/javascript; charset=utf-8'
+            : ext === '.css'
+              ? 'text/css; charset=utf-8'
+              : ext === '.svg'
+                ? 'image/svg+xml'
+                : ext === '.json'
+                  ? 'application/json; charset=utf-8'
+                  : 'application/octet-stream'
+
+      return new Response(fs.readFileSync(targetFile), {
+        status: 200,
+        headers: { 'Content-Type': mime }
+      })
+    })
+  }
+
+  return {
+    app,
+    bootstrapToken,
+    allowedHosts,
+    host,
+    port,
+    projectsRegistry,
+    getEngineForProject
+  }
+}
+
+export interface RunningSmartFlowsServer {
+  host: string
+  port: number
+  bootstrapToken: string
+  bootstrapUrl: string
+  close(): Promise<void>
+}
+
+export async function startSmartFlowsServer(
+  opts: CreateSmartFlowsAppOptions
+): Promise<RunningSmartFlowsServer> {
+  const created = createSmartFlowsApp(opts)
+
+  return new Promise((resolve) => {
+    const server = serve(
+      {
+        fetch: created.app.fetch,
+        hostname: created.host,
+        port: created.port
+      },
+      (info) => {
+        const actualPort = info.port
+        created.allowedHosts.add(`127.0.0.1:${actualPort}`)
+        created.allowedHosts.add(`localhost:${actualPort}`)
+        created.allowedHosts.add(`[::1]:${actualPort}`)
+        if (created.host && created.host !== '0.0.0.0') {
+          created.allowedHosts.add(`${created.host}:${actualPort}`)
+        }
+        // Use URL `#token=...` fragment so the token never travels in HTTP request lines or Referer headers!
+        const bootstrapUrl = `http://${created.host}:${actualPort}/#token=${created.bootstrapToken}`
+        resolve({
+          host: created.host,
+          port: actualPort,
+          bootstrapToken: created.bootstrapToken,
+          bootstrapUrl,
+          close: () =>
+            new Promise<void>((resClose) => {
+              server.close(() => resClose())
+            })
+        })
+      }
+    )
+  })
+}

@@ -1,0 +1,760 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process'
+import path from 'node:path'
+import readline from 'node:readline/promises'
+import { Command } from 'commander'
+import {
+  ensureDefaultConfigOnDisk,
+  loadProjectConfig,
+  previewBatchCost,
+  type BatchCostPreview
+} from '../engine/configLoader'
+import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../engine/workflows'
+import type { PresetName } from '../schemas/config'
+import { startSmartFlowsServer } from '../server/app'
+import { delegateActionToServer } from './serverClient'
+
+function parseAgentList(raw?: string): string[] | undefined {
+  if (!raw) return undefined
+  const items = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  return items.length > 0 ? items : undefined
+}
+
+function parseReviewsPerPlan(raw?: string): number | 'all-peers' | undefined {
+  if (raw === undefined) return undefined
+  if (raw === 'all-peers') return 'all-peers'
+  const n = parseInt(raw, 10)
+  if (!Number.isFinite(n) || n < 0) {
+    throw new Error(`Invalid --reviews-per-plan '${raw}' (expected integer >= 0 or 'all-peers')`)
+  }
+  return n
+}
+
+function printLiveEvent(ev: SmartFlowsLiveEvent): void {
+  if (ev.type === 'agent-run-started') {
+    console.error(`  ▶ [${ev.agentId}] started (${ev.provider}:${ev.model}) — ${ev.command}`)
+  } else if (ev.type === 'agent-cli-event') {
+    if (ev.event.kind === 'tool-call') {
+      console.error(`    ↳ [${ev.agentId}] tool: ${ev.event.tool}`)
+    } else if (ev.event.kind === 'error') {
+      console.error(`    ✖ [${ev.agentId}] ${ev.event.code}: ${ev.event.message}`)
+    }
+  } else if (ev.type === 'agent-run-finished') {
+    const secs = (ev.durationMs / 1000).toFixed(1)
+    const tok =
+      ev.tokensIn || ev.tokensOut
+        ? ` (in: ${ev.tokensIn ?? 0}, out: ${ev.tokensOut ?? 0})`
+        : ''
+    console.error(
+      `  ${ev.ok ? '✔' : '✖'} [${ev.agentId}] finished in ${secs}s${tok}${ev.errorMessage ? ` — ${ev.errorMessage}` : ''}`
+    )
+  }
+}
+
+async function confirmBatchIfRequired(
+  preview: BatchCostPreview,
+  autoYes = false
+): Promise<void> {
+  const breakdown = Object.entries(preview.byAgent)
+    .map(([a, n]) => `${a}×${n}`)
+    .join(', ')
+  console.error(
+    `Batch preview (${preview.action}): ${preview.totalPlannedRuns} planned CLI run(s) [${breakdown}]`
+  )
+  for (const n of preview.notes) {
+    console.error(`  Note: ${n}`)
+  }
+  if (!preview.requiresConfirmation || autoYes) return
+
+  if (!process.stdin.isTTY) {
+    throw new Error(
+      `Planned batch (${preview.totalPlannedRuns} runs) exceeds safety.confirmBatchAboveRuns (${preview.confirmThreshold}). Pass --yes to confirm in non-interactive mode.`
+    )
+  }
+
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr })
+  try {
+    const ans = await rl.question(
+      `Planned runs (${preview.totalPlannedRuns}) exceed threshold (${preview.confirmThreshold}). Proceed? [y/N] `
+    )
+    if (!/^y(?:es)?$/i.test(ans.trim())) {
+      throw new Error('Aborted by user.')
+    }
+  } finally {
+    rl.close()
+  }
+}
+
+function maybeDetachCurrentCommand(slug: string): boolean {
+  const rawArgs = process.argv.slice(2)
+  if (!rawArgs.includes('--detach')) return false
+
+  const filtered = rawArgs.filter((a) => a !== '--detach')
+  if (!filtered.includes('--yes') && !filtered.includes('-y')) {
+    filtered.push('--yes')
+  }
+  if (!filtered.includes('--direct')) {
+    filtered.push('--direct')
+  }
+
+  const scriptArg = process.argv[1]!
+  const execArgs = scriptArg.endsWith('.ts')
+    ? ['--import', 'tsx', scriptArg, ...filtered]
+    : [scriptArg, ...filtered]
+
+  const child = spawn(process.execPath, execArgs, {
+    cwd: process.cwd(),
+    detached: true,
+    stdio: 'ignore',
+    env: process.env
+  })
+  child.unref()
+  console.log(
+    JSON.stringify(
+      {
+        detached: true,
+        pid: child.pid,
+        slug,
+        waitCommand: `smartflows wait ${slug} --until-pause`
+      },
+      null,
+      2
+    )
+  )
+  return true
+}
+
+export async function runCli(argv = process.argv): Promise<void> {
+  const program = new Command()
+  program
+    .name('smartflows')
+    .description(
+      'Subscription-native multi-agent planning & software factory over vendor coding-agent CLIs'
+    )
+    .version('0.1.0')
+    .option('-C, --repo <dir>', 'Target repository root', process.cwd())
+    .option('--direct', 'Run directly in this process without delegating to smartflows serve', false)
+
+  // ── smartflows doctor ───────────────────────────────────────────────
+  program
+    .command('doctor')
+    .description('Verify CLI installations, subscription auth, quotas, and worktree health')
+    .option('--json', 'Emit JSON report', false)
+    .option('--init-config', 'Write default smartflows.json if absent', false)
+    .action(async (opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      if (opts.initConfig) ensureDefaultConfigOnDisk(repoRoot)
+      const engine = new SmartFlowsEngine({ repoRoot })
+      const report = await engine.doctor()
+      if (opts.json) {
+        console.log(JSON.stringify(report, null, 2))
+        return
+      }
+      console.log(`SmartFlows Doctor — ${report.repoRoot}`)
+      console.log(
+        `Preset: ${report.preset} (${report.configExists ? 'smartflows.json' : 'built-in default'}) · Overall: ${report.overallHealthy ? 'HEALTHY' : 'ACTION NEEDED'}`
+      )
+      console.log('\nConfigured Agents:')
+      for (const a of report.agents) {
+        const mark = a.callable ? '✔' : a.fallbackAgentId ? '⚠' : '✖'
+        const ver = a.version ? ` v${a.version}` : ''
+        const fb = !a.callable && a.fallbackAgentId ? ` → fallback: ${a.fallbackAgentId}` : ''
+        console.log(
+          `  ${mark} ${a.agentId.padEnd(13)} [${a.provider}${ver} · ${a.model} · ${a.family}] — ${a.detail}${fb}`
+        )
+      }
+      console.log(
+        `\nTools: git=${report.tools.git ?? 'MISSING'} · ffmpeg=${report.tools.ffmpeg ?? 'MISSING'} · ffprobe=${report.tools.ffprobe ?? 'MISSING'}`
+      )
+      if (report.prunedOrphanSnapshots.length > 0) {
+        console.log(`Pruned ${report.prunedOrphanSnapshots.length} orphaned worktree snapshot(s).`)
+      }
+      for (const w of report.warnings) {
+        console.log(`  ⚠ ${w}`)
+      }
+    })
+
+  // ── smartflows new <slug> ───────────────────────────────────────────
+  program
+    .command('new <slug>')
+    .description('Initialize a new task directory under tasks/<slug>/')
+    .option('--preset <name>', 'Preset template (plan-standard | plan-deep)')
+    .option('--brief-file <path>', 'Copy initial 00-task-brief.md from file')
+    .option('--brief <text>', 'Inline brief markdown text')
+    .action(async (slug: string, opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const engine = new SmartFlowsEngine({ repoRoot })
+      const created = await engine.createTask({
+        slug,
+        preset: opts.preset as PresetName | undefined,
+        briefFilePath: opts.briefFile,
+        briefContent: opts.brief
+      })
+      console.log(`Created task '${created.slug}' at ${created.taskDir}`)
+      console.log(`Edit brief: ${path.join(created.taskDir, '00-task-brief.md')}`)
+    })
+
+  // ── smartflows plan <slug> ──────────────────────────────────────────
+  program
+    .command('plan <slug>')
+    .description('Run inventory -> conditional Clarify Gate -> blind suggestions -> cross-reviews')
+    .option('--agents <list>', 'Comma-separated planner agent IDs')
+    .option('--reviews-per-plan <n>', 'Number of cross-reviews per plan or "all-peers"')
+    .option('--no-include-working-tree', 'Use committed HEAD only without dirty local edits')
+    .option('--skip-clarify', 'Skip conditional clarify pass', false)
+    .option('--notes <text>', 'Attach scoped human note')
+    .option('--detach', 'Run in background and return immediately', false)
+    .option('-y, --yes', 'Confirm large batches automatically', false)
+    .action(async (slug: string, opts) => {
+      if (maybeDetachCurrentCommand(slug)) return
+      const repoRoot = path.resolve(program.opts().repo)
+      const config = loadProjectConfig(repoRoot).effective
+      const agents = parseAgentList(opts.agents)
+      const reviewsPerPlan = parseReviewsPerPlan(opts.reviewsPerPlan)
+
+      const preview = previewBatchCost({
+        action: 'plan',
+        config,
+        agents,
+        reviewsPerPlan
+      })
+      await confirmBatchIfRequired(preview, opts.yes)
+
+      if (!program.opts().direct) {
+        const delegated = await delegateActionToServer({
+          config,
+          repoRoot,
+          slug,
+          action: 'plan',
+          payload: {
+            agents,
+            reviewsPerPlan,
+            includeWorkingTree: opts.includeWorkingTree,
+            skipClarify: opts.skipClarify,
+            notes: opts.notes
+          }
+        })
+        if (delegated.delegated) {
+          console.log(JSON.stringify(delegated.data, null, 2))
+          if (delegated.data?.pausedAtClarify) process.exitCode = 42
+          return
+        }
+      }
+
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const res = await engine.runPlanBatch({
+        slug,
+        agents,
+        reviewsPerPlan,
+        includeWorkingTree: opts.includeWorkingTree,
+        skipClarify: opts.skipClarify,
+        notes: opts.notes
+      })
+
+      if (res.pausedAtClarify) {
+        console.log(
+          `Paused at Clarify Gate (${res.clarifications?.questions.length ?? 0} question(s)). Answer via Web UI or 'smartflows clarify ${slug}'.`
+        )
+        process.exitCode = 42
+        return
+      }
+      console.log(
+        `Workbench ready for '${slug}': suggestions=[${res.suggestionsCreated.join(', ')}], reviews=[${res.reviewsCreated.join(', ')}]`
+      )
+    })
+
+  // ── smartflows clarify <slug> ───────────────────────────────────────
+  program
+    .command('clarify <slug>')
+    .description('Answer Clarify Gate questions via key=value pairs or accept defaults')
+    .option('-a, --answer <pair...>', 'Question answers as QID=answer')
+    .option('--defaults', 'Accept defaultOption for any unanswered question', false)
+    .action(async (slug: string, opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const engine = new SmartFlowsEngine({ repoRoot })
+      const answers: Record<string, string> = {}
+      for (const pair of (opts.answer as string[] | undefined) ?? []) {
+        const eq = pair.indexOf('=')
+        if (eq > 0) {
+          answers[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim()
+        }
+      }
+      if (Object.keys(answers).length === 0 && !opts.defaults) {
+        throw new Error('Provide --answer Q01="..." or --defaults')
+      }
+      const updated = await engine.answerClarifications({ slug, answers })
+      console.log(`Recorded ${updated.questions.length} clarification answer(s) for '${slug}'.`)
+    })
+
+  // ── smartflows suggest <slug> ───────────────────────────────────────
+  program
+    .command('suggest <slug>')
+    .description('Request 1..N additional Plan Suggestions (informed or --blind)')
+    .option('--agents <list>', 'Comma-separated planner agent IDs')
+    .option('--notes <text>', 'Revisions / extra-notes directive')
+    .option('--blind', 'Run blind without seeing prior suggestions/reviews', false)
+    .option('--auto-review', 'Automatically trigger cross-reviews on new suggestions', false)
+    .option('--no-include-working-tree', 'Exclude uncommitted working tree changes')
+    .option('--detach', 'Run in background', false)
+    .option('-y, --yes', 'Confirm large batches automatically', false)
+    .action(async (slug: string, opts) => {
+      if (maybeDetachCurrentCommand(slug)) return
+      const repoRoot = path.resolve(program.opts().repo)
+      const config = loadProjectConfig(repoRoot).effective
+      const agents = parseAgentList(opts.agents)
+
+      await confirmBatchIfRequired(
+        previewBatchCost({ action: 'suggest', config, agents, autoReview: opts.autoReview }),
+        opts.yes
+      )
+
+      if (!program.opts().direct) {
+        const delegated = await delegateActionToServer({
+          config,
+          repoRoot,
+          slug,
+          action: 'suggest',
+          payload: {
+            agents,
+            blind: opts.blind,
+            notes: opts.notes,
+            autoReview: opts.autoReview,
+            includeWorkingTree: opts.includeWorkingTree
+          }
+        })
+        if (delegated.delegated) {
+          console.log(JSON.stringify(delegated.data, null, 2))
+          return
+        }
+      }
+
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const res = await engine.runSuggest({
+        slug,
+        agents,
+        blind: opts.blind,
+        notes: opts.notes,
+        autoReview: opts.autoReview,
+        includeWorkingTree: opts.includeWorkingTree
+      })
+      console.log(
+        `Created suggestion(s): ${res.createdSuggestionIds.join(', ')}${res.createdReviewIds.length > 0 ? ` · reviews: ${res.createdReviewIds.join(', ')}` : ''}`
+      )
+    })
+
+  // ── smartflows review <slug> ────────────────────────────────────────
+  program
+    .command('review <slug>')
+    .description('Run 1..N read-only reviews targeting a suggestion (S01..SNN) or master')
+    .requiredOption('--target <id>', 'Target suggestion ID (e.g. S01) or "master"')
+    .option('--rubric <spec>', 'Named rubric (builtin:cross-review, builtin:plan-sufficiency, builtin:security, or prompts/*.md)')
+    .option('--agents <list>', 'Comma-separated reviewer agent IDs')
+    .option('--notes <text>', 'Optional focus notes for reviewers')
+    .option('--no-include-working-tree', 'Exclude uncommitted working tree changes')
+    .option('--detach', 'Run in background', false)
+    .option('-y, --yes', 'Confirm large batches automatically', false)
+    .action(async (slug: string, opts) => {
+      if (maybeDetachCurrentCommand(slug)) return
+      const repoRoot = path.resolve(program.opts().repo)
+      const config = loadProjectConfig(repoRoot).effective
+      const agents = parseAgentList(opts.agents)
+
+      await confirmBatchIfRequired(
+        previewBatchCost({ action: 'review', config, agents }),
+        opts.yes
+      )
+
+      if (!program.opts().direct) {
+        const delegated = await delegateActionToServer({
+          config,
+          repoRoot,
+          slug,
+          action: 'review',
+          payload: {
+            target: opts.target,
+            rubric: opts.rubric,
+            agents,
+            notes: opts.notes,
+            includeWorkingTree: opts.includeWorkingTree
+          }
+        })
+        if (delegated.delegated) {
+          console.log(JSON.stringify(delegated.data, null, 2))
+          return
+        }
+      }
+
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const res = await engine.runReview({
+        slug,
+        target: opts.target,
+        rubric: opts.rubric,
+        agents,
+        notes: opts.notes,
+        includeWorkingTree: opts.includeWorkingTree
+      })
+      console.log(`Completed review(s): ${res.createdReviewIds.join(', ')}`)
+    })
+
+  // ── smartflows master <slug> ────────────────────────────────────────
+  program
+    .command('master <slug>')
+    .description('Synthesize or revise 02-master-plan.md + 02-ledger.json and run masterReviewPasses[]')
+    .option('--agent <id>', 'Override synthesizer agent ID')
+    .option('--notes <text>', 'Revisions / extra-notes directive')
+    .option('--approve-if-clean', 'Record APPROVED_AUTO when all passes approve', false)
+    .option('--passes <ids>', 'Comma-separated subset of pass IDs to run')
+    .option('--only-passes', 'Re-run passes on current 02-master-plan.md without re-synthesizing first', false)
+    .option('--force', 'Proceed even if parallel suggest/review runs are in flight', false)
+    .option('--no-include-working-tree', 'Exclude uncommitted working tree changes')
+    .option('--detach', 'Run in background', false)
+    .option('-y, --yes', 'Confirm large batches automatically', false)
+    .action(async (slug: string, opts) => {
+      if (maybeDetachCurrentCommand(slug)) return
+      const repoRoot = path.resolve(program.opts().repo)
+      const config = loadProjectConfig(repoRoot).effective
+
+      await confirmBatchIfRequired(
+        previewBatchCost({
+          action: 'master',
+          config,
+          agents: opts.agent ? [opts.agent] : undefined
+        }),
+        opts.yes
+      )
+
+      const onlyPassIds = parseAgentList(opts.passes)
+
+      if (!program.opts().direct) {
+        const delegated = await delegateActionToServer({
+          config,
+          repoRoot,
+          slug,
+          action: 'master',
+          payload: {
+            agent: opts.agent,
+            notes: opts.notes,
+            approveIfClean: opts.approveIfClean,
+            force: opts.force,
+            onlyPassIds,
+            skipInitialSynthesis: opts.onlyPasses,
+            includeWorkingTree: opts.includeWorkingTree
+          }
+        })
+        if (delegated.delegated) {
+          console.log(JSON.stringify(delegated.data, null, 2))
+          return
+        }
+      }
+
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const res = await engine.runMaster({
+        slug,
+        agent: opts.agent,
+        notes: opts.notes,
+        approveIfClean: opts.approveIfClean,
+        force: opts.force,
+        onlyPassIds,
+        skipInitialSynthesis: opts.onlyPasses,
+        includeWorkingTree: opts.includeWorkingTree
+      })
+
+      if (res.status === 'conflict') {
+        console.error(
+          `CAS CONFLICT: 02-master-plan.md was edited concurrently. Candidate saved at ${res.conflictCandidatePath}.`
+        )
+        process.exitCode = 42
+        return
+      }
+
+      console.log(
+        `Master plan v${res.revision ?? '?'} (${res.status}) · sha256=${res.masterSha256?.slice(0, 12) ?? 'n/a'}${res.autoApproved ? ' [APPROVED_AUTO]' : ''}`
+      )
+    })
+
+  // ── smartflows approve <slug> ───────────────────────────────────────
+  program
+    .command('approve <slug>')
+    .description('Record human approval on 02-master-plan.md (supports diff-based human edit approval)')
+    .option('--split', 'Immediately run smartflows split after approving', false)
+    .option('--acknowledge-stale-brief', 'Acknowledge artifacts created against an earlier brief revision', false)
+    .action(async (slug: string, opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const config = loadProjectConfig(repoRoot).effective
+
+      if (!program.opts().direct) {
+        const delegated = await delegateActionToServer({
+          config,
+          repoRoot,
+          slug,
+          action: 'approve',
+          payload: {
+            split: opts.split,
+            acknowledgeStaleBrief: opts.acknowledgeStaleBrief
+          }
+        })
+        if (delegated.delegated) {
+          console.log(JSON.stringify(delegated.data, null, 2))
+          return
+        }
+      }
+
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const res = await engine.runApprove({
+        slug,
+        split: opts.split,
+        acknowledgeStaleBrief: opts.acknowledgeStaleBrief
+      })
+      console.log(
+        `APPROVED '${slug}' on sha256=${res.approvedSha256.slice(0, 12)}${res.diffApproved ? ` (diff-approved against verified ${res.passesVerifiedOnSha256?.slice(0, 12)})` : ''}`
+      )
+      if (res.splitGraph) {
+        console.log(`Decomposed into ${res.splitGraph.tasks.length} task(s).`)
+      }
+    })
+
+  // ── smartflows split <slug> ─────────────────────────────────────────
+  program
+    .command('split <slug>')
+    .description('Decompose an APPROVED 02-master-plan.md into data/03-task-graph.json and tasks/NN-*.md')
+    .option('--agent <id>', 'Override decomposer agent ID')
+    .option('--no-include-working-tree', 'Exclude uncommitted working tree changes')
+    .action(async (slug: string, opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const config = loadProjectConfig(repoRoot).effective
+
+      if (!program.opts().direct) {
+        const delegated = await delegateActionToServer({
+          config,
+          repoRoot,
+          slug,
+          action: 'split',
+          payload: {
+            agent: opts.agent,
+            includeWorkingTree: opts.includeWorkingTree
+          }
+        })
+        if (delegated.delegated) {
+          console.log(JSON.stringify(delegated.data, null, 2))
+          return
+        }
+      }
+
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const res = await engine.runSplit({
+        slug,
+        agent: opts.agent,
+        includeWorkingTree: opts.includeWorkingTree
+      })
+      console.log(
+        `Generated ${res.renderedFiles.length} task file(s): ${res.renderedFiles.join(', ')}`
+      )
+    })
+
+  // ── smartflows archive-suggestion <slug> <suggestionId> ─────────────
+  program
+    .command('archive-suggestion <slug> <suggestionId>')
+    .description('Mark a suggestion inactive (or --restore to active)')
+    .option('--restore', 'Restore suggestion to active status', false)
+    .action(async (slug: string, suggestionId: string, opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const engine = new SmartFlowsEngine({ repoRoot })
+      const state = await engine.setSuggestionStatus(
+        slug,
+        suggestionId,
+        opts.restore ? 'active' : 'inactive'
+      )
+      console.log(
+        `Suggestion ${suggestionId.toUpperCase()} is now ${opts.restore ? 'active' : 'inactive'} (task badge: ${state.badge}).`
+      )
+    })
+
+  // ── smartflows resolve-conflict <slug> ──────────────────────────────
+  program
+    .command('resolve-conflict <slug>')
+    .description('Resolve a CAS conflict on 02-master-plan.md')
+    .requiredOption(
+      '--strategy <mode>',
+      'keep-human | accept-candidate | merge'
+    )
+    .action(async (slug: string, opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      if (!['keep-human', 'accept-candidate', 'merge'].includes(opts.strategy)) {
+        throw new Error(`Invalid --strategy '${opts.strategy}'`)
+      }
+      const state = await engine.resolveConflict({
+        slug,
+        strategy: opts.strategy
+      })
+      console.log(`Conflict resolved via '${opts.strategy}' (task badge: ${state.badge}).`)
+    })
+
+  // ── smartflows run <slug> ───────────────────────────────────────────
+  program
+    .command('run <slug>')
+    .description('Drive task forward until next human pause (exits 42 when paused)')
+    .option('--detach', 'Run in background', false)
+    .option('-y, --yes', 'Confirm large batches automatically', false)
+    .action(async (slug: string) => {
+      if (maybeDetachCurrentCommand(slug)) return
+      const repoRoot = path.resolve(program.opts().repo)
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const res = await engine.runUntilPause(slug)
+      console.log(`[${res.state.badge}] ${res.reason}`)
+      process.exitCode = res.exitCode
+    })
+
+  // ── smartflows status [slug] ────────────────────────────────────────
+  program
+    .command('status [slug]')
+    .description('Inspect computed artifact-hash readiness state for one or all tasks')
+    .option('--json', 'Emit JSON', false)
+    .action(async (slug: string | undefined, opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const engine = new SmartFlowsEngine({ repoRoot })
+      if (slug) {
+        const { manifest, state } = await engine.getTaskStatus(slug)
+        if (opts.json) {
+          console.log(JSON.stringify({ manifest, state }, null, 2))
+          return
+        }
+        console.log(`Task: ${state.slug} [${state.badge}]`)
+        console.log(
+          `Suggestions: ${state.activeSuggestionCount} active (${state.inactiveSuggestionCount} inactive) · Reviews: ${state.suggestionReviewCount}`
+        )
+        console.log(
+          `Active Required Findings: ${state.activeRequiredFindings.length} · In-Flight Runs: ${state.inFlightRuns.length}`
+        )
+        if (state.masterPlanState.exists) {
+          const passes = state.masterPlanState.passStatuses
+            .map((p) => `${p.passId}:${p.verified ? `OK(${p.verifiedVia})` : 'OPEN'}`)
+            .join(', ')
+          console.log(
+            `Master Plan: sha=${state.masterPlanState.diskSha256?.slice(0, 12)} · headings=${state.masterPlanState.headingsCheck?.ok ? 'OK' : 'FAIL'} · ledger=${state.masterPlanState.ledgerCheck?.ok ? 'OK' : 'FAIL'} · passes=[${passes}]`
+          )
+        }
+        if (state.hasStaleArtifacts) {
+          console.log(`⚠ Stale brief on: ${state.staleArtifactIds.join(', ')}`)
+        }
+        if (state.conflict) {
+          console.log(`✖ CAS Conflict: candidate at ${state.conflict.candidatePath}`)
+        }
+        return
+      }
+
+      const slugs = engine.listTaskSlugs()
+      const items = await Promise.all(slugs.map((s) => engine.getTaskStatus(s)))
+      if (opts.json) {
+        console.log(
+          JSON.stringify(
+            items.map((x) => ({ slug: x.state.slug, badge: x.state.badge, state: x.state })),
+            null,
+            2
+          )
+        )
+        return
+      }
+      if (items.length === 0) {
+        console.log('No tasks found.')
+        return
+      }
+      for (const { state } of items) {
+        console.log(
+          `${state.slug.padEnd(26)} [${state.badge}] — suggestions=${state.activeSuggestionCount}, inFlight=${state.inFlightRuns.length}`
+        )
+      }
+    })
+
+  // ── smartflows wait <slug> ──────────────────────────────────────────
+  program
+    .command('wait <slug>')
+    .description('Wait until all in-flight runs on <slug> reach a human pause or completion')
+    .option('--until-pause', 'Return exit code 42 when paused at a human gate', true)
+    .option('--timeout-minutes <n>', 'Maximum wait time in minutes', '90')
+    .option('--json', 'Emit JSON state when settled', false)
+    .action(async (slug: string, opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const engine = new SmartFlowsEngine({ repoRoot })
+      const timeoutMs = Math.max(1, Number(opts.timeoutMinutes) || 90) * 60_000
+      const deadline = Date.now() + timeoutMs
+
+      // Brief initial grace window so a freshly `--detach`ed worker registers `inFlight[]`
+      await new Promise((r) => setTimeout(r, 400))
+
+      while (true) {
+        const { state } = await engine.getTaskStatus(slug)
+        if (state.inFlightRuns.length === 0) {
+          if (opts.json) {
+            console.log(JSON.stringify(state, null, 2))
+          } else {
+            console.log(`Task '${slug}' settled at [${state.badge}].`)
+          }
+          if (
+            opts.untilPause &&
+            state.badge !== 'APPROVED' &&
+            state.badge !== 'SPLIT_COMPLETE'
+          ) {
+            process.exitCode = 42
+          }
+          return
+        }
+
+        if (Date.now() >= deadline) {
+          throw new Error(`Timed out waiting for task '${slug}' in-flight runs to finish.`)
+        }
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+    })
+
+  // ── smartflows serve ────────────────────────────────────────────────
+  program
+    .command('serve')
+    .description('Start localhost SmartFlows HTTP + SSE server and Planning Workbench Web UI')
+    .option('--host <host>', 'Bind host')
+    .option('--port <port>', 'Bind port')
+    .action(async (opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const config = loadProjectConfig(repoRoot).effective
+      const host = opts.host ?? config.server.host
+      const port = opts.port ? parseInt(opts.port, 10) : config.server.port
+
+      const handle = await startSmartFlowsServer({
+        defaultRepoRoot: repoRoot,
+        host,
+        port,
+        allowedHosts: config.server.allowedHosts
+      })
+
+      console.log(`SmartFlows Server listening on http://${handle.host}:${handle.port}`)
+      console.log(`Bootstrap Web UI session URL (token auto-exchanged for HttpOnly cookie):`)
+      console.log(`  ${handle.bootstrapUrl}`)
+
+      const shutdown = async (): Promise<void> => {
+        console.log('\nShutting down SmartFlows server...')
+        await handle.close()
+        process.exit(0)
+      }
+      process.on('SIGINT', () => void shutdown())
+      process.on('SIGTERM', () => void shutdown())
+    })
+
+  await program.parseAsync(argv)
+}
+
+// Run automatically when invoked as the CLI entrypoint
+const isEntry =
+  process.argv[1] &&
+  (process.argv[1].endsWith('/bin.ts') ||
+    process.argv[1].endsWith('/bin.js') ||
+    process.argv[1].endsWith('/smartflows'))
+
+if (isEntry) {
+  runCli().catch((err) => {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`)
+    process.exit(1)
+  })
+}

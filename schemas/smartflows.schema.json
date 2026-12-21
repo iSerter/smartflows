@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://smartflows.local/schemas/smartflows.schema.json",
+  "title": "SmartFlows Configuration (smartflows.json)",
+  "type": "object",
+  "required": ["version"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "tasksDir": { "type": "string", "default": "tasks" },
+    "preset": {
+      "type": "string",
+      "enum": ["plan-standard", "plan-deep", "full-factory", "quick-build"],
+      "default": "plan-standard"
+    },
+    "agents": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["provider", "model", "family"],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": ["claude-code", "antigravity", "codex", "opencode", "fake"]
+          },
+          "model": { "type": "string", "minLength": 1 },
+          "family": {
+            "type": "string",
+            "enum": ["anthropic", "google", "openai", "other"]
+          },
+          "effort": {
+            "type": "string",
+            "enum": ["low", "medium", "high"]
+          },
+          "requireSubscriptionAuth": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "fallbacks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "string" }
+      }
+    },
+    "planning": {
+      "type": "object",
+      "properties": {
+        "clarify": {
+          "type": "object",
+          "required": ["enabled", "agent"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "agent": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        "suggestions": {
+          "type": "object",
+          "required": ["agents", "blind"],
+          "properties": {
+            "agents": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string" }
+            },
+            "blind": { "type": "boolean", "default": true }
+          },
+          "additionalProperties": false
+        },
+        "crossReview": {
+          "type": "object",
+          "required": ["reviewsPerSuggestion", "policy", "rubric"],
+          "properties": {
+            "reviewsPerSuggestion": {
+              "oneOf": [
+                { "type": "integer", "minimum": 0 },
+                { "const": "all-peers" }
+              ]
+            },
+            "policy": {
+              "type": "string",
+              "enum": ["different-family", "all-peers"]
+            },
+            "rubric": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        "synthesis": {
+          "type": "object",
+          "required": ["agent", "decomposerAgent"],
+          "properties": {
+            "agent": { "type": "string" },
+            "decomposerAgent": { "type": "string" },
+            "allowAutoApproveForSplit": { "type": "boolean", "default": false },
+            "maxAutoRevisionsPerInvocation": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
+        "masterReviewPasses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "rubric", "reviewers", "defaultReviseRounds"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "rubric": { "type": "string", "minLength": 1 },
+              "reviewers": {
+                "oneOf": [
+                  { "enum": ["different-family", "all-peers"] },
+                  { "type": "array", "minItems": 1, "items": { "type": "string" } }
+                ]
+              },
+              "count": { "type": "integer", "minimum": 1, "default": 1 },
+              "defaultReviseRounds": { "type": "integer", "minimum": 0 }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "concurrency": {
+      "type": "object",
+      "properties": {
+        "claude-code": { "type": "integer", "minimum": 1, "default": 2 },
+        "antigravity": { "type": "integer", "minimum": 1, "default": 2 },
+        "codex": { "type": "integer", "minimum": 1, "default": 1 },
+        "opencode": { "type": "integer", "minimum": 1, "default": 1 },
+        "fake": { "type": "integer", "minimum": 1, "default": 16 }
+      },
+      "additionalProperties": false
+    },
+    "git": {
+      "type": "object",
+      "properties": {
+        "autoCommit": { "type": "boolean", "default": false },
+        "ignoreIntermediateArtifacts": { "type": "boolean", "default": false }
+      },
+      "additionalProperties": false
+    },
+    "safety": {
+      "type": "object",
+      "properties": {
+        "stepTimeoutMinutes": { "type": "number", "minimum": 1, "default": 20 },
+        "batchPauseAfterMinutes": { "type": "number", "minimum": 1, "default": 90 },
+        "confirmBatchAboveRuns": { "type": "integer", "minimum": 1, "default": 10 },
+        "includeWorkingTreeInSnapshots": { "type": "boolean", "default": true }
+      },
+      "additionalProperties": false
+    },
+    "server": {
+      "type": "object",
+      "properties": {
+        "host": { "type": "string", "default": "127.0.0.1" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 4317 },
+        "allowedHosts": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

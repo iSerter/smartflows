@@ -1,0 +1,2746 @@
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  CliAgentRegistry,
+  RunQueue,
+  type CliEvent,
+  type CliProviderId,
+  type CliRunRequest,
+  type CliRunResult,
+  type DetectionResult
+} from '@iserter/cli-agents'
+import type { ZodType } from 'zod'
+import {
+  ClarificationsArtifactSchema,
+  DecisionsArtifactSchema,
+  LedgerArtifactSchema,
+  LedgerEntrySchema,
+  MasterReviewArtifactSchema,
+  NotesArtifactSchema,
+  SuggestionReviewArtifactSchema,
+  TaskGraphArtifactSchema,
+  TaskNodeSchema,
+  type ClarificationsArtifact,
+  type DecisionsArtifact,
+  type HumanNote,
+  type LedgerArtifact,
+  type MasterReviewArtifact,
+  type NotesArtifact,
+  type RevisionCause,
+  type SuggestionManifestRecord,
+  type SuggestionReviewArtifact,
+  type TaskGraphArtifact,
+  type TaskManifest
+} from '../schemas/artifacts'
+import type { EffectiveSmartFlowsConfig, PresetName } from '../schemas/config'
+import {
+  CLARIFY_OUTPUT_JSON_SCHEMA,
+  MASTER_REVIEW_OUTPUT_JSON_SCHEMA,
+  SUGGESTION_REVIEW_OUTPUT_JSON_SCHEMA,
+  SYNTHESIS_STEP_B_OUTPUT_JSON_SCHEMA,
+  TASK_GRAPH_OUTPUT_JSON_SCHEMA
+} from '../schemas/jsonSchemas'
+import { loadProjectConfig, runDoctor, type DoctorReport } from './configLoader'
+import { applyTaskGitignorePolicy, maybeAutoCommitTask } from './gitPolicy'
+import { parseMarkdownHeadings, validateRequiredPlanHeadings } from './headings'
+import { buildDeterministicContext } from './inventory'
+import {
+  computeActiveRequiredFindings,
+  mergeCarriedForwardLedgerEntries,
+  verifyLedger
+} from './ledgerVerifier'
+import {
+  commitMasterPlanWithCas,
+  loadManifest,
+  reapStaleInFlightRuns,
+  registerInFlightCommand,
+  saveManifestUnsafe,
+  withTaskLock
+} from './locks'
+import {
+  assignCrossReviewers,
+  resolveCallableAgentId,
+  selectMasterPassReviewers
+} from './pairing'
+import {
+  renderClarificationsMarkdown,
+  renderMasterReviewMarkdown,
+  renderNotesMarkdown,
+  renderSplitTaskFiles,
+  renderSuggestionReviewMarkdown
+} from './renderers'
+import {
+  buildClarifyPrompt,
+  buildMasterReviewPrompt,
+  buildPlanSuggestionPrompt,
+  buildSplitTaskGraphPrompt,
+  buildSuggestionReviewPrompt,
+  buildSynthesisStepAPrompt,
+  buildSynthesisStepBPrompt,
+  loadRubricText
+} from './rubrics'
+import { auditOutsideSnapshotReads, createScrubbedSnapshot } from './snapshots'
+import { evaluatePassProvenance, evaluateTaskState, type EvaluatedTaskState } from './state'
+import { validateAndNormalizeTaskGraph } from './taskGraph'
+import {
+  computeUnifiedDiff,
+  formatNoteId,
+  formatSuggestionId,
+  getSmartFlowsHomeDir,
+  pad2,
+  parseSuggestionNumber,
+  readJsonIfExists,
+  sanitizeSlug,
+  sha256File,
+  sha256FileIfExists,
+  sha256Text,
+  writeJsonAtomic,
+  writeTextAtomic
+} from './utils'
+
+export type SmartFlowsLiveEvent =
+  | {
+      type: 'agent-run-started'
+      agentRunId: string
+      taskSlug: string
+      command: string
+      agentId: string
+      provider: CliProviderId
+      model: string
+      startedAt: string
+    }
+  | {
+      type: 'agent-cli-event'
+      agentRunId: string
+      taskSlug: string
+      agentId: string
+      event: CliEvent
+    }
+  | {
+      type: 'agent-run-finished'
+      agentRunId: string
+      taskSlug: string
+      agentId: string
+      ok: boolean
+      durationMs: number
+      tokensIn?: number
+      tokensOut?: number
+      errorMessage?: string
+    }
+  | {
+      type: 'task-updated'
+      taskSlug: string
+      badge: string
+      reason: string
+    }
+
+export interface SmartFlowsEngineOptions {
+  repoRoot: string
+  registry?: CliAgentRegistry
+  lockDir?: string
+  workRootDir?: string
+  onEvent?: (event: SmartFlowsLiveEvent) => void
+}
+
+function unwrapOuterMarkdownFence(rawText: string): string {
+  const trimmed = rawText.trim()
+  const match = /^```(?:markdown|md)\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed)
+  return match ? match[1]!.trim() + '\n' : trimmed + '\n'
+}
+
+export class SmartFlowsEngine {
+  readonly repoRoot: string
+  readonly registry: CliAgentRegistry
+  readonly lockDir: string
+  readonly workRootDir: string
+  private readonly onEvent?: (event: SmartFlowsLiveEvent) => void
+  private readonly activeAborts = new Map<string, AbortController>()
+
+  constructor(opts: SmartFlowsEngineOptions) {
+    this.repoRoot = path.resolve(opts.repoRoot)
+    this.registry = opts.registry ?? new CliAgentRegistry()
+    this.lockDir = opts.lockDir ?? path.join(getSmartFlowsHomeDir(), 'locks')
+    this.workRootDir = opts.workRootDir ?? path.join(getSmartFlowsHomeDir(), 'work')
+    this.onEvent = opts.onEvent
+  }
+
+  getConfig(): EffectiveSmartFlowsConfig {
+    return loadProjectConfig(this.repoRoot).effective
+  }
+
+  getTaskDir(slug: string, config = this.getConfig()): string {
+    return path.join(this.repoRoot, config.tasksDir, sanitizeSlug(slug))
+  }
+
+  cancelAgentRun(agentRunId: string): boolean {
+    const ac = this.activeAborts.get(agentRunId)
+    if (!ac) return false
+    ac.abort()
+    return true
+  }
+
+  async doctor(opts?: { includeUsageProbe?: boolean }): Promise<DoctorReport> {
+    return runDoctor({
+      repoRoot: this.repoRoot,
+      registry: this.registry,
+      workRootDir: this.workRootDir,
+      includeUsageProbe: opts?.includeUsageProbe
+    })
+  }
+
+  listTaskSlugs(): string[] {
+    const config = this.getConfig()
+    const root = path.join(this.repoRoot, config.tasksDir)
+    if (!fs.existsSync(root)) return []
+    return fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter(
+        (d) =>
+          d.isDirectory() &&
+          !d.name.startsWith('.') &&
+          fs.existsSync(path.join(root, d.name, 'data', 'manifest.json'))
+      )
+      .map((d) => d.name)
+      .sort()
+  }
+
+  async getTaskStatus(slug: string): Promise<{
+    manifest: TaskManifest
+    state: EvaluatedTaskState
+    config: EffectiveSmartFlowsConfig
+    taskDir: string
+  }> {
+    const config = this.getConfig()
+    const cleanSlug = sanitizeSlug(slug)
+    const taskDir = this.getTaskDir(cleanSlug, config)
+    if (!fs.existsSync(path.join(taskDir, 'data', 'manifest.json'))) {
+      // Support adopting pre-existing task folders that already have `00-task-brief.md`
+      if (fs.existsSync(path.join(taskDir, '00-task-brief.md'))) {
+        await this.adoptExistingTaskFolder(cleanSlug, config)
+      } else {
+        throw new Error(`Task '${cleanSlug}' does not exist at ${taskDir}`)
+      }
+    }
+    await reapStaleInFlightRuns(taskDir)
+    const manifest = loadManifest(taskDir)
+    const state = evaluateTaskState({ taskDir, manifest, config })
+    return { manifest, state, config, taskDir }
+  }
+
+  private async adoptExistingTaskFolder(
+    slug: string,
+    config: EffectiveSmartFlowsConfig
+  ): Promise<TaskManifest> {
+    const taskDir = this.getTaskDir(slug, config)
+    const briefAbs = path.join(taskDir, '00-task-brief.md')
+    const now = new Date().toISOString()
+    const briefSha = sha256File(briefAbs)
+    const masterAbs = path.join(taskDir, '02-master-plan.md')
+    const masterSha = sha256FileIfExists(masterAbs)
+
+    const manifest: TaskManifest = {
+      version: 1,
+      slug,
+      createdAt: now,
+      updatedAt: now,
+      preset: config.preset,
+      brief: { path: '00-task-brief.md', sha256: briefSha },
+      suggestions: [],
+      suggestionReviews: [],
+      masterReviews: []
+    }
+
+    if (masterSha) {
+      const ledgerRel = 'data/02-ledger.json'
+      const decisionsRel = 'data/02-decisions.json'
+      const histRel = 'data/02-master-plan-history/v01.md'
+      writeTextAtomic(path.join(taskDir, histRel), fs.readFileSync(masterAbs, 'utf-8'))
+      if (!fs.existsSync(path.join(taskDir, ledgerRel))) {
+        writeJsonAtomic(path.join(taskDir, ledgerRel), {
+          version: 1,
+          updatedAt: now,
+          targetMasterSha256: masterSha,
+          entries: []
+        })
+      }
+      if (!fs.existsSync(path.join(taskDir, decisionsRel))) {
+        writeJsonAtomic(path.join(taskDir, decisionsRel), {
+          version: 1,
+          updatedAt: now,
+          targetMasterSha256: masterSha,
+          executiveSummary: 'Adopted pre-existing master plan.',
+          decisions: []
+        })
+      }
+      manifest.masterPlan = {
+        path: '02-master-plan.md',
+        sha256: masterSha,
+        briefSha256: briefSha,
+        revision: 1,
+        updatedAt: now,
+        lastAuthor: 'human',
+        ledgerPath: ledgerRel,
+        decisionsPath: decisionsRel,
+        history: [
+          {
+            revision: 1,
+            sha256: masterSha,
+            briefSha256: briefSha,
+            historyPath: histRel,
+            createdAt: now,
+            author: 'human',
+            inputNoteIds: []
+          }
+        ]
+      }
+    }
+
+    fs.mkdirSync(path.join(taskDir, 'data'), { recursive: true })
+    fs.mkdirSync(path.join(taskDir, '.smartflows', 'staging'), { recursive: true })
+    fs.mkdirSync(path.join(taskDir, '.smartflows', 'logs'), { recursive: true })
+    applyTaskGitignorePolicy(taskDir, config)
+    writeJsonAtomic(path.join(taskDir, 'data', 'manifest.json'), manifest)
+    return manifest
+  }
+
+  /**
+   * `smartflows new <slug>` — creates `tasks/<slug>/00-task-brief.md`, `data/manifest.json`,
+   * `data/00-notes.json`, and gitignored `.smartflows/` folders.
+   */
+  async createTask(params: {
+    slug: string
+    preset?: PresetName
+    briefContent?: string
+    briefFilePath?: string
+  }): Promise<{ slug: string; taskDir: string; manifest: TaskManifest }> {
+    const config = this.getConfig()
+    const slug = sanitizeSlug(params.slug)
+    const taskDir = this.getTaskDir(slug, config)
+    const manifestPath = path.join(taskDir, 'data', 'manifest.json')
+    if (fs.existsSync(manifestPath)) {
+      throw new Error(`Task '${slug}' already exists at ${taskDir}`)
+    }
+
+    fs.mkdirSync(path.join(taskDir, 'data'), { recursive: true })
+    fs.mkdirSync(path.join(taskDir, '.smartflows', 'staging'), { recursive: true })
+    fs.mkdirSync(path.join(taskDir, '.smartflows', 'logs'), { recursive: true })
+    fs.mkdirSync(path.join(taskDir, '.smartflows', 'assets'), { recursive: true })
+
+    const briefAbs = path.join(taskDir, '00-task-brief.md')
+    let briefText: string
+    if (params.briefFilePath) {
+      briefText = fs.readFileSync(path.resolve(this.repoRoot, params.briefFilePath), 'utf-8')
+    } else if (params.briefContent !== undefined) {
+      briefText = params.briefContent
+    } else if (fs.existsSync(briefAbs)) {
+      briefText = fs.readFileSync(briefAbs, 'utf-8')
+    } else {
+      briefText = `# Task Brief: ${slug}\n\nDescribe the problem, goals, constraints, and acceptance criteria here.\n`
+    }
+
+    writeTextAtomic(briefAbs, briefText)
+    const briefSha = sha256Text(briefText)
+    const now = new Date().toISOString()
+
+    const notesInit: NotesArtifact = { version: 1, notes: [] }
+    writeJsonAtomic(path.join(taskDir, 'data', '00-notes.json'), notesInit)
+    writeTextAtomic(path.join(taskDir, '00-notes.md'), renderNotesMarkdown(notesInit))
+
+    const manifest: TaskManifest = {
+      version: 1,
+      slug,
+      createdAt: now,
+      updatedAt: now,
+      preset: params.preset ?? config.preset,
+      brief: {
+        path: '00-task-brief.md',
+        sha256: briefSha
+      },
+      suggestions: [],
+      suggestionReviews: [],
+      masterReviews: []
+    }
+
+    applyTaskGitignorePolicy(taskDir, config)
+    writeJsonAtomic(manifestPath, manifest)
+    this.emitTaskUpdated(slug, 'NEW', 'Task created')
+    return { slug, taskDir, manifest }
+  }
+
+  /**
+   * Appends a human extra-note / revision directive (`NOTE-01..ZZ`) inside `task.lock`.
+   */
+  async addHumanNote(params: {
+    slug: string
+    text: string
+    author?: string
+    scope?: 'global' | 'scoped'
+    targetIds?: string[]
+  }): Promise<HumanNote> {
+    const config = this.getConfig()
+    const slug = sanitizeSlug(params.slug)
+    const taskDir = this.getTaskDir(slug, config)
+
+    return withTaskLock(taskDir, () => {
+      const notesPath = path.join(taskDir, 'data', '00-notes.json')
+      const current: NotesArtifact =
+        readJsonIfExists(notesPath, NotesArtifactSchema) ?? { version: 1, notes: [] }
+      const nextId = formatNoteId(current.notes.length + 1)
+      const note: HumanNote = {
+        id: nextId,
+        createdAt: new Date().toISOString(),
+        author: params.author ?? 'human',
+        text: params.text.trim(),
+        scope: params.scope ?? 'global',
+        targetIds: params.targetIds ?? []
+      }
+      current.notes.push(note)
+      writeJsonAtomic(notesPath, current)
+      writeTextAtomic(path.join(taskDir, '00-notes.md'), renderNotesMarkdown(current))
+      return note
+    })
+  }
+
+  /**
+   * Updates `00-task-brief.md` (recording new `brief.sha256` so `evaluateTaskState`
+   * flags older artifacts `staleBrief: true`).
+   */
+  async updateBrief(slug: string, newBriefMarkdown: string): Promise<{ briefSha256: string }> {
+    const config = this.getConfig()
+    const cleanSlug = sanitizeSlug(slug)
+    const taskDir = this.getTaskDir(cleanSlug, config)
+    return withTaskLock(taskDir, () => {
+      const manifest = loadManifest(taskDir)
+      writeTextAtomic(path.join(taskDir, manifest.brief.path), newBriefMarkdown)
+      const sha = sha256Text(newBriefMarkdown)
+      manifest.brief.sha256 = sha
+      saveManifestUnsafe(taskDir, manifest)
+      this.emitTaskUpdated(cleanSlug, 'WORKBENCH_READY', 'Task brief updated')
+      return { briefSha256: sha }
+    })
+  }
+
+  /**
+   * Saves a direct Web UI edit to `02-master-plan.md` with CAS `expectedSha256` protection.
+   */
+  async saveHumanMasterPlanEdit(params: {
+    slug: string
+    content: string
+    expectedSha256?: string
+  }): Promise<{ sha256: string; revision: number }> {
+    const config = this.getConfig()
+    const cleanSlug = sanitizeSlug(params.slug)
+    const taskDir = this.getTaskDir(cleanSlug, config)
+    return withTaskLock(taskDir, () => {
+      const manifest = loadManifest(taskDir)
+      const masterAbs = path.join(taskDir, '02-master-plan.md')
+      const diskSha = sha256FileIfExists(masterAbs)
+      if (params.expectedSha256 && diskSha && diskSha !== params.expectedSha256) {
+        throw new Error(
+          `CAS conflict: 02-master-plan.md changed on disk (expected ${params.expectedSha256.slice(0, 8)}, found ${diskSha.slice(0, 8)}). Reload before saving.`
+        )
+      }
+      writeTextAtomic(masterAbs, params.content)
+      const newSha = sha256Text(params.content)
+      const nextRev = (manifest.masterPlan?.revision ?? 0) + 1
+      const now = new Date().toISOString()
+      const histRel = `data/02-master-plan-history/v${pad2(nextRev)}.md`
+      writeTextAtomic(path.join(taskDir, histRel), params.content)
+
+      const briefSha = sha256FileIfExists(path.join(taskDir, manifest.brief.path)) ?? manifest.brief.sha256
+      manifest.masterPlan = {
+        path: '02-master-plan.md',
+        sha256: newSha,
+        briefSha256: briefSha,
+        revision: nextRev,
+        updatedAt: now,
+        lastAuthor: 'human',
+        ledgerPath: manifest.masterPlan?.ledgerPath ?? 'data/02-ledger.json',
+        decisionsPath: manifest.masterPlan?.decisionsPath ?? 'data/02-decisions.json',
+        history: [
+          ...(manifest.masterPlan?.history ?? []),
+          {
+            revision: nextRev,
+            sha256: newSha,
+            briefSha256: briefSha,
+            historyPath: histRel,
+            createdAt: now,
+            author: 'human',
+            inputNoteIds: []
+          }
+        ]
+      }
+      saveManifestUnsafe(taskDir, manifest)
+      this.emitTaskUpdated(cleanSlug, 'HUMAN_EDITED_DIFF_READY', 'Human edited 02-master-plan.md')
+      return { sha256: newSha, revision: nextRev }
+    })
+  }
+
+  /**
+   * `smartflows plan <slug>` — Deterministic inventory (`00-context.json` + `ffmpeg` frames)
+   * -> conditional Clarify Gate (`pausedAtClarify: true` if questions > 0)
+   * -> parallel blind Plan Suggestions -> configured Cross-Reviews -> pause at Workbench.
+   */
+  async runPlanBatch(params: {
+    slug: string
+    agents?: string[]
+    reviewsPerPlan?: number | 'all-peers'
+    includeWorkingTree?: boolean
+    skipClarify?: boolean
+    notes?: string
+  }): Promise<{
+    pausedAtClarify: boolean
+    clarifications?: ClarificationsArtifact
+    suggestionsCreated: string[]
+    reviewsCreated: string[]
+    state: EvaluatedTaskState
+  }> {
+    const config = this.getConfig()
+    const slug = sanitizeSlug(params.slug)
+    const taskDir = this.getTaskDir(slug, config)
+    const includeWorkingTree =
+      params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots
+
+    // 1. Deterministic Context Inventory (100% TypeScript code + ffprobe/ffmpeg)
+    const context = await buildDeterministicContext({
+      repoRoot: this.repoRoot,
+      taskDir,
+      tasksDir: config.tasksDir,
+      includeWorkingTree
+    })
+    await withTaskLock(taskDir, () => {
+      const manifest = loadManifest(taskDir)
+      const ctxSha = writeJsonAtomic(path.join(taskDir, 'data', '00-context.json'), context)
+      const liveBriefSha = sha256File(path.join(taskDir, manifest.brief.path))
+      manifest.brief.sha256 = liveBriefSha
+      manifest.context = {
+        path: 'data/00-context.json',
+        sha256: ctxSha,
+        headSha: context.headSha
+      }
+      saveManifestUnsafe(taskDir, manifest)
+    })
+
+    let scopedNoteId: string | undefined
+    if (params.notes && params.notes.trim()) {
+      const note = await this.addHumanNote({
+        slug,
+        text: params.notes,
+        scope: 'scoped'
+      })
+      scopedNoteId = note.id
+    }
+
+    // 2. Conditional Clarify Gate (§3.1 step 1)
+    const manifestSnap = loadManifest(taskDir)
+    const existingClar = manifestSnap.clarifications
+      ? readJsonIfExists(
+          path.join(taskDir, manifestSnap.clarifications.path),
+          ClarificationsArtifactSchema
+        )
+      : null
+    const alreadyAnsweredForBrief =
+      existingClar &&
+      existingClar.briefSha256 === manifestSnap.brief.sha256 &&
+      existingClar.questions.every((q) => Boolean(q.answer && q.answer.trim()))
+
+    if (
+      config.planning.clarify.enabled &&
+      !params.skipClarify &&
+      !alreadyAnsweredForBrief
+    ) {
+      const clarifyArtifact = await this.executeClarifyCheck(slug, includeWorkingTree)
+      if (clarifyArtifact.questions.length > 0) {
+        const { state } = await this.getTaskStatus(slug)
+        this.emitTaskUpdated(slug, state.badge, 'Paused at Clarify Gate')
+        return {
+          pausedAtClarify: true,
+          clarifications: clarifyArtifact,
+          suggestionsCreated: [],
+          reviewsCreated: [],
+          state
+        }
+      }
+    }
+
+    // 3. Blind Initial Plan Suggestions
+    const sugOutcome = await this.runSuggest({
+      slug,
+      agents: params.agents ?? config.planning.suggestions.agents,
+      blind: config.planning.suggestions.blind,
+      includeWorkingTree,
+      noteIds: scopedNoteId ? [scopedNoteId] : undefined,
+      autoReview: false
+    })
+
+    // 4. Configured Cross-Reviews across the newly created suggestions
+    const reviewsPerPlan =
+      params.reviewsPerPlan ?? config.planning.crossReview.reviewsPerSuggestion
+    const reviewsCreated = await this.runCrossReviewsForSuggestions({
+      slug,
+      suggestionIds: sugOutcome.createdSuggestionIds,
+      reviewsPerSuggestion: reviewsPerPlan,
+      policy: config.planning.crossReview.policy,
+      rubric: config.planning.crossReview.rubric,
+      includeWorkingTree,
+      noteIds: scopedNoteId ? [scopedNoteId] : undefined
+    })
+
+    maybeAutoCommitTask({
+      repoRoot: this.repoRoot,
+      tasksDir: config.tasksDir,
+      slug,
+      message: `smartflows(${slug}): initial plan suggestions and cross-reviews`,
+      config
+    })
+
+    const { state } = await this.getTaskStatus(slug)
+    this.emitTaskUpdated(slug, state.badge, 'Plan batch completed; Workbench ready')
+    return {
+      pausedAtClarify: false,
+      suggestionsCreated: sugOutcome.createdSuggestionIds,
+      reviewsCreated,
+      state
+    }
+  }
+
+  private async executeClarifyCheck(
+    slug: string,
+    includeWorkingTree: boolean
+  ): Promise<ClarificationsArtifact> {
+    const config = this.getConfig()
+    const taskDir = this.getTaskDir(slug, config)
+    const detections = await this.registry.detectAll()
+    const resolved = resolveCallableAgentId({
+      requestedAgentId: config.planning.clarify.agent,
+      config,
+      detections
+    })
+
+    const lease = await registerInFlightCommand({
+      taskDir,
+      command: 'clarify',
+      agents: [resolved.agentId]
+    })
+
+    const snapshot = createScrubbedSnapshot({
+      repoRoot: this.repoRoot,
+      tasksDir: config.tasksDir,
+      slug,
+      includeWorkingTree,
+      authorizedTaskRelativePaths: ['00-task-brief.md', 'data/00-context.json'],
+      workRootDir: this.workRootDir
+    })
+
+    try {
+      const prompt = buildClarifyPrompt(slug, config.tasksDir)
+      const ClarifyPayloadSchema = ClarificationsArtifactSchema.pick({ questions: true })
+      const { result } = await this.invokeCliAgent({
+        taskSlug: slug,
+        taskDir,
+        command: 'clarify',
+        agentId: resolved.agentId,
+        cwd: snapshot.snapshotDir,
+        prompt,
+        jsonSchema: CLARIFY_OUTPUT_JSON_SCHEMA,
+        zodSchema: ClarifyPayloadSchema,
+        config
+      })
+
+      if (result.error) {
+        throw new Error(`Clarify agent '${resolved.agentId}' failed: ${result.error.message}`)
+      }
+
+      const payload = ClarifyPayloadSchema.parse(result.structuredOutput)
+      const briefSha = sha256File(path.join(taskDir, '00-task-brief.md'))
+      const artifact: ClarificationsArtifact = {
+        version: 1,
+        generatedAt: new Date().toISOString(),
+        agentId: resolved.agentId,
+        briefSha256: briefSha,
+        questions: payload.questions
+      }
+
+      await withTaskLock(taskDir, () => {
+        const manifest = loadManifest(taskDir)
+        const sha = writeJsonAtomic(
+          path.join(taskDir, 'data', '00-clarifications.json'),
+          artifact
+        )
+        writeTextAtomic(
+          path.join(taskDir, '00-clarifications.md'),
+          renderClarificationsMarkdown(artifact)
+        )
+        manifest.clarifications = {
+          path: 'data/00-clarifications.json',
+          sha256: sha,
+          briefSha256: briefSha
+        }
+        saveManifestUnsafe(taskDir, manifest)
+      })
+
+      await lease.complete({
+        status: 'completed',
+        tokensIn: result.tokensIn,
+        tokensOut: result.tokensOut
+      })
+      return artifact
+    } catch (err: any) {
+      await lease.complete({ status: 'failed', errorMessage: err?.message })
+      throw err
+    } finally {
+      snapshot.cleanup()
+    }
+  }
+
+  /**
+   * Records human answers to `00-clarifications.json` and renders `00-clarifications.md`.
+   */
+  async answerClarifications(params: {
+    slug: string
+    answers: Record<string, string>
+    answeredBy?: string
+  }): Promise<ClarificationsArtifact> {
+    const config = this.getConfig()
+    const slug = sanitizeSlug(params.slug)
+    const taskDir = this.getTaskDir(slug, config)
+
+    const updated = await withTaskLock(taskDir, () => {
+      const clarPath = path.join(taskDir, 'data', '00-clarifications.json')
+      const clar = readJsonIfExists(clarPath, ClarificationsArtifactSchema)
+      if (!clar) {
+        throw new Error(`No clarifications file found for task '${slug}'`)
+      }
+      const now = new Date().toISOString()
+      for (const q of clar.questions) {
+        const provided = params.answers[q.id]
+        if (provided !== undefined && provided.trim()) {
+          q.answer = provided.trim()
+          q.answeredBy = params.answeredBy ?? 'human'
+          q.answeredAt = now
+        } else if (!q.answer) {
+          q.answer = q.defaultOption
+          q.answeredBy = params.answeredBy ?? 'human (default)'
+          q.answeredAt = now
+        }
+      }
+      const sha = writeJsonAtomic(clarPath, clar)
+      writeTextAtomic(
+        path.join(taskDir, '00-clarifications.md'),
+        renderClarificationsMarkdown(clar)
+      )
+      const manifest = loadManifest(taskDir)
+      manifest.clarifications = {
+        path: 'data/00-clarifications.json',
+        sha256: sha,
+        briefSha256: clar.briefSha256
+      }
+      saveManifestUnsafe(taskDir, manifest)
+      return clar
+    })
+
+    this.emitTaskUpdated(slug, 'WORKBENCH_READY', 'Clarifications answered')
+    return updated
+  }
+
+  /**
+   * `smartflows suggest <slug>` — Spawns 1..N planning agents in `mode: 'read-only'`
+   * inside scrubbed external snapshots, validates all 7 required `##` headings
+   * (with 1 automatic heading-repair retry), buffers in `.smartflows/staging/`,
+   * and atomically materializes `01-plan-suggestion-XX.md` only after all finish!
+   */
+  async runSuggest(params: {
+    slug: string
+    agents?: string[]
+    blind?: boolean
+    notes?: string
+    noteIds?: string[]
+    autoReview?: boolean
+    includeWorkingTree?: boolean
+  }): Promise<{ createdSuggestionIds: string[]; createdReviewIds: string[] }> {
+    const config = this.getConfig()
+    const slug = sanitizeSlug(params.slug)
+    const taskDir = this.getTaskDir(slug, config)
+    const includeWorkingTree =
+      params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots
+    const blind = params.blind ?? false
+
+    // Ensure 00-context.json exists
+    if (!fs.existsSync(path.join(taskDir, 'data', '00-context.json'))) {
+      const ctx = await buildDeterministicContext({
+        repoRoot: this.repoRoot,
+        taskDir,
+        tasksDir: config.tasksDir,
+        includeWorkingTree
+      })
+      await withTaskLock(taskDir, () => {
+        const manifest = loadManifest(taskDir)
+        const ctxSha = writeJsonAtomic(path.join(taskDir, 'data', '00-context.json'), ctx)
+        manifest.context = { path: 'data/00-context.json', sha256: ctxSha, headSha: ctx.headSha }
+        saveManifestUnsafe(taskDir, manifest)
+      })
+    }
+
+    const detections = await this.registry.detectAll()
+    const requestedAgents = params.agents ?? config.planning.suggestions.agents
+    const resolvedAgents = requestedAgents.map((id) =>
+      resolveCallableAgentId({ requestedAgentId: id, config, detections })
+    )
+
+    const inputNoteIds: string[] = [...(params.noteIds ?? [])]
+    if (params.notes && params.notes.trim()) {
+      const note = await this.addHumanNote({
+        slug,
+        text: params.notes,
+        scope: blind ? 'scoped' : 'global'
+      })
+      inputNoteIds.push(note.id)
+    }
+
+    // Allocate sequential suggestion IDs (`S01..SNN`) inside short `task.lock`
+    const allocated = await withTaskLock(taskDir, () => {
+      const manifest = loadManifest(taskDir)
+      const briefSha = sha256File(path.join(taskDir, manifest.brief.path))
+      manifest.brief.sha256 = briefSha
+      saveManifestUnsafe(taskDir, manifest)
+
+      const maxNum = manifest.suggestions.reduce(
+        (acc, s) => Math.max(acc, parseSuggestionNumber(s.id)),
+        0
+      )
+      const allNotes =
+        readJsonIfExists(path.join(taskDir, 'data', '00-notes.json'), NotesArtifactSchema)?.notes ??
+        []
+
+      // Authorized inputs for blind vs informed runs (§3.2 item 3)
+      const authorizedPaths = ['00-task-brief.md', 'data/00-context.json']
+      if (fs.existsSync(path.join(taskDir, '00-clarifications.md'))) {
+        authorizedPaths.push('00-clarifications.md', 'data/00-clarifications.json')
+      }
+      const basedOnIds: string[] = []
+      if (!blind) {
+        for (const s of manifest.suggestions.filter((x) => x.status === 'active')) {
+          authorizedPaths.push(s.path)
+          basedOnIds.push(s.id)
+        }
+        for (const sr of manifest.suggestionReviews) {
+          authorizedPaths.push(sr.markdownPath, sr.jsonPath)
+          basedOnIds.push(sr.id)
+        }
+        if (manifest.masterPlan && fs.existsSync(path.join(taskDir, manifest.masterPlan.path))) {
+          authorizedPaths.push(
+            manifest.masterPlan.path,
+            manifest.masterPlan.ledgerPath,
+            manifest.masterPlan.decisionsPath
+          )
+        }
+      }
+
+      // For informed runs without explicit noteIds, include all global notes
+      const effectiveNoteIds =
+        !blind && inputNoteIds.length === 0
+          ? allNotes.filter((n) => n.scope === 'global').map((n) => n.id)
+          : inputNoteIds
+
+      return {
+        briefSha,
+        allNotes,
+        authorizedPaths,
+        basedOnIds,
+        effectiveNoteIds,
+        slots: resolvedAgents.map((ra, idx) => {
+          const num = maxNum + idx + 1
+          const suggestionId = formatSuggestionId(num)
+          return {
+            suggestionId,
+            relPath: `01-plan-suggestion-${pad2(num)}.md`,
+            stagingPath: path.join(
+              taskDir,
+              '.smartflows',
+              'staging',
+              `01-plan-suggestion-${pad2(num)}.md`
+            ),
+            agentId: ra.agentId,
+            agentCfg: ra.agent
+          }
+        })
+      }
+    })
+
+    const lease = await registerInFlightCommand({
+      taskDir,
+      command: 'suggest',
+      agents: allocated.slots.map((s) => s.agentId),
+      inputs: [{ path: '00-task-brief.md', sha256: allocated.briefSha }],
+      outputs: allocated.slots.map((s) => s.relPath)
+    })
+
+    let totalIn = 0
+    let totalOut = 0
+
+    try {
+      // Spawn all planners concurrently in separate scrubbed external snapshots
+      const stagedResults = await Promise.all(
+        allocated.slots.map(async (slot) => {
+          const snapshot = createScrubbedSnapshot({
+            repoRoot: this.repoRoot,
+            tasksDir: config.tasksDir,
+            slug,
+            includeWorkingTree,
+            authorizedTaskRelativePaths: allocated.authorizedPaths,
+            allNotes: allocated.allNotes,
+            inputNoteIds: allocated.effectiveNoteIds,
+            workRootDir: this.workRootDir
+          })
+
+          try {
+            const hasClarifications = fs.existsSync(
+              path.join(snapshot.snapshotTaskDir, '00-clarifications.md')
+            )
+            const hasScopedNotes = fs.existsSync(
+              path.join(snapshot.snapshotTaskDir, 'notes-for-run.md')
+            )
+
+            const prompt1 = buildPlanSuggestionPrompt({
+              slug,
+              tasksDir: config.tasksDir,
+              suggestionId: slot.suggestionId,
+              blind,
+              hasScopedNotes,
+              hasClarifications
+            })
+
+            let call = await this.invokeCliAgent({
+              taskSlug: slug,
+              taskDir,
+              command: `suggest:${slot.suggestionId}`,
+              agentId: slot.agentId,
+              cwd: snapshot.snapshotDir,
+              prompt: prompt1,
+              config
+            })
+            totalIn += call.result.tokensIn ?? 0
+            totalOut += call.result.tokensOut ?? 0
+
+            if (call.result.error || !call.result.text?.trim()) {
+              throw new Error(
+                `Planner '${slot.agentId}' (${slot.suggestionId}) failed: ${call.result.error?.message ?? 'Empty markdown response'}`
+              )
+            }
+
+            let markdown = unwrapOuterMarkdownFence(call.result.text)
+            let headingCheck = validateRequiredPlanHeadings(markdown)
+            let allEvents = [...call.events]
+
+            // Retry once if required `##` headings are missing (§3.1 step 2 / §3.3 item 3)
+            if (!headingCheck.ok) {
+              const retryPrompt = buildPlanSuggestionPrompt({
+                slug,
+                tasksDir: config.tasksDir,
+                suggestionId: slot.suggestionId,
+                blind,
+                hasScopedNotes,
+                hasClarifications,
+                missingHeadingsRetry: headingCheck.missingHeadings
+              })
+              const call2 = await this.invokeCliAgent({
+                taskSlug: slug,
+                taskDir,
+                command: `suggest:${slot.suggestionId}:heading-retry`,
+                agentId: slot.agentId,
+                cwd: snapshot.snapshotDir,
+                prompt: retryPrompt,
+                resumeSessionId: call.result.sessionId,
+                config
+              })
+              totalIn += call2.result.tokensIn ?? 0
+              totalOut += call2.result.tokensOut ?? 0
+              allEvents = [...allEvents, ...call2.events]
+
+              if (!call2.result.error && call2.result.text?.trim()) {
+                markdown = unwrapOuterMarkdownFence(call2.result.text)
+                headingCheck = validateRequiredPlanHeadings(markdown)
+                call = call2
+              }
+            }
+
+            if (!headingCheck.ok) {
+              throw new Error(
+                `Suggestion ${slot.suggestionId} from '${slot.agentId}' is missing required ## headings after retry: ${headingCheck.missingHeadings.join(', ')}`
+              )
+            }
+
+            const readAudit = blind
+              ? auditOutsideSnapshotReads(allEvents, snapshot.snapshotDir)
+              : { blindnessViolated: false, outsideReads: [] }
+
+            // Buffer output inside `.smartflows/staging/` until every parallel planner completes
+            writeTextAtomic(slot.stagingPath, markdown)
+
+            return {
+              slot,
+              markdown,
+              sha256: sha256Text(markdown),
+              reportedModel: call.result.reportedModel,
+              modelSource: call.result.modelSource ?? 'configured',
+              family: call.result.family ?? slot.agentCfg.family,
+              readAudit
+            }
+          } finally {
+            snapshot.cleanup()
+          }
+        })
+      )
+
+      // Atomically materialize all staged suggestions into `tasks/<slug>/` + `manifest.json`
+      await withTaskLock(taskDir, () => {
+        const manifest = loadManifest(taskDir)
+        const now = new Date().toISOString()
+
+        for (const item of stagedResults) {
+          const finalAbs = path.join(taskDir, item.slot.relPath)
+          fs.renameSync(item.slot.stagingPath, finalAbs)
+
+          const rec: SuggestionManifestRecord = {
+            id: item.slot.suggestionId,
+            path: item.slot.relPath,
+            sha256: item.sha256,
+            briefSha256: allocated.briefSha,
+            createdAt: now,
+            agentId: item.slot.agentId,
+            configuredModel: item.slot.agentCfg.model,
+            ...(item.reportedModel ? { reportedModel: item.reportedModel } : {}),
+            modelSource: item.modelSource,
+            family: item.family,
+            status: 'active',
+            blind,
+            blindnessViolated: item.readAudit.blindnessViolated,
+            outsideReads: item.readAudit.outsideReads,
+            inputNoteIds: allocated.effectiveNoteIds,
+            basedOnIds: allocated.basedOnIds
+          }
+          manifest.suggestions.push(rec)
+        }
+
+        saveManifestUnsafe(taskDir, manifest)
+      })
+
+      await lease.complete({
+        status: 'completed',
+        tokensIn: totalIn || undefined,
+        tokensOut: totalOut || undefined
+      })
+
+      const createdSuggestionIds = stagedResults.map((r) => r.slot.suggestionId)
+      let createdReviewIds: string[] = []
+      if (params.autoReview) {
+        createdReviewIds = await this.runCrossReviewsForSuggestions({
+          slug,
+          suggestionIds: createdSuggestionIds,
+          reviewsPerSuggestion: config.planning.crossReview.reviewsPerSuggestion,
+          policy: config.planning.crossReview.policy,
+          rubric: config.planning.crossReview.rubric,
+          includeWorkingTree,
+          noteIds: allocated.effectiveNoteIds
+        })
+      }
+
+      this.emitTaskUpdated(slug, 'WORKBENCH_READY', `Created ${createdSuggestionIds.join(', ')}`)
+      return { createdSuggestionIds, createdReviewIds }
+    } catch (err: any) {
+      await lease.complete({
+        status: 'failed',
+        tokensIn: totalIn || undefined,
+        tokensOut: totalOut || undefined,
+        errorMessage: err?.message
+      })
+      throw err
+    }
+  }
+
+  private async runCrossReviewsForSuggestions(params: {
+    slug: string
+    suggestionIds: string[]
+    reviewsPerSuggestion: number | 'all-peers'
+    policy: 'different-family' | 'all-peers'
+    rubric: string
+    includeWorkingTree: boolean
+    noteIds?: string[]
+  }): Promise<string[]> {
+    if (params.reviewsPerSuggestion === 0 || params.suggestionIds.length === 0) {
+      return []
+    }
+    const config = this.getConfig()
+    const taskDir = this.getTaskDir(params.slug, config)
+    const manifest = loadManifest(taskDir)
+    const targetRecords = manifest.suggestions.filter(
+      (s) => params.suggestionIds.includes(s.id) && s.status === 'active'
+    )
+    const detections = await this.registry.detectAll()
+
+    const assignments = assignCrossReviewers({
+      suggestions: targetRecords,
+      reviewsPerSuggestion: params.reviewsPerSuggestion,
+      policy: params.policy,
+      config,
+      detections
+    })
+
+    const createdIds: string[] = []
+    // Run cross-reviews concurrently (RunQueue enforces per-provider concurrency limits!)
+    const results = await Promise.all(
+      assignments.map((asgn) =>
+        this.runReview({
+          slug: params.slug,
+          target: asgn.targetSuggestionId,
+          agents: [asgn.reviewerAgentId],
+          rubric: params.rubric,
+          noteIds: params.noteIds,
+          includeWorkingTree: params.includeWorkingTree,
+          sameFamilyWarningOverride: asgn.sameFamilyWarning,
+          siblingSuggestionIds: targetRecords
+            .filter((s) => s.id !== asgn.targetSuggestionId)
+            .map((s) => s.id)
+        })
+      )
+    )
+    for (const r of results) createdIds.push(...r.createdReviewIds)
+    return createdIds
+  }
+
+  /**
+   * `smartflows review <slug> --target <S01..SNN | master>` — Runs 1..N read-only
+   * reviewers with any `--rubric` (`builtin:*` or `prompts/*.md`) and renders `.md`.
+   */
+  async runReview(params: {
+    slug: string
+    target: string // 'master' or 'S01'..'SNN'
+    agents?: string[]
+    rubric?: string
+    notes?: string
+    noteIds?: string[]
+    passId?: string
+    diffSincePass1Sha256?: string
+    includeWorkingTree?: boolean
+    sameFamilyWarningOverride?: boolean
+    siblingSuggestionIds?: string[]
+  }): Promise<{
+    createdReviewIds: string[]
+    masterReviews?: MasterReviewArtifact[]
+    suggestionReviews?: SuggestionReviewArtifact[]
+  }> {
+    const config = this.getConfig()
+    const slug = sanitizeSlug(params.slug)
+    const taskDir = this.getTaskDir(slug, config)
+    const includeWorkingTree =
+      params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots
+    const isMaster = params.target.toLowerCase() === 'master'
+
+    const inputNoteIds = [...(params.noteIds ?? [])]
+    if (params.notes && params.notes.trim()) {
+      const note = await this.addHumanNote({
+        slug,
+        text: params.notes,
+        scope: 'scoped',
+        targetIds: [params.target]
+      })
+      inputNoteIds.push(note.id)
+    }
+
+    const detections = await this.registry.detectAll()
+    const rubricSpec =
+      params.rubric ??
+      (isMaster ? 'builtin:plan-sufficiency' : config.planning.crossReview.rubric)
+    const rubricText = loadRubricText(rubricSpec, this.repoRoot)
+
+    if (!isMaster) {
+      const targetId = params.target.toUpperCase()
+      const sugNum = parseSuggestionNumber(targetId)
+      const manifestBefore = loadManifest(taskDir)
+      const targetRec = manifestBefore.suggestions.find((s) => s.id === targetId)
+      if (!targetRec) {
+        throw new Error(`Target suggestion '${targetId}' does not exist in task '${slug}'.`)
+      }
+
+      // Pick default cross-family reviewer if `--agents` was omitted
+      let reviewerIds: string[]
+      if (params.agents && params.agents.length > 0) {
+        reviewerIds = params.agents.map(
+          (id) =>
+            resolveCallableAgentId({
+              requestedAgentId: id,
+              config,
+              detections,
+              avoidAgentIds: new Set([targetRec.agentId]),
+              avoidFamily: targetRec.family
+            }).agentId
+        )
+      } else {
+        const paired = assignCrossReviewers({
+          suggestions: [targetRec],
+          reviewsPerSuggestion: 1,
+          policy: 'different-family',
+          config,
+          detections
+        })
+        if (paired.length === 0) {
+          throw new Error(`No callable peer reviewer available for suggestion '${targetId}'.`)
+        }
+        reviewerIds = paired.map((p) => p.reviewerAgentId)
+      }
+
+      const lease = await registerInFlightCommand({
+        taskDir,
+        command: 'review-suggestion',
+        targetId,
+        agents: reviewerIds
+      })
+
+      try {
+        const allNotes =
+          readJsonIfExists(path.join(taskDir, 'data', '00-notes.json'), NotesArtifactSchema)
+            ?.notes ?? []
+        const briefSha = sha256File(path.join(taskDir, manifestBefore.brief.path))
+        const targetSha = sha256File(path.join(taskDir, targetRec.path))
+        const siblingRecs = manifestBefore.suggestions.filter(
+          (s) =>
+            s.id !== targetId &&
+            s.status === 'active' &&
+            (!params.siblingSuggestionIds || params.siblingSuggestionIds.includes(s.id))
+        )
+
+        // Allocate sequential review IDs inside short `task.lock`
+        const reviewSlots = await withTaskLock(taskDir, () => {
+          const cur = loadManifest(taskDir)
+          const existingForTarget = cur.suggestionReviews.filter(
+            (r) => r.targetSuggestionId === targetId
+          ).length
+          return reviewerIds.map((agentId, idx) => {
+            const revNum = existingForTarget + idx + 1
+            const id = `${targetId}-R${pad2(revNum)}`
+            return {
+              id,
+              agentId,
+              jsonRel: `data/01-plan-suggestion-${pad2(sugNum)}-review-${pad2(revNum)}.json`,
+              mdRel: `01-plan-suggestion-${pad2(sugNum)}-review-${pad2(revNum)}.md`
+            }
+          })
+        })
+
+        const ReviewPayloadSchema = SuggestionReviewArtifactSchema.pick({
+          summary: true,
+          findings: true,
+          factChecks: true,
+          mustAdoptIdeas: true,
+          designForks: true
+        })
+
+        const suggestionReviews: SuggestionReviewArtifact[] = await Promise.all(
+          reviewSlots.map(async (slot) => {
+            const authorizedPaths = [
+              '00-task-brief.md',
+              'data/00-context.json',
+              targetRec.path,
+              ...siblingRecs.map((s) => s.path)
+            ]
+            if (fs.existsSync(path.join(taskDir, '00-clarifications.md'))) {
+              authorizedPaths.push('00-clarifications.md')
+            }
+
+            const snapshot = createScrubbedSnapshot({
+              repoRoot: this.repoRoot,
+              tasksDir: config.tasksDir,
+              slug,
+              includeWorkingTree,
+              authorizedTaskRelativePaths: authorizedPaths,
+              allNotes,
+              inputNoteIds,
+              workRootDir: this.workRootDir
+            })
+
+            try {
+              const prompt = buildSuggestionReviewPrompt({
+                slug,
+                tasksDir: config.tasksDir,
+                reviewId: slot.id,
+                targetSuggestionId: targetId,
+                targetRelPath: targetRec.path,
+                siblingRelPaths: siblingRecs.map((s) => s.path),
+                rubricText,
+                hasScopedNotes: inputNoteIds.length > 0
+              })
+
+              const { result } = await this.invokeCliAgent({
+                taskSlug: slug,
+                taskDir,
+                command: `review:${slot.id}`,
+                agentId: slot.agentId,
+                cwd: snapshot.snapshotDir,
+                prompt,
+                jsonSchema: SUGGESTION_REVIEW_OUTPUT_JSON_SCHEMA,
+                zodSchema: ReviewPayloadSchema,
+                config
+              })
+
+              if (result.error) {
+                throw new Error(`Reviewer '${slot.agentId}' (${slot.id}) failed: ${result.error.message}`)
+              }
+
+              const payload = ReviewPayloadSchema.parse(result.structuredOutput)
+              const agentCfg = config.agents[slot.agentId]!
+              const revFamily = result.family ?? agentCfg.family
+              const sameFamilyWarning =
+                params.sameFamilyWarningOverride ?? revFamily === targetRec.family
+
+              return SuggestionReviewArtifactSchema.parse({
+                version: 1,
+                id: slot.id,
+                createdAt: new Date().toISOString(),
+                targetSuggestionId: targetId,
+                targetSha256: targetSha,
+                siblingSuggestionIds: siblingRecs.map((s) => s.id),
+                briefSha256: briefSha,
+                reviewerAgentId: slot.agentId,
+                configuredModel: agentCfg.model,
+                ...(result.reportedModel ? { reportedModel: result.reportedModel } : {}),
+                modelSource: result.modelSource ?? 'configured',
+                family: revFamily,
+                ...(sameFamilyWarning ? { sameFamilyWarning: true } : {}),
+                rubric: rubricSpec,
+                inputNoteIds,
+                ...payload
+              })
+            } finally {
+              snapshot.cleanup()
+            }
+          })
+        )
+
+        await withTaskLock(taskDir, () => {
+          const manifest = loadManifest(taskDir)
+          for (let i = 0; i < suggestionReviews.length; i++) {
+            const rev = suggestionReviews[i]!
+            const slot = reviewSlots[i]!
+            const jsonSha = writeJsonAtomic(path.join(taskDir, slot.jsonRel), rev)
+            writeTextAtomic(
+              path.join(taskDir, slot.mdRel),
+              renderSuggestionReviewMarkdown(rev)
+            )
+            manifest.suggestionReviews.push({
+              id: rev.id,
+              jsonPath: slot.jsonRel,
+              markdownPath: slot.mdRel,
+              sha256: jsonSha,
+              targetSuggestionId: targetId,
+              targetSha256: rev.targetSha256,
+              briefSha256: rev.briefSha256,
+              createdAt: rev.createdAt,
+              reviewerAgentId: rev.reviewerAgentId,
+              family: rev.family,
+              ...(rev.sameFamilyWarning ? { sameFamilyWarning: true } : {}),
+              rubric: rev.rubric
+            })
+          }
+          saveManifestUnsafe(taskDir, manifest)
+        })
+
+        await lease.complete({ status: 'completed' })
+        const createdReviewIds = suggestionReviews.map((r) => r.id)
+        this.emitTaskUpdated(slug, 'WORKBENCH_READY', `Completed review(s) ${createdReviewIds.join(', ')}`)
+        return { createdReviewIds, suggestionReviews }
+      } catch (err: any) {
+        await lease.complete({ status: 'failed', errorMessage: err?.message })
+        throw err
+      }
+    }
+
+    // Master Plan review (`--target master`)
+    const manifestBefore = loadManifest(taskDir)
+    const masterAbs = path.join(taskDir, '02-master-plan.md')
+    if (!fs.existsSync(masterAbs)) {
+      throw new Error(`02-master-plan.md does not exist yet in task '${slug}'.`)
+    }
+    const synthId = manifestBefore.masterPlan?.agentId ?? config.planning.synthesis.agent
+    const synthFamily = config.agents[synthId]?.family ?? 'anthropic'
+
+    const reviewerIds =
+      params.agents && params.agents.length > 0
+        ? params.agents.map(
+            (id) =>
+              resolveCallableAgentId({
+                requestedAgentId: id,
+                config,
+                detections
+              }).agentId
+          )
+        : selectMasterPassReviewers({
+            pass: {
+              id: params.passId ?? 'ad-hoc',
+              rubric: rubricSpec,
+              reviewers: 'different-family',
+              count: 1,
+              defaultReviseRounds: 0
+            },
+            synthesizerAgentId: synthId,
+            synthesizerFamily: synthFamily,
+            config,
+            detections
+          })
+
+    const shouldRegisterLease = !params.passId // When called inside `runMaster`, `master` already owns the lease
+    const lease = shouldRegisterLease
+      ? await registerInFlightCommand({
+          taskDir,
+          command: 'review-master',
+          targetId: '02-master-plan.md',
+          agents: reviewerIds
+        })
+      : null
+
+    try {
+      const masterReviews = await this.executeMasterReviewWave({
+        slug,
+        taskDir,
+        reviewerIds,
+        rubricSpec,
+        rubricText,
+        passId: params.passId,
+        diffSincePass1Sha256: params.diffSincePass1Sha256,
+        inputNoteIds,
+        includeWorkingTree,
+        config
+      })
+
+      if (lease) await lease.complete({ status: 'completed' })
+      const createdReviewIds = masterReviews.map((r) => r.id)
+      this.emitTaskUpdated(slug, 'MASTER_VERIFIED', `Master review(s) ${createdReviewIds.join(', ')}`)
+      return { createdReviewIds, masterReviews }
+    } catch (err: any) {
+      if (lease) await lease.complete({ status: 'failed', errorMessage: err?.message })
+      throw err
+    }
+  }
+
+  private async executeMasterReviewWave(params: {
+    slug: string
+    taskDir: string
+    reviewerIds: string[]
+    rubricSpec: string
+    rubricText: string
+    passId?: string
+    diffSincePass1Sha256?: string
+    inputNoteIds: string[]
+    includeWorkingTree: boolean
+    config: EffectiveSmartFlowsConfig
+  }): Promise<MasterReviewArtifact[]> {
+    const { slug, taskDir, config } = params
+    const masterAbs = path.join(taskDir, '02-master-plan.md')
+    const targetSha = sha256File(masterAbs)
+    const masterText = fs.readFileSync(masterAbs, 'utf-8')
+    const briefSha = sha256File(path.join(taskDir, '00-task-brief.md'))
+    const allNotes =
+      readJsonIfExists(path.join(taskDir, 'data', '00-notes.json'), NotesArtifactSchema)?.notes ?? []
+
+    let diffSincePass1 = ''
+    if (params.diffSincePass1Sha256 && params.diffSincePass1Sha256 !== targetSha) {
+      const manifest = loadManifest(taskDir)
+      const hist = manifest.masterPlan?.history.find(
+        (h) => h.sha256 === params.diffSincePass1Sha256
+      )
+      if (hist && fs.existsSync(path.join(taskDir, hist.historyPath))) {
+        const baseText = fs.readFileSync(path.join(taskDir, hist.historyPath), 'utf-8')
+        diffSincePass1 = computeUnifiedDiff(
+          `Pass-1-baseline (${params.diffSincePass1Sha256.slice(0, 8)})`,
+          baseText,
+          `Current (${targetSha.slice(0, 8)})`,
+          masterText
+        )
+      }
+    }
+
+    const slots = await withTaskLock(taskDir, () => {
+      const cur = loadManifest(taskDir)
+      const baseNum = cur.masterReviews.length
+      return params.reviewerIds.map((agentId, idx) => {
+        const num = baseNum + idx + 1
+        return {
+          id: `M-R${pad2(num)}`,
+          agentId,
+          jsonRel: `data/02-master-plan-review-${pad2(num)}.json`,
+          mdRel: `02-master-plan-review-${pad2(num)}.md`
+        }
+      })
+    })
+
+    const PayloadSchema = MasterReviewArtifactSchema.pick({
+      approved: true,
+      summary: true,
+      rubricChecks: true,
+      spotChecks: true,
+      blockingIssues: true,
+      nonBlockingNotes: true
+    })
+
+    const authorizedPaths = [
+      '00-task-brief.md',
+      'data/00-context.json',
+      '02-master-plan.md',
+      'data/02-ledger.json',
+      'data/02-decisions.json',
+      '02-ledger.md',
+      '02-decision-summary.md'
+    ]
+    if (fs.existsSync(path.join(taskDir, '00-clarifications.md'))) {
+      authorizedPaths.push('00-clarifications.md')
+    }
+
+    const reviews = await Promise.all(
+      slots.map(async (slot) => {
+        const snapshot = createScrubbedSnapshot({
+          repoRoot: this.repoRoot,
+          tasksDir: config.tasksDir,
+          slug,
+          includeWorkingTree: params.includeWorkingTree,
+          authorizedTaskRelativePaths: authorizedPaths,
+          allNotes,
+          inputNoteIds: params.inputNoteIds,
+          workRootDir: this.workRootDir
+        })
+
+        try {
+          const prompt = buildMasterReviewPrompt({
+            slug,
+            tasksDir: config.tasksDir,
+            reviewId: slot.id,
+            passId: params.passId,
+            rubricText: params.rubricText,
+            diffSincePass1: diffSincePass1 || undefined,
+            hasScopedNotes: params.inputNoteIds.length > 0
+          })
+
+          const { result } = await this.invokeCliAgent({
+            taskSlug: slug,
+            taskDir,
+            command: `master-review:${slot.id}`,
+            agentId: slot.agentId,
+            cwd: snapshot.snapshotDir,
+            prompt,
+            jsonSchema: MASTER_REVIEW_OUTPUT_JSON_SCHEMA,
+            zodSchema: PayloadSchema,
+            config
+          })
+
+          if (result.error) {
+            throw new Error(`Master reviewer '${slot.agentId}' (${slot.id}) failed: ${result.error.message}`)
+          }
+
+          const payload = PayloadSchema.parse(result.structuredOutput)
+          const agentCfg = config.agents[slot.agentId]!
+
+          return MasterReviewArtifactSchema.parse({
+            version: 1,
+            id: slot.id,
+            createdAt: new Date().toISOString(),
+            ...(params.passId ? { passId: params.passId } : {}),
+            rubric: params.rubricSpec,
+            reviewerAgentId: slot.agentId,
+            configuredModel: agentCfg.model,
+            ...(result.reportedModel ? { reportedModel: result.reportedModel } : {}),
+            modelSource: result.modelSource ?? 'configured',
+            family: result.family ?? agentCfg.family,
+            briefSha256: briefSha,
+            targetSha256: targetSha,
+            ...(params.diffSincePass1Sha256
+              ? { diffSincePass1Sha256: params.diffSincePass1Sha256 }
+              : {}),
+            inputNoteIds: params.inputNoteIds,
+            ...payload
+          })
+        } finally {
+          snapshot.cleanup()
+        }
+      })
+    )
+
+    await withTaskLock(taskDir, () => {
+      const manifest = loadManifest(taskDir)
+      for (let i = 0; i < reviews.length; i++) {
+        const rev = reviews[i]!
+        const slot = slots[i]!
+        const jsonSha = writeJsonAtomic(path.join(taskDir, slot.jsonRel), rev)
+        writeTextAtomic(path.join(taskDir, slot.mdRel), renderMasterReviewMarkdown(rev))
+        manifest.masterReviews.push({
+          id: rev.id,
+          ...(rev.passId ? { passId: rev.passId } : {}),
+          rubric: rev.rubric,
+          jsonPath: slot.jsonRel,
+          markdownPath: slot.mdRel,
+          sha256: jsonSha,
+          targetSha256: rev.targetSha256,
+          briefSha256: rev.briefSha256,
+          reviewerAgentId: rev.reviewerAgentId,
+          family: rev.family,
+          approved: rev.approved,
+          createdAt: rev.createdAt
+        })
+      }
+      saveManifestUnsafe(taskDir, manifest)
+    })
+
+    return reviews
+  }
+
+  /**
+   * `smartflows master <slug>` — Two-Step Read-Only Synthesis (Step A Native Markdown +
+   * Step B JSON Ledger/Decisions verified by `LedgerVerifier`), CAS edit protection,
+   * and forward-only ordered `masterReviewPasses[]` execution without ping-pong loops!
+   */
+  async runMaster(params: {
+    slug: string
+    agent?: string
+    notes?: string
+    noteIds?: string[]
+    approveIfClean?: boolean
+    force?: boolean
+    onlyPassIds?: string[]
+    skipInitialSynthesis?: boolean
+    includeWorkingTree?: boolean
+  }): Promise<{
+    status: 'verified' | 'needs_direction' | 'conflict'
+    revision?: number
+    masterSha256?: string
+    autoApproved?: boolean
+    conflictCandidatePath?: string
+    state: EvaluatedTaskState
+  }> {
+    const config = this.getConfig()
+    const slug = sanitizeSlug(params.slug)
+    const taskDir = this.getTaskDir(slug, config)
+    const includeWorkingTree =
+      params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots
+
+    const inputNoteIds = [...(params.noteIds ?? [])]
+    if (params.notes && params.notes.trim()) {
+      const note = await this.addHumanNote({
+        slug,
+        text: params.notes,
+        scope: 'global'
+      })
+      inputNoteIds.push(note.id)
+    }
+
+    const detections = await this.registry.detectAll()
+    const synthResolved = resolveCallableAgentId({
+      requestedAgentId: params.agent ?? config.planning.synthesis.agent,
+      config,
+      detections
+    })
+
+    let expectedTargetSha256 = sha256FileIfExists(path.join(taskDir, '02-master-plan.md'))
+
+    const lease = await registerInFlightCommand({
+      taskDir,
+      command: 'master',
+      agents: [synthResolved.agentId],
+      inputs: expectedTargetSha256
+        ? [{ path: '02-master-plan.md', sha256: expectedTargetSha256 }]
+        : [],
+      outputs: ['02-master-plan.md', 'data/02-ledger.json', 'data/02-decisions.json'],
+      force: params.force
+    })
+
+    try {
+      // Step 1: Initial synthesis (unless user only requested selective pass re-runs on existing master plan)
+      if (!params.skipInitialSynthesis || !expectedTargetSha256) {
+        const commit1 = await this.synthesizeAndCommitOnce({
+          slug,
+          taskDir,
+          synthesizerId: synthResolved.agentId,
+          expectedTargetSha256,
+          inputNoteIds,
+          includeWorkingTree,
+          config
+        })
+
+        if (commit1.status === 'conflict') {
+          await lease.complete({ status: 'conflict' })
+          const { state } = await this.getTaskStatus(slug)
+          this.emitTaskUpdated(slug, 'CONFLICT', 'CAS conflict detected on 02-master-plan.md')
+          return {
+            status: 'conflict',
+            conflictCandidatePath: commit1.candidatePath,
+            state
+          }
+        }
+        expectedTargetSha256 = commit1.sha256
+      }
+
+      // Step 2: Forward-only ordered `masterReviewPasses[]` (§3.3 item 4)
+      const allPasses = config.planning.masterReviewPasses
+      const selectedPasses =
+        params.onlyPassIds && params.onlyPassIds.length > 0
+          ? allPasses.filter((p) => params.onlyPassIds!.includes(p.id))
+          : allPasses
+
+      const maxTotalRevisions =
+        config.planning.synthesis.maxAutoRevisionsPerInvocation ??
+        selectedPasses.reduce((acc, p) => acc + p.defaultReviseRounds, 0)
+
+      let totalRevisionsUsed = 0
+      const revisionsUsedPerPass = new Map<string, number>()
+      let pass1VerifiedSha: string | undefined
+
+      for (let k = 0; k < selectedPasses.length; k++) {
+        const pass = selectedPasses[k]!
+
+        while (true) {
+          // Check if this pass is already verified (exact SHA or provenance)
+          const curManifest = loadManifest(taskDir)
+          const curLedger = readJsonIfExists(
+            path.join(taskDir, 'data', '02-ledger.json'),
+            LedgerArtifactSchema
+          )
+          const curMasterRevs = curManifest.masterReviews
+            .map((r) => readJsonIfExists(path.join(taskDir, r.jsonPath), MasterReviewArtifactSchema))
+            .filter((r): r is MasterReviewArtifact => r !== null)
+
+          const provenance = evaluatePassProvenance({
+            passes: selectedPasses,
+            manifest: curManifest,
+            masterReviews: curMasterRevs,
+            ledger: curLedger,
+            targetAgentSha256: expectedTargetSha256
+          })
+          const thisPassStatus = provenance.find((p) => p.passId === pass.id)
+          if (thisPassStatus?.verified) {
+            if (k === 0 && !pass1VerifiedSha) {
+              pass1VerifiedSha = thisPassStatus.verifiedOnSha256 ?? expectedTargetSha256 ?? undefined
+            }
+            break
+          }
+
+          const passReviewerIds = selectMasterPassReviewers({
+            pass,
+            synthesizerAgentId: synthResolved.agentId,
+            synthesizerFamily: synthResolved.agent.family,
+            config,
+            detections
+          })
+          const rubricText = loadRubricText(pass.rubric, this.repoRoot)
+
+          const reviews = await this.executeMasterReviewWave({
+            slug,
+            taskDir,
+            reviewerIds: passReviewerIds,
+            rubricSpec: pass.rubric,
+            rubricText,
+            passId: pass.id,
+            diffSincePass1Sha256: k > 0 ? pass1VerifiedSha : undefined,
+            inputNoteIds,
+            includeWorkingTree,
+            config
+          })
+
+          const allApproved = reviews.every((r) => r.approved)
+          if (allApproved) {
+            if (k === 0) {
+              pass1VerifiedSha = expectedTargetSha256 ?? undefined
+            }
+            break
+          }
+
+          // Pass failed — check per-pass and overall auto-revision caps
+          const usedForPass = revisionsUsedPerPass.get(pass.id) ?? 0
+          if (usedForPass >= pass.defaultReviseRounds || totalRevisionsUsed >= maxTotalRevisions) {
+            await lease.complete({ status: 'completed' })
+            const { state } = await this.getTaskStatus(slug)
+            this.emitTaskUpdated(
+              slug,
+              state.badge,
+              `Stopped at pass '${pass.id}' after ${totalRevisionsUsed} auto-revision(s)`
+            )
+            return {
+              status: 'needs_direction',
+              revision: loadManifest(taskDir).masterPlan?.revision,
+              masterSha256: expectedTargetSha256 ?? undefined,
+              state
+            }
+          }
+
+          // Trigger synthesizer revision (`synthesis.agent` is ALWAYS the reviser, never the critic!)
+          const failingRev = reviews.find((r) => !r.approved)!
+          revisionsUsedPerPass.set(pass.id, usedForPass + 1)
+          totalRevisionsUsed += 1
+
+          const revisionReason = [
+            `Auto-revision triggered by Master Review Pass '${pass.id}' (Review '${failingRev.id}').`,
+            `Summary: ${failingRev.summary}`,
+            ...failingRev.blockingIssues.map(
+              (b) => `- [${b.severity}] ${b.id}: ${b.title} — Fix: ${b.suggestedFix}`
+            )
+          ].join('\n')
+
+          const revCommit = await this.synthesizeAndCommitOnce({
+            slug,
+            taskDir,
+            synthesizerId: synthResolved.agentId,
+            expectedTargetSha256,
+            revisionCause: { passId: pass.id, reviewId: failingRev.id },
+            revisionReason,
+            inputNoteIds,
+            includeWorkingTree,
+            config
+          })
+
+          if (revCommit.status === 'conflict') {
+            await lease.complete({ status: 'conflict' })
+            const { state } = await this.getTaskStatus(slug)
+            this.emitTaskUpdated(slug, 'CONFLICT', 'CAS conflict during auto-revision')
+            return {
+              status: 'conflict',
+              conflictCandidatePath: revCommit.candidatePath,
+              state
+            }
+          }
+
+          expectedTargetSha256 = revCommit.sha256
+          // Loop re-verifies pass P_k on the new SHA without jumping back to P_0..P_{k-1}!
+        }
+      }
+
+      let autoApproved = false
+      if (params.approveIfClean && expectedTargetSha256) {
+        const { state: preApproveState } = await this.getTaskStatus(slug)
+        if (preApproveState.masterPlanState.allPassesVerifiedOnLatestAgentRevision) {
+          await withTaskLock(taskDir, () => {
+            const manifest = loadManifest(taskDir)
+            manifest.approval = {
+              status: 'APPROVED_AUTO',
+              approvedBy: 'auto:approve-if-clean',
+              approvedAt: new Date().toISOString(),
+              approvedSha256: expectedTargetSha256!,
+              passesVerifiedOnSha256: expectedTargetSha256!
+            }
+            saveManifestUnsafe(taskDir, manifest)
+          })
+          autoApproved = true
+        }
+      }
+
+      maybeAutoCommitTask({
+        repoRoot: this.repoRoot,
+        tasksDir: config.tasksDir,
+        slug,
+        message: `smartflows(${slug}): synthesize master plan`,
+        config
+      })
+
+      await lease.complete({ status: 'completed' })
+      const { manifest, state } = await this.getTaskStatus(slug)
+      this.emitTaskUpdated(slug, state.badge, 'Master plan verified')
+      return {
+        status: state.masterPlanState.allPassesVerifiedOnLatestAgentRevision
+          ? 'verified'
+          : 'needs_direction',
+        revision: manifest.masterPlan?.revision,
+        masterSha256: expectedTargetSha256 ?? undefined,
+        autoApproved,
+        state
+      }
+    } catch (err: any) {
+      await lease.complete({ status: 'failed', errorMessage: err?.message })
+      throw err
+    }
+  }
+
+  private async synthesizeAndCommitOnce(params: {
+    slug: string
+    taskDir: string
+    synthesizerId: string
+    expectedTargetSha256: string | null
+    revisionCause?: RevisionCause
+    revisionReason?: string
+    inputNoteIds: string[]
+    includeWorkingTree: boolean
+    config: EffectiveSmartFlowsConfig
+  }) {
+    const { slug, taskDir, config } = params
+    const manifest = loadManifest(taskDir)
+    const briefSha = sha256File(path.join(taskDir, manifest.brief.path))
+    const notes = readJsonIfExists(path.join(taskDir, 'data', '00-notes.json'), NotesArtifactSchema)
+    const allNotes = notes?.notes ?? []
+    const effectiveNoteIds =
+      params.inputNoteIds.length > 0
+        ? params.inputNoteIds
+        : allNotes.filter((n) => n.scope === 'global').map((n) => n.id)
+
+    const suggestionReviews = manifest.suggestionReviews
+      .map((r) => readJsonIfExists(path.join(taskDir, r.jsonPath), SuggestionReviewArtifactSchema))
+      .filter((r): r is SuggestionReviewArtifact => r !== null)
+    const masterReviews = manifest.masterReviews
+      .map((r) => readJsonIfExists(path.join(taskDir, r.jsonPath), MasterReviewArtifactSchema))
+      .filter((r): r is MasterReviewArtifact => r !== null)
+    const priorLedger = readJsonIfExists(
+      path.join(taskDir, 'data', '02-ledger.json'),
+      LedgerArtifactSchema
+    )
+
+    const { required: activeFindings, reopenedFindingIds } = computeActiveRequiredFindings({
+      manifest,
+      suggestionReviews,
+      masterReviews
+    })
+
+    const authorizedPaths = ['00-task-brief.md', 'data/00-context.json']
+    if (fs.existsSync(path.join(taskDir, '00-clarifications.md'))) {
+      authorizedPaths.push('00-clarifications.md')
+    }
+    for (const s of manifest.suggestions.filter((x) => x.status === 'active')) {
+      authorizedPaths.push(s.path)
+    }
+    for (const sr of manifest.suggestionReviews) {
+      authorizedPaths.push(sr.markdownPath, sr.jsonPath)
+    }
+    for (const mr of manifest.masterReviews) {
+      authorizedPaths.push(mr.markdownPath, mr.jsonPath)
+    }
+    const hasPriorMaster = fs.existsSync(path.join(taskDir, '02-master-plan.md'))
+    if (hasPriorMaster) {
+      authorizedPaths.push('02-master-plan.md', 'data/02-ledger.json', 'data/02-decisions.json')
+    }
+
+    const snapshot = createScrubbedSnapshot({
+      repoRoot: this.repoRoot,
+      tasksDir: config.tasksDir,
+      slug,
+      includeWorkingTree: params.includeWorkingTree,
+      authorizedTaskRelativePaths: authorizedPaths,
+      allNotes,
+      inputNoteIds: effectiveNoteIds,
+      workRootDir: this.workRootDir
+    })
+
+    try {
+      // ── Step A: Native Markdown 02-master-plan.md (`stream-json`) ──
+      const promptA = buildSynthesisStepAPrompt({
+        slug,
+        tasksDir: config.tasksDir,
+        activeFindings,
+        hasPriorMaster,
+        hasScopedNotes: effectiveNoteIds.length > 0,
+        revisionReason: params.revisionReason
+      })
+
+      let stepA = await this.invokeCliAgent({
+        taskSlug: slug,
+        taskDir,
+        command: 'master:step-a',
+        agentId: params.synthesizerId,
+        cwd: snapshot.snapshotDir,
+        prompt: promptA,
+        persistSession: true,
+        config
+      })
+
+      if (stepA.result.error || !stepA.result.text?.trim()) {
+        throw new Error(
+          `Synthesizer '${params.synthesizerId}' Step A failed: ${stepA.result.error?.message ?? 'Empty markdown output'}`
+        )
+      }
+
+      let masterMarkdown = unwrapOuterMarkdownFence(stepA.result.text)
+      let headingCheck = validateRequiredPlanHeadings(masterMarkdown)
+
+      if (!headingCheck.ok) {
+        const retryPromptA = buildSynthesisStepAPrompt({
+          slug,
+          tasksDir: config.tasksDir,
+          activeFindings,
+          hasPriorMaster,
+          hasScopedNotes: effectiveNoteIds.length > 0,
+          revisionReason: params.revisionReason,
+          missingHeadingsRetry: headingCheck.missingHeadings
+        })
+        const stepARetry = await this.invokeCliAgent({
+          taskSlug: slug,
+          taskDir,
+          command: 'master:step-a-retry',
+          agentId: params.synthesizerId,
+          cwd: snapshot.snapshotDir,
+          prompt: retryPromptA,
+          resumeSessionId: stepA.result.sessionId,
+          persistSession: true,
+          config
+        })
+        if (!stepARetry.result.error && stepARetry.result.text?.trim()) {
+          masterMarkdown = unwrapOuterMarkdownFence(stepARetry.result.text)
+          headingCheck = validateRequiredPlanHeadings(masterMarkdown)
+          stepA = stepARetry
+        }
+      }
+
+      if (!headingCheck.ok) {
+        throw new Error(
+          `Synthesized 02-master-plan.md is missing required ## headings after retry: ${headingCheck.missingHeadings.join(', ')}`
+        )
+      }
+
+      // ── Step B: Structured 02-ledger.json & 02-decisions.json + LedgerVerifier ──
+      const parsedHeadings = parseMarkdownHeadings(masterMarkdown)
+      const validNoteIds = allNotes.map((n) => n.id)
+      const StepBPayloadSchema = DecisionsArtifactSchema.pick({
+        executiveSummary: true,
+        decisions: true
+      }).extend({
+        entries: LedgerArtifactSchema.shape.entries
+      })
+
+      const promptB = buildSynthesisStepBPrompt({
+        masterPlanMarkdown: masterMarkdown,
+        parsedHeadings,
+        activeFindings,
+        validNoteIds
+      })
+
+      let stepB = await this.invokeCliAgent({
+        taskSlug: slug,
+        taskDir,
+        command: 'master:step-b',
+        agentId: params.synthesizerId,
+        cwd: snapshot.snapshotDir,
+        prompt: promptB,
+        resumeSessionId: stepA.result.sessionId,
+        jsonSchema: SYNTHESIS_STEP_B_OUTPUT_JSON_SCHEMA,
+        zodSchema: StepBPayloadSchema,
+        config
+      })
+
+      if (stepB.result.error) {
+        throw new Error(
+          `Synthesizer '${params.synthesizerId}' Step B failed: ${stepB.result.error.message}`
+        )
+      }
+
+      let payloadB = StepBPayloadSchema.parse(stepB.result.structuredOutput)
+      let mergedEntries = mergeCarriedForwardLedgerEntries({
+        priorLedger,
+        newEntries: payloadB.entries.map((e) => LedgerEntrySchema.parse(e)),
+        reopenedFindingIds,
+        parsedMasterHeadings: parsedHeadings
+      })
+
+      let ledgerCheck = verifyLedger({
+        entries: mergedEntries,
+        requiredFindings: activeFindings,
+        parsedMasterHeadings: parsedHeadings,
+        notes
+      })
+
+      // Auto-retry Step B once if LedgerVerifier detects missing findings or mismatched targetHeadings
+      if (!ledgerCheck.ok) {
+        const retryPromptB = buildSynthesisStepBPrompt({
+          masterPlanMarkdown: masterMarkdown,
+          parsedHeadings,
+          activeFindings,
+          validNoteIds,
+          retryViolations: ledgerCheck.violations.map((v) => v.message)
+        })
+        const stepBRetry = await this.invokeCliAgent({
+          taskSlug: slug,
+          taskDir,
+          command: 'master:step-b-ledger-retry',
+          agentId: params.synthesizerId,
+          cwd: snapshot.snapshotDir,
+          prompt: retryPromptB,
+          resumeSessionId: stepB.result.sessionId ?? stepA.result.sessionId,
+          jsonSchema: SYNTHESIS_STEP_B_OUTPUT_JSON_SCHEMA,
+          zodSchema: StepBPayloadSchema,
+          config
+        })
+        if (!stepBRetry.result.error) {
+          payloadB = StepBPayloadSchema.parse(stepBRetry.result.structuredOutput)
+          mergedEntries = mergeCarriedForwardLedgerEntries({
+            priorLedger,
+            newEntries: payloadB.entries.map((e) => LedgerEntrySchema.parse(e)),
+            reopenedFindingIds,
+            parsedMasterHeadings: parsedHeadings
+          })
+          ledgerCheck = verifyLedger({
+            entries: mergedEntries,
+            requiredFindings: activeFindings,
+            parsedMasterHeadings: parsedHeadings,
+            notes
+          })
+          stepB = stepBRetry
+        }
+      }
+
+      if (!ledgerCheck.ok) {
+        throw new Error(
+          `LedgerVerifier rejected 02-ledger.json (${ledgerCheck.violations.length} violation(s)): ${ledgerCheck.violations.map((v) => v.message).join(' | ')}`
+        )
+      }
+
+      const now = new Date().toISOString()
+      const masterSha = sha256Text(masterMarkdown)
+      const ledgerArtifact: LedgerArtifact = {
+        version: 1,
+        updatedAt: now,
+        targetMasterSha256: masterSha,
+        entries: mergedEntries
+      }
+      const decisionsArtifact: DecisionsArtifact = {
+        version: 1,
+        updatedAt: now,
+        targetMasterSha256: masterSha,
+        executiveSummary: payloadB.executiveSummary,
+        decisions: payloadB.decisions
+      }
+
+      return commitMasterPlanWithCas({
+        taskDir,
+        expectedTargetSha256: params.expectedTargetSha256,
+        briefSha256: briefSha,
+        newMasterMarkdown: masterMarkdown,
+        ledger: ledgerArtifact,
+        decisions: decisionsArtifact,
+        agentId: params.synthesizerId,
+        revisionCause: params.revisionCause,
+        inputNoteIds: effectiveNoteIds
+      })
+    } finally {
+      snapshot.cleanup()
+    }
+  }
+
+  /**
+   * `smartflows approve <slug>` — Diff-based human approval (§3.3 item 5).
+   * Allows approving direct human IDE edits against `diffSinceLastVerified` without
+   * forcing N full pass re-runs, provided zero-token heading & `LedgerVerifier` pass.
+   */
+  async runApprove(params: {
+    slug: string
+    approvedBy?: string
+    acknowledgeStaleBrief?: boolean
+    split?: boolean
+  }): Promise<{
+    approvedSha256: string
+    passesVerifiedOnSha256?: string
+    diffApproved: boolean
+    splitGraph?: TaskGraphArtifact
+    state: EvaluatedTaskState
+  }> {
+    const config = this.getConfig()
+    const slug = sanitizeSlug(params.slug)
+    const taskDir = this.getTaskDir(slug, config)
+
+    const lease = await registerInFlightCommand({
+      taskDir,
+      command: 'approve'
+    })
+
+    try {
+      const { state: currentState } = await this.getTaskStatus(slug)
+      if (currentState.conflict) {
+        throw new Error(
+          `Cannot approve task '${slug}' while a CAS conflict is unresolved on ${currentState.conflict.target}.`
+        )
+      }
+      if (!currentState.masterPlanState.exists || !currentState.masterPlanState.diskSha256) {
+        throw new Error(`Cannot approve task '${slug}': 02-master-plan.md does not exist.`)
+      }
+      if (currentState.hasStaleArtifacts && !params.acknowledgeStaleBrief) {
+        throw new Error(
+          `00-task-brief.md was edited after artifacts [${currentState.staleArtifactIds.join(', ')}] were created. Re-synthesize or pass --acknowledge-stale-brief to approve anyway.`
+        )
+      }
+      if (!currentState.masterPlanState.headingsCheck?.ok) {
+        throw new Error(
+          `02-master-plan.md is missing required ## headings: ${currentState.masterPlanState.headingsCheck?.missingHeadings.join(', ')}`
+        )
+      }
+      if (!currentState.masterPlanState.ledgerCheck?.ok) {
+        throw new Error(
+          `02-ledger.json failed LedgerVerifier: ${currentState.masterPlanState.ledgerCheck?.violations.map((v) => v.message).join(' | ')}`
+        )
+      }
+      if (
+        !currentState.masterPlanState.allPassesVerifiedOnLatestAgentRevision &&
+        !currentState.masterPlanState.humanEditedOnDisk
+      ) {
+        const unverified = currentState.masterPlanState.passStatuses
+          .filter((p) => !p.verified)
+          .map((p) => p.passId)
+        throw new Error(
+          `Master review pass(es) [${unverified.join(', ')}] are not verified on 02-master-plan.md. Run 'smartflows master ${slug}' first.`
+        )
+      }
+
+      const diskSha = currentState.masterPlanState.diskSha256
+      const verifiedSha = currentState.masterPlanState.lastVerifiedSha256 ?? undefined
+      const userLabel = params.approvedBy ?? `human:${os.userInfo().username || 'local'}`
+
+      await withTaskLock(taskDir, () => {
+        const manifest = loadManifest(taskDir)
+        const now = new Date().toISOString()
+
+        // If human edited `02-master-plan.md` directly in their IDE, snapshot it in history!
+        if (manifest.masterPlan && manifest.masterPlan.sha256 !== diskSha) {
+          const nextRev = manifest.masterPlan.revision + 1
+          const histRel = `data/02-master-plan-history/v${pad2(nextRev)}.md`
+          const diskText = fs.readFileSync(path.join(taskDir, '02-master-plan.md'), 'utf-8')
+          writeTextAtomic(path.join(taskDir, histRel), diskText)
+          const briefSha =
+            sha256FileIfExists(path.join(taskDir, manifest.brief.path)) ?? manifest.brief.sha256
+
+          manifest.masterPlan.sha256 = diskSha
+          manifest.masterPlan.revision = nextRev
+          manifest.masterPlan.updatedAt = now
+          manifest.masterPlan.lastAuthor = 'human'
+          manifest.masterPlan.history.push({
+            revision: nextRev,
+            sha256: diskSha,
+            briefSha256: briefSha,
+            historyPath: histRel,
+            createdAt: now,
+            author: 'human',
+            inputNoteIds: []
+          })
+        }
+
+        manifest.approval = {
+          status: 'APPROVED',
+          approvedBy: userLabel,
+          approvedAt: now,
+          approvedSha256: diskSha,
+          ...(verifiedSha ? { passesVerifiedOnSha256: verifiedSha } : {}),
+          ...(currentState.hasStaleArtifacts ? { staleBriefAcknowledged: true } : {})
+        }
+        saveManifestUnsafe(taskDir, manifest)
+      })
+
+      await lease.complete({ status: 'completed' })
+
+      let splitGraph: TaskGraphArtifact | undefined
+      if (params.split) {
+        const splitRes = await this.runSplit({ slug })
+        splitGraph = splitRes.taskGraph
+      }
+
+      const { state } = await this.getTaskStatus(slug)
+      this.emitTaskUpdated(slug, state.badge, `Approved by ${userLabel}`)
+      return {
+        approvedSha256: diskSha,
+        passesVerifiedOnSha256: verifiedSha,
+        diffApproved: Boolean(verifiedSha && verifiedSha !== diskSha),
+        ...(splitGraph ? { splitGraph } : {}),
+        state
+      }
+    } catch (err: any) {
+      await lease.complete({ status: 'failed', errorMessage: err?.message })
+      throw err
+    }
+  }
+
+  /**
+   * `smartflows split <slug>` — Decomposes an APPROVED Master Plan into a validated
+   * DAG (`data/03-task-graph.json`) with Wave-0 shared contracts and automatic
+   * serialization of overlapping `ownedPaths`, rendering `tasks/NN-*.md`.
+   */
+  async runSplit(params: {
+    slug: string
+    agent?: string
+    includeWorkingTree?: boolean
+  }): Promise<{
+    taskGraph: TaskGraphArtifact
+    renderedFiles: string[]
+    state: EvaluatedTaskState
+  }> {
+    const config = this.getConfig()
+    const slug = sanitizeSlug(params.slug)
+    const taskDir = this.getTaskDir(slug, config)
+    const includeWorkingTree =
+      params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots
+
+    const { manifest: curManifest, state: curState } = await this.getTaskStatus(slug)
+    if (!curState.canSplit || !curManifest.approval) {
+      if (curManifest.approval?.status === 'APPROVED_AUTO') {
+        throw new Error(
+          `Task '${slug}' only has machine status 'APPROVED_AUTO'. Human approval ('smartflows approve ${slug}') is required before split.`
+        )
+      }
+      throw new Error(
+        `Task '${slug}' must be APPROVED on the current 02-master-plan.md SHA-256 before running split.`
+      )
+    }
+
+    const detections = await this.registry.detectAll()
+    const decomposer = resolveCallableAgentId({
+      requestedAgentId: params.agent ?? config.planning.synthesis.decomposerAgent,
+      config,
+      detections
+    })
+
+    const lease = await registerInFlightCommand({
+      taskDir,
+      command: 'split',
+      agents: [decomposer.agentId],
+      outputs: ['data/03-task-graph.json']
+    })
+
+    const snapshot = createScrubbedSnapshot({
+      repoRoot: this.repoRoot,
+      tasksDir: config.tasksDir,
+      slug,
+      includeWorkingTree,
+      authorizedTaskRelativePaths: [
+        '00-task-brief.md',
+        'data/00-context.json',
+        '02-master-plan.md',
+        'data/02-decisions.json',
+        '02-decision-summary.md',
+        'data/02-ledger.json'
+      ],
+      workRootDir: this.workRootDir
+    })
+
+    try {
+      const SplitPayloadSchema = TaskGraphArtifactSchema.pick({ tasks: true })
+      const prompt = buildSplitTaskGraphPrompt({ slug, tasksDir: config.tasksDir })
+      const { result } = await this.invokeCliAgent({
+        taskSlug: slug,
+        taskDir,
+        command: 'split',
+        agentId: decomposer.agentId,
+        cwd: snapshot.snapshotDir,
+        prompt,
+        jsonSchema: TASK_GRAPH_OUTPUT_JSON_SCHEMA,
+        zodSchema: SplitPayloadSchema,
+        config
+      })
+
+      if (result.error) {
+        throw new Error(`Decomposer '${decomposer.agentId}' failed: ${result.error.message}`)
+      }
+
+      const rawPayload = SplitPayloadSchema.parse(result.structuredOutput)
+      const normalized = validateAndNormalizeTaskGraph(
+        rawPayload.tasks.map((t) => TaskNodeSchema.parse(t))
+      )
+
+      const approvedMasterSha = curManifest.approval.approvedSha256
+      const taskGraph: TaskGraphArtifact = TaskGraphArtifactSchema.parse({
+        version: 1,
+        generatedAt: new Date().toISOString(),
+        decomposerAgentId: decomposer.agentId,
+        approvedMasterSha256: approvedMasterSha,
+        autoSerializedOverlaps: normalized.autoSerializedOverlaps,
+        tasks: normalized.tasks
+      })
+
+      const rendered = renderSplitTaskFiles(taskGraph)
+      const renderedPaths: string[] = []
+
+      await withTaskLock(taskDir, () => {
+        const manifest = loadManifest(taskDir)
+        const graphSha = writeJsonAtomic(
+          path.join(taskDir, 'data', '03-task-graph.json'),
+          taskGraph
+        )
+        // Clean prior rendered `tasks/*.md` files before writing fresh wave files
+        const subTasksDir = path.join(taskDir, 'tasks')
+        fs.rmSync(subTasksDir, { recursive: true, force: true })
+        fs.mkdirSync(subTasksDir, { recursive: true })
+        for (const f of rendered) {
+          writeTextAtomic(path.join(taskDir, f.relativePath), f.content)
+          renderedPaths.push(f.relativePath)
+        }
+        manifest.taskGraph = {
+          path: 'data/03-task-graph.json',
+          sha256: graphSha,
+          approvedMasterSha256: approvedMasterSha,
+          renderedTaskPaths: renderedPaths
+        }
+        saveManifestUnsafe(taskDir, manifest)
+      })
+
+      maybeAutoCommitTask({
+        repoRoot: this.repoRoot,
+        tasksDir: config.tasksDir,
+        slug,
+        message: `smartflows(${slug}): split approved master plan into task DAG`,
+        config
+      })
+
+      await lease.complete({
+        status: 'completed',
+        tokensIn: result.tokensIn,
+        tokensOut: result.tokensOut
+      })
+
+      const { state } = await this.getTaskStatus(slug)
+      this.emitTaskUpdated(slug, state.badge, `Split into ${renderedPaths.length} tasks`)
+      return { taskGraph, renderedFiles: renderedPaths, state }
+    } catch (err: any) {
+      await lease.complete({ status: 'failed', errorMessage: err?.message })
+      throw err
+    } finally {
+      snapshot.cleanup()
+    }
+  }
+
+  /**
+   * `smartflows archive-suggestion <slug> <SXX>` — Marks an abandoned suggestion
+   * `status: 'inactive'` (or restores `'active'`) so its findings leave the active ledger gate.
+   */
+  async setSuggestionStatus(
+    slug: string,
+    suggestionId: string,
+    status: 'active' | 'inactive' = 'inactive'
+  ): Promise<EvaluatedTaskState> {
+    const config = this.getConfig()
+    const cleanSlug = sanitizeSlug(slug)
+    const taskDir = this.getTaskDir(cleanSlug, config)
+    const targetId = suggestionId.toUpperCase()
+
+    await withTaskLock(taskDir, () => {
+      const manifest = loadManifest(taskDir)
+      const rec = manifest.suggestions.find((s) => s.id === targetId)
+      if (!rec) {
+        throw new Error(`Suggestion '${targetId}' not found in task '${cleanSlug}'`)
+      }
+      rec.status = status
+      saveManifestUnsafe(taskDir, manifest)
+    })
+
+    const { state } = await this.getTaskStatus(cleanSlug)
+    this.emitTaskUpdated(cleanSlug, state.badge, `Marked ${targetId} ${status}`)
+    return state
+  }
+
+  /**
+   * Resolves a CAS conflict (`keep-human`, `accept-candidate`, or `merge` via synthesizer).
+   */
+  async resolveConflict(params: {
+    slug: string
+    strategy: 'keep-human' | 'accept-candidate' | 'merge'
+  }): Promise<EvaluatedTaskState> {
+    const config = this.getConfig()
+    const slug = sanitizeSlug(params.slug)
+    const taskDir = this.getTaskDir(slug, config)
+    const manifestBefore = loadManifest(taskDir)
+    const conflict = manifestBefore.conflict
+    if (!conflict) {
+      throw new Error(`Task '${slug}' has no active CAS conflict.`)
+    }
+
+    if (params.strategy === 'keep-human') {
+      await withTaskLock(taskDir, () => {
+        const manifest = loadManifest(taskDir)
+        const diskSha = sha256FileIfExists(path.join(taskDir, '02-master-plan.md'))
+        if (manifest.masterPlan && diskSha) {
+          manifest.masterPlan.sha256 = diskSha
+          manifest.masterPlan.lastAuthor = 'human'
+          manifest.masterPlan.updatedAt = new Date().toISOString()
+        }
+        manifest.conflict = undefined
+        saveManifestUnsafe(taskDir, manifest)
+      })
+      const { state } = await this.getTaskStatus(slug)
+      this.emitTaskUpdated(slug, state.badge, 'Resolved CAS conflict (kept human edits)')
+      return state
+    }
+
+    if (params.strategy === 'accept-candidate') {
+      const candMd = fs.readFileSync(path.join(taskDir, conflict.candidatePath), 'utf-8')
+      const candLedger = conflict.candidateLedgerPath
+        ? readJsonIfExists(path.join(taskDir, conflict.candidateLedgerPath), LedgerArtifactSchema)
+        : null
+      const candDecisions = conflict.candidateDecisionsPath
+        ? readJsonIfExists(
+            path.join(taskDir, conflict.candidateDecisionsPath),
+            DecisionsArtifactSchema
+          )
+        : null
+
+      await withTaskLock(taskDir, () => {
+        const manifest = loadManifest(taskDir)
+        manifest.conflict = undefined
+        saveManifestUnsafe(taskDir, manifest)
+      })
+
+      const diskSha = sha256FileIfExists(path.join(taskDir, '02-master-plan.md'))
+      const briefSha = sha256File(path.join(taskDir, '00-task-brief.md'))
+      const now = new Date().toISOString()
+      const newSha = sha256Text(candMd)
+      await commitMasterPlanWithCas({
+        taskDir,
+        expectedTargetSha256: diskSha,
+        briefSha256: briefSha,
+        newMasterMarkdown: candMd,
+        ledger: candLedger ?? {
+          version: 1,
+          updatedAt: now,
+          targetMasterSha256: newSha,
+          entries: []
+        },
+        decisions: candDecisions ?? {
+          version: 1,
+          updatedAt: now,
+          targetMasterSha256: newSha,
+          executiveSummary: 'Accepted candidate revision.',
+          decisions: []
+        },
+        agentId: config.planning.synthesis.agent
+      })
+
+      const { state } = await this.getTaskStatus(slug)
+      this.emitTaskUpdated(slug, state.badge, 'Resolved CAS conflict (accepted candidate)')
+      return state
+    }
+
+    // 'merge': clear conflict flag while passing candidate prose as a human-guided revision note into `runMaster`
+    const humanMd = fs.readFileSync(path.join(taskDir, '02-master-plan.md'), 'utf-8')
+    const candMd = fs.readFileSync(path.join(taskDir, conflict.candidatePath), 'utf-8')
+    await withTaskLock(taskDir, () => {
+      const manifest = loadManifest(taskDir)
+      manifest.conflict = undefined
+      saveManifestUnsafe(taskDir, manifest)
+    })
+
+    const mergeNote = await this.addHumanNote({
+      slug,
+      text: [
+        'Merge my direct IDE edits in `02-master-plan.md` with the concurrent candidate synthesis below so neither set of improvements is lost.',
+        '--- HUMAN IDE VERSION ---',
+        humanMd.slice(0, 12_000),
+        '--- CANDIDATE SYNTHESIS VERSION ---',
+        candMd.slice(0, 12_000)
+      ].join('\n'),
+      scope: 'scoped'
+    })
+
+    const merged = await this.runMaster({
+      slug,
+      noteIds: [mergeNote.id]
+    })
+    return merged.state
+  }
+
+  /**
+   * `smartflows run <slug>` — Stateless convergence driver until next human pause
+   * (`exitCode: 42` when paused at Clarify Gate, CAS Conflict, or Workbench; `0` when done).
+   */
+  async runUntilPause(slug: string): Promise<{
+    paused: boolean
+    exitCode: 0 | 42
+    reason: string
+    state: EvaluatedTaskState
+  }> {
+    const { state: initial } = await this.getTaskStatus(slug)
+
+    if (initial.nextRunStep.action === 'done') {
+      return {
+        paused: false,
+        exitCode: 0,
+        reason: initial.nextRunStep.reason,
+        state: initial
+      }
+    }
+
+    if (initial.nextRunStep.action === 'pause') {
+      return {
+        paused: true,
+        exitCode: 42,
+        reason: initial.nextRunStep.reason,
+        state: initial
+      }
+    }
+
+    // `plan_batch`
+    const batch = await this.runPlanBatch({ slug })
+    return {
+      paused: true,
+      exitCode: 42,
+      reason: batch.pausedAtClarify
+        ? 'Paused at Clarify Gate awaiting human answers.'
+        : 'Paused at Planning Workbench awaiting human direction.',
+      state: batch.state
+    }
+  }
+
+  private async invokeCliAgent<T = unknown>(params: {
+    taskSlug: string
+    taskDir: string
+    command: string
+    agentId: string
+    cwd: string
+    prompt: string
+    resumeSessionId?: string
+    persistSession?: boolean
+    jsonSchema?: Record<string, any>
+    zodSchema?: ZodType<T, any, any>
+    config: EffectiveSmartFlowsConfig
+  }): Promise<{ result: CliRunResult; events: CliEvent[]; agentRunId: string }> {
+    const agentCfg = params.config.agents[params.agentId]
+    if (!agentCfg) {
+      throw new Error(`Agent '${params.agentId}' is not defined in smartflows.json`)
+    }
+
+    const agentRunId = `${params.command.replace(/[^a-zA-Z0-9_-]/g, '-')}-${params.agentId}-${randomUUID().slice(0, 6)}`
+    const ac = new AbortController()
+    this.activeAborts.set(agentRunId, ac)
+
+    const logDir = path.join(params.taskDir, '.smartflows', 'logs')
+    fs.mkdirSync(logDir, { recursive: true })
+    const logFile = path.join(logDir, `${agentRunId}.jsonl`)
+    const events: CliEvent[] = []
+
+    const appendLog = (entry: unknown): void => {
+      try {
+        fs.appendFileSync(logFile, `${JSON.stringify(entry)}\n`, 'utf-8')
+      } catch {
+        /* best-effort log */
+      }
+    }
+
+    appendLog({
+      type: 'prompt',
+      timestamp: new Date().toISOString(),
+      agentRunId,
+      agentId: params.agentId,
+      provider: agentCfg.provider,
+      model: agentCfg.model,
+      cwd: params.cwd,
+      prompt: params.prompt
+    })
+
+    const startedAt = new Date().toISOString()
+    this.onEvent?.({
+      type: 'agent-run-started',
+      agentRunId,
+      taskSlug: params.taskSlug,
+      command: params.command,
+      agentId: params.agentId,
+      provider: agentCfg.provider,
+      model: agentCfg.model,
+      startedAt
+    })
+
+    const queue = new RunQueue({
+      registry: this.registry,
+      lockDir: this.lockDir,
+      concurrency: params.config.concurrency
+    })
+
+    const req: CliRunRequest = {
+      cwd: params.cwd,
+      prompt: params.prompt,
+      model: agentCfg.model,
+      ...(agentCfg.effort ? { effort: agentCfg.effort } : {}),
+      // INVARIANT (§2.4): Every Phase 1 planning, review, synthesis, and split step runs strictly in read-only mode!
+      mode: 'read-only',
+      timeoutMs: Math.round(params.config.safety.stepTimeoutMinutes * 60_000),
+      ...(params.resumeSessionId ? { resumeSessionId: params.resumeSessionId } : {}),
+      ...(params.persistSession ? { persistSession: true } : {}),
+      ...(params.jsonSchema ? { jsonSchema: params.jsonSchema, outputMode: 'json' } : {}),
+      ...(params.zodSchema
+        ? {
+            validateOutput: (cand: unknown) => {
+              const parsed = params.zodSchema!.safeParse(cand)
+              if (parsed.success) return { ok: true, data: parsed.data }
+              return {
+                ok: false,
+                errors: parsed.error.issues.map(
+                  (iss) => `${iss.path.join('.') || '$'}: ${iss.message}`
+                )
+              }
+            }
+          }
+        : {}),
+      signal: ac.signal,
+      onEvent: (ev) => {
+        events.push(ev)
+        appendLog({ type: 'event', timestamp: new Date().toISOString(), event: ev })
+        this.onEvent?.({
+          type: 'agent-cli-event',
+          agentRunId,
+          taskSlug: params.taskSlug,
+          agentId: params.agentId,
+          event: ev
+        })
+      }
+    }
+
+    try {
+      let result = await queue.enqueue(agentCfg.provider, req, { runId: agentRunId })
+
+      // Walk the full `fallbacks` chain on quota-exceeded or provider-not-authenticated
+      if (
+        (result.error?.code === 'quota-exceeded' ||
+          result.error?.code === 'provider-not-authenticated') &&
+        (params.config.fallbacks[params.agentId]?.length ?? 0) > 0
+      ) {
+        const tried = new Set<string>([params.agentId])
+        const detections = await this.registry.detectAll({ force: true })
+        while (
+          result.error?.code === 'quota-exceeded' ||
+          result.error?.code === 'provider-not-authenticated'
+        ) {
+          try {
+            const fb = resolveCallableAgentId({
+              requestedAgentId: params.agentId,
+              config: params.config,
+              detections,
+              avoidAgentIds: tried
+            })
+            if (!fb.usedFallback || tried.has(fb.agentId)) break
+            tried.add(fb.agentId)
+            appendLog({
+              type: 'fallback',
+              from: params.agentId,
+              to: fb.agentId,
+              reason: result.error.message
+            })
+            result = await queue.enqueue(fb.agent.provider, {
+              ...req,
+              model: fb.agent.model,
+              effort: fb.agent.effort,
+              resumeSessionId: undefined
+            })
+          } catch {
+            break
+          }
+        }
+      }
+
+      appendLog({ type: 'result', timestamp: new Date().toISOString(), result })
+      this.onEvent?.({
+        type: 'agent-run-finished',
+        agentRunId,
+        taskSlug: params.taskSlug,
+        agentId: params.agentId,
+        ok: !result.error && !result.timedOut && result.exitCode === 0,
+        durationMs: result.durationMs,
+        tokensIn: result.tokensIn,
+        tokensOut: result.tokensOut,
+        errorMessage: result.error?.message
+      })
+
+      return { result, events, agentRunId }
+    } finally {
+      this.activeAborts.delete(agentRunId)
+    }
+  }
+
+  private emitTaskUpdated(taskSlug: string, badge: string, reason: string): void {
+    this.onEvent?.({
+      type: 'task-updated',
+      taskSlug,
+      badge,
+      reason
+    })
+  }
+}
