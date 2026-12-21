@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   REQUIRED_PLAN_HEADINGS,
   SmartFlowsEngine,
+  assignCrossReviewers,
   auditOutsideSnapshotReads,
   buildDeterministicContext,
   commitMasterPlanWithCas,
@@ -70,6 +71,75 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
     expect(cfg.planning.masterReviewPasses[0]?.id).toBe('custom-only')
     // Unspecified slots keep preset defaults
     expect(cfg.planning.crossReview.reviewsPerSuggestion).toBe('all-peers')
+  })
+
+  it('pairs only the 2 configured plan-standard planners (claude-opus <-> agy-gemini) without pulling a 3rd catalog agent', () => {
+    const cfg = resolveEffectiveConfig({ version: 1, preset: 'plan-standard' })
+    const readyDet = {
+      installed: true,
+      authStatus: 'ok' as const,
+      authMethod: 'subscription' as const
+    }
+    const assignments = assignCrossReviewers({
+      suggestions: [
+        {
+          id: 'S01',
+          path: '01-plan-suggestion-01.md',
+          sha256: 'a',
+          briefSha256: 'b',
+          createdAt: 'now',
+          agentId: 'claude-opus',
+          configuredModel: 'opus',
+          modelSource: 'configured',
+          family: 'anthropic',
+          status: 'active',
+          blind: true,
+          blindnessViolated: false,
+          outsideReads: [],
+          inputNoteIds: [],
+          basedOnIds: []
+        },
+        {
+          id: 'S02',
+          path: '01-plan-suggestion-02.md',
+          sha256: 'c',
+          briefSha256: 'b',
+          createdAt: 'now',
+          agentId: 'agy-gemini',
+          configuredModel: 'gemini-4-neon-high',
+          modelSource: 'configured',
+          family: 'google',
+          status: 'active',
+          blind: true,
+          blindnessViolated: false,
+          outsideReads: [],
+          inputNoteIds: [],
+          basedOnIds: []
+        }
+      ],
+      reviewsPerSuggestion: 1,
+      policy: 'different-family',
+      config: cfg,
+      detections: {
+        'claude-code': readyDet,
+        antigravity: readyDet,
+        codex: readyDet,
+        opencode: readyDet
+      }
+    })
+
+    expect(assignments).toEqual([
+      expect.objectContaining({
+        targetSuggestionId: 'S01',
+        authorAgentId: 'claude-opus',
+        reviewerAgentId: 'agy-gemini'
+      }),
+      expect.objectContaining({
+        targetSuggestionId: 'S02',
+        authorAgentId: 'agy-gemini',
+        reviewerAgentId: 'claude-opus'
+      })
+    ])
   })
 
   it('ignores # inside fenced code blocks and validates all 7 required ## headings', () => {

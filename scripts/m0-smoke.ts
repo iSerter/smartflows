@@ -61,19 +61,19 @@ async function main() {
   }
 
   if (detections.opencode.installed) {
-    const goCheck = verifyOpenCodeModelSubscription(
+    const freeCheck = verifyOpenCodeModelSubscription(
       detections.opencode,
-      'opencode-go/gpt-6-luna'
+      'opencode/deepseek-v4.1-flash-free'
     )
     const geminiKeyCheck = verifyOpenCodeModelSubscription(
       detections.opencode,
       'google/gemini-2.5-pro'
     )
-    console.log(`  • OpenCode Go subscription check: allowed=${goCheck.allowed} (${goCheck.reason})`)
+    console.log(`  • OpenCode free model check: allowed=${freeCheck.allowed} (${freeCheck.reason})`)
     console.log(
       `  • OpenCode stored Gemini API key rejection check: allowed=${geminiKeyCheck.allowed} (${geminiKeyCheck.reason})`
     )
-    if (!goCheck.allowed || geminiKeyCheck.allowed) {
+    if (!freeCheck.allowed || geminiKeyCheck.allowed) {
       throw new Error('OpenCode subscription allowlist check failed!')
     }
   }
@@ -104,12 +104,12 @@ async function main() {
       ready: detections.antigravity.installed && detections.antigravity.authStatus === 'ok'
     },
     {
-      label: 'opencode-go',
+      label: 'opencode',
       provider: 'opencode',
-      model: 'opencode-go/gpt-6-luna',
+      model: 'opencode/deepseek-v4.1-flash-free',
       ready:
         detections.opencode.installed &&
-        verifyOpenCodeModelSubscription(detections.opencode, 'opencode-go/gpt-6-luna').allowed
+        verifyOpenCodeModelSubscription(detections.opencode, 'opencode/deepseek-v4.1-flash-free').allowed
     }
   ]
 

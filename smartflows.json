@@ -1,0 +1,111 @@
+{
+  "$schema": "./schemas/smartflows.schema.json",
+  "version": 1,
+  "tasksDir": "tasks",
+  "preset": "plan-standard",
+  "agents": {
+    "claude-opus": {
+      "provider": "claude-code",
+      "model": "opus",
+      "family": "anthropic",
+      "effort": "high",
+      "requireSubscriptionAuth": true
+    },
+    "agy-gemini": {
+      "provider": "antigravity",
+      "model": "gemini-4-neon-high",
+      "family": "google",
+      "effort": "high",
+      "requireSubscriptionAuth": true
+    },
+    "codex": {
+      "provider": "codex",
+      "model": "gpt-5.3-codex",
+      "family": "openai",
+      "effort": "high",
+      "requireSubscriptionAuth": true
+    },
+    "opencode": {
+      "provider": "opencode",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "family": "other",
+      "requireSubscriptionAuth": true
+    }
+  },
+  "fallbacks": {
+    "codex": [
+      "opencode",
+      "agy-gemini",
+      "claude-opus"
+    ],
+    "opencode": [
+      "agy-gemini",
+      "claude-opus",
+      "codex"
+    ],
+    "agy-gemini": [
+      "claude-opus",
+      "opencode",
+      "codex"
+    ],
+    "claude-opus": [
+      "agy-gemini",
+      "opencode",
+      "codex"
+    ]
+  },
+  "planning": {
+    "clarify": {
+      "enabled": true,
+      "agent": "claude-opus"
+    },
+    "suggestions": {
+      "agents": [
+        "claude-opus",
+        "agy-gemini"
+      ],
+      "blind": true
+    },
+    "crossReview": {
+      "reviewsPerSuggestion": 1,
+      "policy": "different-family",
+      "rubric": "builtin:cross-review"
+    },
+    "synthesis": {
+      "agent": "claude-opus",
+      "decomposerAgent": "claude-opus",
+      "allowAutoApproveForSplit": false,
+      "maxAutoRevisionsPerInvocation": 2
+    },
+    "masterReviewPasses": [
+      {
+        "id": "sufficiency",
+        "rubric": "builtin:plan-sufficiency",
+        "reviewers": "different-family",
+        "count": 1,
+        "defaultReviseRounds": 1
+      }
+    ]
+  },
+  "concurrency": {
+    "claude-code": 2,
+    "antigravity": 2,
+    "codex": 1,
+    "opencode": 1,
+    "fake": 16
+  },
+  "git": {
+    "autoCommit": false,
+    "ignoreIntermediateArtifacts": false
+  },
+  "safety": {
+    "stepTimeoutMinutes": 20,
+    "batchPauseAfterMinutes": 90,
+    "confirmBatchAboveRuns": 10,
+    "includeWorkingTreeInSnapshots": true
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 4317
+  }
+}

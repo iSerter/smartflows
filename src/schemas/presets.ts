@@ -29,19 +29,19 @@ export const DEFAULT_AGENTS: Record<string, AgentConfig> = {
     effort: 'high',
     requireSubscriptionAuth: true
   },
-  'opencode-go': {
+  opencode: {
     provider: 'opencode',
-    model: 'opencode-go/gpt-6-luna',
-    family: 'openai',
+    model: 'opencode/deepseek-v4.1-flash-free',
+    family: 'other',
     requireSubscriptionAuth: true
   }
 }
 
 export const DEFAULT_FALLBACKS: Record<string, string[]> = {
-  codex: ['opencode-go', 'agy-gemini', 'claude-opus'],
-  'opencode-go': ['codex', 'agy-gemini', 'claude-opus'],
-  'agy-gemini': ['claude-opus', 'opencode-go', 'codex'],
-  'claude-opus': ['agy-gemini', 'opencode-go', 'codex']
+  codex: ['opencode', 'agy-gemini', 'claude-opus'],
+  opencode: ['agy-gemini', 'claude-opus', 'codex'],
+  'agy-gemini': ['claude-opus', 'opencode', 'codex'],
+  'claude-opus': ['agy-gemini', 'opencode', 'codex']
 }
 
 const BASE_SHARED = {
@@ -111,7 +111,7 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
     planning: {
       clarify: { enabled: true, agent: 'claude-opus' },
       suggestions: {
-        agents: ['claude-opus', 'agy-gemini', 'opencode-go'],
+        agents: ['claude-opus', 'agy-gemini', 'opencode'],
         blind: true
       },
       crossReview: {
@@ -150,7 +150,7 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
     planning: {
       clarify: { enabled: true, agent: 'claude-opus' },
       suggestions: {
-        agents: ['claude-opus', 'agy-gemini', 'opencode-go'],
+        agents: ['claude-opus', 'agy-gemini', 'opencode'],
         blind: true
       },
       crossReview: {

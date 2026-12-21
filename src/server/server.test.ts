@@ -5,7 +5,7 @@ import path from 'node:path'
 import { CliAgentRegistry, FakeProvider } from '@iserter/cli-agents'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { runGlobalInstall } from '../cli/installer'
-import { createSmartFlowsApp } from './app'
+import { createSmartFlowsApp, startSmartFlowsServer } from './app'
 
 describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) & REST API', () => {
   let tmpDir: string
@@ -149,5 +149,28 @@ describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) 
     const cfg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'smartflows.json'), 'utf-8'))
     expect(cfg.preset).toBe('plan-deep')
     expect(cfg.git.ignoreIntermediateArtifacts).toBe(true)
+  })
+
+  it('shuts down immediately even with active /api/events SSE streams open', async () => {
+    const handle = await startSmartFlowsServer({
+      defaultRepoRoot: repoRoot,
+      host: '127.0.0.1',
+      port: 0,
+      homeDir
+    })
+
+    const sseRes = await fetch(`http://127.0.0.1:${handle.port}/api/events`, {
+      headers: { 'X-SmartFlows-Token': handle.bootstrapToken }
+    })
+    expect(sseRes.status).toBe(200)
+    const reader = sseRes.body!.getReader()
+    const firstChunk = await reader.read()
+    expect(new TextDecoder().decode(firstChunk.value)).toContain('event: connected')
+
+    const started = Date.now()
+    await handle.close()
+    const elapsedMs = Date.now() - started
+    expect(elapsedMs).toBeLessThan(500)
+    await reader.cancel().catch(() => {})
   })
 })

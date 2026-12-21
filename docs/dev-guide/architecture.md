@@ -1,0 +1,291 @@
+# SmartFlows Architecture & Engineering Guide
+
+SmartFlows is a three-layer TypeScript system designed around a single premise: **orchestrate heterogeneous vendor coding-agent CLIs (`claude`, `agy`, `codex`, `opencode`) over existing developer subscriptions using deterministic code invariants, native Markdown prose, canonical JSON ledgers, and external workspace isolation.**
+
+---
+
+## 1. Three-Layer System Overview
+
+```mermaid
+flowchart TD
+  subgraph Entrypoints["Thin Entrypoints"]
+    UI["React 19 Web UI (5 Views)"]
+    CLI["smartflows CLI (bin.ts)"]
+    SKILL["Universal Agent Skill (.agents/skills/smartflows/SKILL.md)"]
+  end
+
+  subgraph L3["Layer 3: smartflows serve (src/server/)"]
+    GUARD["Host DNS-Rebinding + Origin CSRF + HttpOnly SameSite=Strict Cookie"]
+    API["Hono REST API + /api/events SSE Hub"]
+    PROJ["Multi-Repo Registry (~/.smartflows/projects.json)"]
+  end
+
+  subgraph L2["Layer 2: Deterministic Engine (src/engine/ & src/schemas/)"]
+    STATE["evaluateTaskState (Pure Artifact SHA-256 Preconditions)"]
+    INV["Deterministic Inventory (00-context.json + ffprobe/ffmpeg)"]
+    SNAP["External Scrubbed Snapshots (~/.smartflows/work/<repoId>/<runId>/)"]
+    PAIR["Cross-Family Reviewer Pairing & Anti-Self-Review Fallbacks"]
+    VER["Heading Validator + LedgerVerifier + Ordered Pass Provenance"]
+    LOCK["Millisecond task.lock + runtime.json inFlight[] Matrix + CAS"]
+    DAG["TaskGraph Validator (Wave-0 Contracts + ownedPaths Serialization)"]
+  end
+
+  subgraph L1["Layer 1: @iserter/cli-agents v0.3"]
+    QUEUE["RunQueue + Cross-Process Locks (~/.smartflows/locks/<provider>.slot-N.lock)"]
+    ENV["Strict Env Allowlist (Strips *_API_KEY & CLAUDE_CODE_*)"]
+    VAL["JSON-Schema / Zod Validator + 1 Automatic Repair Retry"]
+    PM["ProcessManager (0700 Temp Dirs + POSIX -pgid Termination)"]
+    ADAPT["Providers: claude-code | antigravity | codex | opencode | fake"]
+  end
+
+  UI <-->|"REST + Cookie EventSource SSE"| GUARD
+  GUARD --> API
+  CLI -->|"Delegates if online, else direct"| API
+  SKILL -->|"--detach + wait --until-pause"| CLI
+  CLI --> STATE
+  API --> PROJ
+  API --> STATE
+  STATE --> INV
+  STATE --> SNAP
+  STATE --> PAIR
+  STATE --> VER
+  STATE --> LOCK
+  STATE --> DAG
+  LOCK --> QUEUE
+  QUEUE --> ENV
+  ENV --> VAL
+  VAL --> PM
+  PM --> ADAPT
+```
+
+### Repository Module Map
+
+```text
+smartflows/
+├── schemas/smartflows.schema.json     # Published JSON Schema for smartflows.json IDEs/forms
+├── .agents/skills/smartflows/SKILL.md # Universal host-agent skill installed by `smartflows install`
+├── src/
+│   ├── schemas/
+│   │   ├── config.ts                  # Zod config schemas (AgentConfig, ReviewPassConfig, slots)
+│   │   ├── presets.ts                 # Built-in presets + whole-slot override resolver
+│   │   ├── findings.ts                # Forward-compatible Finding (plan_section | code_location)
+│   │   ├── artifacts.ts               # Canonical data/*.json & manifest.json Zod schemas
+│   │   └── jsonSchemas.ts             # Closed draft-07 JSON Schemas passed to CLI --json-schema
+│   ├── engine/
+│   │   ├── inventory.ts               # 100% deterministic 00-context.json + ffmpeg keyframes
+│   │   ├── snapshots.ts               # External ~/.smartflows/work/ snapshots & blindness audit
+│   │   ├── headings.ts                # ATX heading parser (fence-aware) & 7-heading validator
+│   │   ├── ledgerVerifier.ts          # ActiveRequiredFindings & strict TypeScript LedgerVerifier
+│   │   ├── state.ts                   # Pure evaluateTaskState & forward-only pass provenance
+│   │   ├── locks.ts                   # Short task.lock, inFlight[] conflict matrix, CAS commits
+│   │   ├── pairing.ts                 # Cross-family pairing (active team primary pool + overflow)
+│   │   ├── rubrics.ts                 # Built-in rubrics (cross-review, plan-sufficiency, security)
+│   │   ├── renderers.ts               # Deterministic JSON -> Markdown renderers
+│   │   ├── taskGraph.ts               # Acyclic DAG check, Wave-0 contracts, ownedPaths serializer
+│   │   ├── gitPolicy.ts               # git.autoCommit & git.ignoreIntermediateArtifacts
+│   │   ├── configLoader.ts            # Config persistence, `doctor` health, batch cost preview
+│   │   └── workflows.ts               # SmartFlowsEngine orchestrating all task lifecycle commands
+│   ├── cli/
+│   │   ├── bin.ts                     # Commander CLI, --detach worker spawn, exit-42 gates
+│   │   ├── serverClient.ts            # Single-runner HTTP delegation to `smartflows serve`
+│   │   └── installer.ts               # `smartflows install` & `smartflows init`
+│   └── server/
+│       ├── security.ts                # 0600 server.token, HMAC cookie, Host & Origin guards
+│       ├── projectsRegistry.ts        # Multi-repo switcher persistence (~/.smartflows/projects.json)
+│       └── app.ts                     # Hono REST routes, SSE hub, static dist/web SPA serving
+└── web/src/                           # React 19 + Vite 6 + Tailwind v4 SPA (5 focused views)
+```
+
+---
+
+## 2. Core Architectural Invariants
+
+1. **Subscriptions Only, Never AI API Keys:**
+   - SmartFlows never calls model HTTP APIs directly and never extracts OAuth tokens into third-party harnesses. Every invocation spawns the vendor's unmodified CLI binary (`claude`, `agy`, `codex`, `opencode`).
+   - Child processes receive a strict environment allowlist stripping all `*_API_KEY` variables so ambient developer keys never trigger silent pay-per-token spend.
+2. **Hybrid Storage — Native Markdown for Prose, Canonical JSON for Invariants:**
+   - Long-form documents (`00-task-brief.md`, `01-plan-suggestion-XX.md`, `02-master-plan.md`) are stored natively as `.md`—never escaped inside 20KB JSON string fields (which degrades prose quality, breaks `opencode` extraction, and prevents direct IDE editing).
+   - Machine-counted records (`manifest.json`, `00-context.json`, `00-clarifications.json`, `00-notes.json`, `*-review-*.json`, `02-ledger.json`, `02-decisions.json`, `03-task-graph.json`) live in Zod-validated `data/*.json`, from which human-readable `.md` views are deterministically rendered.
+3. **Read-Only Planning & Reviews:**
+   - Every Phase 1 step (clarify, suggest, cross-review, master synthesis, master review, task split) executes strictly with `mode: 'read-only'`—write, shell, web-exfiltration (`WebFetch`/`webfetch`), and untrusted MCP servers are disabled at the CLI layer. Only the SmartFlows engine writes files into `tasks/<slug>/`.
+4. **Zero Mutable Stage Cursor:**
+   - `data/manifest.json` stores artifact hashes and provenance—never a linear `currentStep` pointer. Readiness is computed purely by `evaluateTaskState(taskDir, manifest, config)` so unbounded human Workbench actions and direct IDE `.md` edits never desynchronize state.
+
+---
+
+## 3. Layer 1: `@iserter/cli-agents` v0.3 Hardening (`L1–L8`)
+
+### 3.1 Enforced `mode: 'read-only'` Mapping Across Vendor CLIs (`L1`)
+
+| Provider | Binary | Enforced `mode: 'read-only'` Flags & Isolation |
+|---|---|---|
+| `claude-code` | `claude` | `--print --output-format stream-json\|json --verbose --tools Read,Glob,Grep --allowedTools Read,Glob,Grep --permission-mode dontAsk --strict-mcp-config` (`--tools` removes `Bash`, `Edit`, `Write`, `WebFetch` from available built-in tools without injecting `/plan`'s `~/.claude/plans/` file-write prompt). |
+| `antigravity` | `agy` | `--output-format stream-json\|json --no-server --disable-slash-commands --mode plan --sandbox` (prompt staged in a `0700` `mkdtemp` file; maps `--effort` and `--resume`). |
+| `codex` | `codex` | `exec --json --skip-git-repo-check --color never -C <cwd> --sandbox read-only --ephemeral` (omits `--ephemeral` and uses `exec resume <id>` only when session continuation is requested). |
+| `opencode` | `opencode` | `run --standalone --archived --format json` + per-run `0700` `XDG_CONFIG_HOME` writing `<tmp>/xdg-config/opencode/opencode.json` with V2 `permissions` (`effect: "deny"` on `edit`, `write`, `patch`, `shell`, `bash`, `webfetch`, `websearch`, `browser`, `question`, and `read: *.env*`) and `mcp: { servers: {} }`, while keeping auth credentials intact in `XDG_DATA_HOME` (`~/.local/share/opencode`). |
+| `fake` | in-memory | Test double that replays scripted outputs/events and fails with `file-write-blocked` if a step attempts `writeFiles` in `read-only` mode. |
+
+### 3.2 Subprocess Safety, Validation & Cross-Process Locks (`L2–L8`)
+
+- **Strict Env Allowlist (`L2`, `envAllowlist.ts`):** Passes only standard POSIX/XDG/keychain variables (`PATH`, `HOME`, `USER`, `LANG`, `TERM`, `TMPDIR`, `SSH_AUTH_SOCK`, `XDG_*`, `CODEX_HOME`, `CLAUDE_CODE_OAUTH_TOKEN`, `PWD`) while rejecting `/_API_KEY$/i` and `CLAUDECODE` / `CLAUDE_CODE_*` session sockets.
+- **Zero-Token Subscription Probes (`L3`, `detection.ts`):** Executes `claude auth status --json`, `agy login --status` (+ `agy usage --json`), `codex login status`, and `opencode auth list` (`verifyOpenCodeModelSubscription` allows built-in `opencode/*-free`, `opencode-go/*`, and OAuth providers while blocking stored third-party pay-per-token API keys).
+- **Uniform `CliRunResult.text` & Error Classification (`L4`):** Normalizes final assistant Markdown/text into `result.text` across all providers in both `stream-json` and `json` modes, and classifies `quota-exceeded` and `provider-not-authenticated` (including expired tokens/keys) for automatic cross-family fallback.
+- **Schema Validation + 1 Repair Turn (`L5`, `schemaValidator.ts`):** Validates structured outputs against both JSON Schema and caller Zod schemas (`validateOutput`). On malformed JSON or field mismatch, runs 1 automatic repair turn passing exact field errors (resuming `sessionId` when available) before failing with `tool-validation-failed`.
+- **POSIX Process-Group Termination (`L6`, `processManager.ts`):** Spawns each CLI with `detached: true` (`pgid === child.pid`) and escalates `SIGINT` $\rightarrow$ `SIGTERM` $\rightarrow$ `SIGKILL` to `-child.pid` so grandchild tools and embedded language servers never leak zombies. Supports independent cancellation of concurrent runs on the same provider.
+- **Reported Model & Family (`L7`, `modelFamily.ts`):** Extracts `reportedModel` from CLI telemetry (`modelSource: 'reported' | 'configured'`) and resolves canonical `family` (`anthropic`, `google`, `openai`, `other`).
+- **Cross-Process Provider Lockfiles (`L8`, `runQueue.ts`):** Coordinates concurrency limits (`claude-code: 2`, `antigravity: 2`, `codex: 1`, `opencode: 1`) across separate OS processes via atomic `wx` slot lockfiles (`~/.smartflows/locks/<provider>.slot-N.lock`) storing `{ pid, processStartTime, runId }`. Dead lock owners are reaped safely by comparing `ps -p <pid> -o lstart=` against `processStartTime` to prevent PID-reuse false positives.
+
+---
+
+## 4. Layer 2: Deterministic Engine Mechanics
+
+### 4.1 External Scrubbed Snapshots & Cooperative Blindness (`snapshots.ts`)
+
+Planners and reviewers never run directly inside your main git working copy:
+
+1. **External Detached Worktree (`~/.smartflows/work/<repoId>/<runId>/`, mode `0700`):**
+   - Created via `git worktree add --detach` **outside** the repository so nested `package.json` / `tsconfig.json` copies never break `tsc`, Vitest/Jest, ESLint, Docker build contexts, or IDE watchers, and sibling plans never sit `../../../` away.
+2. **Working-Tree Overlay (`includeWorkingTreeInSnapshots: true`):**
+   - Uncommitted edits, deletions, and untracked non-ignored files *outside* `<tasksDir>` are overlaid onto the snapshot (`dirtyPathsApplied[]` in `00-context.json`) so briefs about in-progress local code see live edits.
+3. **Complete `<tasksDir>` Scrubbing & Scoped Notes:**
+   - Immediately after snapshot creation, `<snapshot>/<tasksDir>/` is **deleted completely**.
+   - Only authorized inputs for that specific run are staged back into `<snapshot>/<tasksDir>/<slug>/`:
+     - **Blind runs:** `00-task-brief.md`, `data/00-context.json`, `00-clarifications.md` (if present), `.smartflows/assets/`, and a freshly rendered **`notes-for-run.md`** containing **only** notes explicitly scoped to that run (`inputNoteIds`)—never full `00-notes.md`, which may mention earlier plans.
+     - **Informed runs:** Adds active suggestions, reviews, and Master Plan files in scope.
+4. **Post-Run Cooperative Blindness Audit:**
+   - Because read-only CLI sandboxes block *writes* rather than reads of world-readable host paths, `auditOutsideSnapshotReads` scans every `tool-call` event after each blind run. Any path resolving outside `<snapshotDir>` flags `blindnessViolated: true` and `outsideReads[]` in `manifest.json` and surfaces a warning banner in the Workbench.
+
+### 4.2 Cross-Family Reviewer Pairing (`pairing.ts`)
+
+- **Active Team Primary Pool:** `assignCrossReviewers` and `selectMasterPassReviewers` prioritize the active `planning.suggestions.agents` team first (so a 2-agent `plan-standard` run with `claude-opus` + `agy-gemini` pairs those two directly with each other without unexpectedly spawning a 3rd catalog agent). Inactive catalog agents in `config.agents` act strictly as an overflow/fallback pool.
+- **Anti-Self-Review Invariant:** Reviewers must satisfy `reviewer.agentId !== author.agentId` (and never share `(provider, model)`), preferring distinct `family` peers first and tagging `sameFamilyWarning: true` only when falling back to same-family different-harness peers under `"all-peers"`. Runtime fallbacks on `quota-exceeded` / `provider-not-authenticated` preserve `avoidAgentIds: [targetAuthor]` so a fallback can never self-review.
+
+### 4.3 Two-Step Synthesis, `LedgerVerifier` & Forward-Only Review Passes
+
+```mermaid
+sequenceDiagram
+  participant Engine as SmartFlowsEngine
+  participant Synth as synthesis.agent (Read-Only)
+  participant Verifier as HeadingParser + LedgerVerifier
+  participant P1 as Pass 1: sufficiency (Cross-Family)
+  participant P2 as Pass 2: security (Cross-Family)
+
+  Engine->>Synth: Step A (stream-json) -> Native Markdown 02-master-plan.md (v1)
+  Synth-->>Verifier: Validate 7 required ## headings (1 retry if missing), parse headings H[]
+  Engine->>Synth: Step B (--json-schema) -> 02-ledger.json + 02-decisions.json
+  Synth-->>Verifier: Verify 100% ActiveRequiredFindings & real targetHeading in H[] (1 retry on gap)
+  Engine->>P1: Review Master v1
+  P1-->>Engine: approved: true (verified on sha_v1)
+  Engine->>P2: Review Master v1
+  P2-->>Engine: approved: false, blockingIssues: [M-R02-B01]
+  Engine->>Synth: Auto-revise v2 with revisionCause { passId: "security", reviewId: "M-R02" }
+  Synth-->>Verifier: Re-verify headings + LedgerVerifier (includes M-R02-B01)
+  Note over Engine,P1: Pass 1 stays valid via provenance (zero backward ping-pong!)
+  Engine->>P2: Re-verify Pass 2 on Master v2 (+ diff since sha_v1)
+  P2-->>Engine: approved: true
+```
+
+1. **`ActiveRequiredFindings` (`ledgerVerifier.ts`):**
+   - Dynamically computed union of every `mustAdoptIdeas[]` item and `BLOCKER`/`MAJOR` finding across reviews of `status === 'active'` suggestions, plus every `BLOCKER`/`MAJOR` `blockingIssues[]` entry from Master Plan reviews.
+   - Carried-forward resolutions remain valid across revisions unless reopened (`reopensFindingId`) or citing a `targetHeading` no longer present in `02-master-plan.md`.
+2. **Strict `LedgerVerifier` Rules:**
+   - `"adopted"`: `targetHeading` must match a parsed `#`/`##`/`###` heading (ignoring fenced code blocks) in `02-master-plan.md` AND `summaryOfChange` $\ge 20$ chars.
+   - `"rejected"`: `rationale` $\ge 40$ chars.
+   - `"superseded_by_human_note"`: `noteId` must exist in `data/00-notes.json` with explanation $\ge 15$ chars.
+3. **Provenance Validity Across Ordered `masterReviewPasses[]` (`state.ts`):**
+   - Passes $P_1 \dots P_K$ run strictly in forward order. When Pass $P_k$ requests changes, **`synthesis.agent`** (always the reviser, never the critic) produces a new revision tagged `revisionCause: { passId: P_k.id, reviewId }`.
+   - Earlier passes $P_j$ ($j < k$) remain **`provenance`-verified** as long as every subsequent revision has a `revisionCause` from a later pass whose blocking findings are 100% accounted for in `02-ledger.json`. Later passes also receive the unified diff since $P_1$'s verified SHA for regression spot-checking.
+4. **Diff-Based Human Edit Approval:**
+   - When a human edits `02-master-plan.md` directly after `lastVerifiedSha256`, `evaluateTaskState` detects the hash delta (`HUMAN_EDITED_DIFF_READY`), runs zero-token heading + `LedgerVerifier` validation, computes `diffSinceLastVerified`, and allows direct human approval (`{ status: "APPROVED", approvedSha256, passesVerifiedOnSha256 }`) without forcing N expensive re-reviews for prose tweaks.
+
+### 4.4 Two-Tier Task Concurrency & Compare-and-Swap (`locks.ts`)
+
+1. **Short Metadata Mutex (`tasks/<slug>/.smartflows/task.lock`):**
+   - Held for **milliseconds only** during sequential ID allocation (`S03`, `S01-R02`, `NOTE-02`), `inFlight[]` registration, CAS checks, and atomic file renames.
+2. **In-Flight Run Registry (`runtime.json -> inFlight[]`) & Command Conflict Matrix:**
+   - Tracks `{ runId, command, inputs[], outputs[], pid, processStartTime }`. Dead `(pid, processStartTime)` entries are automatically reaped while preserving `.smartflows/staging/`.
+
+   | Starting $\downarrow$ / In-Flight $\rightarrow$ | `suggest` | `review-suggestion` | `review-master` | `master` | `split` |
+   |---|---|---|---|---|---|
+   | **`suggest`** | Allowed | Allowed | Allowed | Warn | Allowed |
+   | **`review-suggestion`** | Allowed | Allowed | Allowed | Warn | Allowed |
+   | **`review-master`** | Allowed | Allowed | Allowed | **Block** | **Block** |
+   | **`master`** | **Block** (`--force`) | **Block** (`--force`) | **Block** | **Block** | **Block** |
+   | **`approve`** | Allowed (warn) | Warn | **Block** | **Block** | **Block** |
+   | **`split`** | Allowed | Allowed | **Block** | **Block** | **Block** |
+
+3. **Optimistic Compare-and-Swap (CAS) for IDE Edits:**
+   - `runMaster` records `expectedTargetSha256` of `02-master-plan.md` before starting. Inside `task.lock` at commit time, if `02-master-plan.md` changed on disk while the agent ran, SmartFlows **never overwrites the human's file**—it writes `.smartflows/staging/02-master-plan.candidate-vN.md` (+ candidate JSONs) and sets `manifest.conflict`, surfacing 3-way resolution (*Keep Human*, *Accept Candidate*, *Synthesize Merge*).
+
+### 4.5 Task DAG Validation & `ownedPaths` Auto-Serialization (`taskGraph.ts`)
+
+- Requires human `status: "APPROVED"` (refusing machine `"APPROVED_AUTO"` unless `allowAutoApproveForSplit: true`).
+- Validates unique IDs and zero dependency cycles via topological sort.
+- Locks `isSharedContractWave0` / `wave: 0` tasks ahead of all subsequent waves.
+- Conservatively compares `ownedPaths[]` globs across tasks scheduled in the same wave; any overlapping pair (e.g. `src/server/**` and `src/server/security.ts`) automatically receives a `dependsOn` edge, increments downstream wave numbers, and records the adjustment in `autoSerializedOverlaps[]`.
+
+---
+
+## 5. Layer 3: `smartflows serve` Security & Web UI (`src/server/` & `web/`)
+
+- **Localhost CSRF & DNS-Rebinding Defense (`security.ts`):**
+  1. Binds `127.0.0.1:4317` by default.
+  2. Every HTTP request checks `Host` against an explicit allowlist (`127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>`, plus configured `server.allowedHosts`) to defeat DNS rebinding.
+  3. Every mutating request (`POST`, `PUT`, `PATCH`, `DELETE`) validates `Origin` (and rejects `Sec-Fetch-Site: cross-site`) to defeat browser drive-by CSRF.
+  4. Bootstrap secret `~/.smartflows/server.token` (`0600`) is delivered in the `#token=...` URL fragment (never sent over HTTP query lines or `Referer` headers), exchanged at `POST /api/session` for an HMAC-SHA256 signed `HttpOnly; SameSite=Strict` cookie (`sf_session`), and immediately scrubbed from `window.location`.
+  5. Native browser `EventSource('/api/events')` authenticates automatically via the `HttpOnly` cookie with zero `?token=` query leaks.
+- **Single-Runner CLI Delegation (`serverClient.ts`):**
+  - When `smartflows serve` is active locally, CLI invocations authenticate via `X-SmartFlows-Token`, register `cwd` in `~/.smartflows/projects.json`, and delegate execution to `serve` so one Node.js process owns `RunQueue`, `$CODEX_HOME`, and live SSE streams.
+
+---
+
+## 6. Filesystem Layout & Forward-Compatible Phase 2 / Phase 3 Seams
+
+### 6.1 Disk Layout
+
+```text
+# Inside each target repository:
+tasks/<slug>/
+├── 00-task-brief.md                        # Human brief (native Markdown)
+├── 00-clarifications.md                    # Rendered Q&A from data/00-clarifications.json
+├── 00-notes.md                             # Rendered human directives
+├── 01-plan-suggestion-01..NN.md            # Native Markdown plans (validated for 7 ## headings)
+├── 01-plan-suggestion-XX-review-01..MM.md  # Rendered cross-reviews
+├── 02-master-plan.md                       # Native Markdown Master Plan (CAS-protected)
+├── 02-decision-summary.md                  # Rendered 1-page executive digest
+├── 02-ledger.md                            # Rendered 100% adoption/rejection ledger & decisions
+├── 02-master-plan-review-01..MM.md         # Rendered Master Plan pass reviews
+├── tasks/NN-<task-slug>.md                 # Rendered Task DAG wave specs (post-APPROVE & split)
+├── data/                                   # Committed canonical JSON records (2-space pretty JSON)
+│   ├── manifest.json
+│   ├── 00-context.json
+│   ├── 00-clarifications.json
+│   ├── 00-notes.json
+│   ├── 01-plan-suggestion-XX-review-YY.json
+│   ├── 02-ledger.json
+│   ├── 02-decisions.json
+│   ├── 02-master-plan-history/v01..vNN.md
+│   ├── 02-master-plan-review-YY.json
+│   └── 03-task-graph.json
+└── .smartflows/                            # Gitignored task-local runtime directory
+    ├── task.lock
+    ├── runtime.json
+    ├── staging/
+    ├── assets/                             # Deterministic ffmpeg keyframe PNGs
+    └── logs/                               # Full prompts & NDJSON CLI event transcripts
+
+# Outside all repositories:
+~/.smartflows/
+├── projects.json                           # Registered local repos for multi-repo Web UI
+├── server.token                            # Mode 0600 localhost session bootstrap secret
+├── locks/<provider>.slot-N.lock            # Cross-process provider concurrency & cooldown locks
+└── work/<repoId>/<runId>/                  # Mode 0700 scrubbed detached worktree snapshots
+```
+
+### 6.2 Built-In Extension Seams for Phase 2 & Phase 3
+
+Four Phase 1 contracts are already polymorphic so Phase 2 (Always-On Dev Server & GitHub Intake) and Phase 3 (Sandboxed Worktree Implementation) layer on without schema migrations:
+1. **`Finding.anchor` Discriminated Union (`findings.ts`):** Already supports `{ kind: "plan_section", targetId, heading? }` (Phase 1) and `{ kind: "code_location", file, startLine?, endLine? }` (Phase 3).
+2. **Target-Agnostic `LedgerVerifier` (`ledgerVerifier.ts`):** Already validates both Phase 1 plan resolutions (`adopted | rejected | superseded_by_human_note`) and Phase 3 code-review resolutions (`fixed | rejected_false_positive | plan_invalidated` with `citedFile`/`citedTest`).
+3. **Uniform `ReviewPassConfig` (`config.ts`):** Shared across `planning.masterReviewPasses[]` today and `implementation.codeReviewPasses[]` / `integrationReviewPasses[]` in Phase 3.
+4. **Approval Provenance (`artifacts.ts`):** Distinguishes human `"APPROVED"` from machine `"APPROVED_AUTO"`, gating `split` and Phase 3 worktree code execution on explicit human sign-off by default.

@@ -80,6 +80,26 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   const engines = new Map<string, SmartFlowsEngine>()
   const liveRuns = new Map<string, LiveAgentRunSummary>()
   const sseSubscribers = new Set<(event: SmartFlowsLiveEvent & { projectId: string }) => void>()
+  const shutdownAbort = new AbortController()
+  const activeSseClosers = new Set<() => void>()
+
+  const shutdown = (): void => {
+    if (!shutdownAbort.signal.aborted) {
+      shutdownAbort.abort()
+    }
+    for (const closeSse of [...activeSseClosers]) {
+      try {
+        closeSse()
+      } catch {
+        /* ignore */
+      }
+    }
+    activeSseClosers.clear()
+    sseSubscribers.clear()
+    for (const eng of engines.values()) {
+      eng.cancelAllRuns()
+    }
+  }
 
   const broadcast = (projectId: string, ev: SmartFlowsLiveEvent): void => {
     if (ev.type === 'agent-run-started') {
@@ -636,15 +656,37 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       }
       sseSubscribers.add(listener)
 
-      let closed = false
-      stream.onAbort(() => {
+      let closed = shutdownAbort.signal.aborted
+      let wakeSleep: (() => void) | undefined
+      const cleanup = (): void => {
+        if (closed) return
         closed = true
         sseSubscribers.delete(listener)
+        activeSseClosers.delete(forceClose)
+        wakeSleep?.()
+      }
+      const forceClose = (): void => {
+        cleanup()
+        void stream.close().catch(() => {})
+      }
+      activeSseClosers.add(forceClose)
+      stream.onAbort(() => {
+        cleanup()
       })
 
-      while (!closed) {
-        await stream.sleep(15_000)
-        if (!closed) {
+      while (!closed && !shutdownAbort.signal.aborted) {
+        await new Promise<void>((res) => {
+          const timer = setTimeout(res, 15_000)
+          wakeSleep = () => {
+            clearTimeout(timer)
+            res()
+          }
+          if (closed || shutdownAbort.signal.aborted) {
+            clearTimeout(timer)
+            res()
+          }
+        })
+        if (!closed && !shutdownAbort.signal.aborted) {
           await stream.writeSSE({ event: 'ping', data: '{}' })
         }
       }
@@ -707,7 +749,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     host,
     port,
     projectsRegistry,
-    getEngineForProject
+    getEngineForProject,
+    shutdown
   }
 }
 
@@ -748,7 +791,21 @@ export async function startSmartFlowsServer(
           bootstrapUrl,
           close: () =>
             new Promise<void>((resClose) => {
-              server.close(() => resClose())
+              created.shutdown()
+              let settled = false
+              const finish = (): void => {
+                if (settled) return
+                settled = true
+                resClose()
+              }
+              const fallbackTimer = setTimeout(finish, 300)
+              fallbackTimer.unref?.()
+              server.close(() => {
+                clearTimeout(fallbackTimer)
+                finish()
+              })
+              ;(server as any).closeIdleConnections?.()
+              ;(server as any).closeAllConnections?.()
             })
         })
       }

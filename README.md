@@ -50,6 +50,12 @@ smartflows serve
 - `smartflows split <slug>` — Emit `data/03-task-graph.json` and `tasks/<slug>/tasks/NN-*.md` with Wave-0 contracts and automatic `ownedPaths` overlap serialization.
 - `smartflows serve` — Launch the cookie-authenticated localhost server and 5-screen React Planning Workbench UI.
 
+## Documentation
+
+- [Developer Quickstart](./docs/dev-guide/quickstart.md) — Prerequisites, global installation (`smartflows install`), `doctor` verification, end-to-end CLI & Web UI walkthrough, host-agent `SKILL.md` usage, and `smartflows.json` preset customization.
+- [Architecture & Engineering Guide](./docs/dev-guide/architecture.md) — Three-layer system diagram, Layer 1 (`@iserter/cli-agents` v0.3) read-only sandboxing & cross-process lockfiles, external scrubbed snapshots, `LedgerVerifier` & forward-only review provenance, CAS IDE edit conflict protection, localhost CSRF/DNS-rebinding security, and Phase 2/3 extension seams.
+- [LedgerVerifier Reference](./docs/dev-guide/LedgerVerifier.md) — How `ActiveRequiredFindings` and deterministic 100% adoption/rejection verification work across synthesis, revisions, and human edits.
+
 ## License
 
 MIT

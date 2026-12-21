@@ -34,7 +34,7 @@ import {
   type TaskGraphArtifact,
   type TaskManifest
 } from '../schemas/artifacts'
-import type { EffectiveSmartFlowsConfig, PresetName } from '../schemas/config'
+import type { AgentConfig, EffectiveSmartFlowsConfig, PresetName } from '../schemas/config'
 import {
   CLARIFY_OUTPUT_JSON_SCHEMA,
   MASTER_REVIEW_OUTPUT_JSON_SCHEMA,
@@ -179,6 +179,13 @@ export class SmartFlowsEngine {
     if (!ac) return false
     ac.abort()
     return true
+  }
+
+  cancelAllRuns(): void {
+    for (const ac of this.activeAborts.values()) {
+      ac.abort()
+    }
+    this.activeAborts.clear()
   }
 
   async doctor(opts?: { includeUsageProbe?: boolean }): Promise<DoctorReport> {
@@ -1272,7 +1279,7 @@ export class SmartFlowsEngine {
                 hasScopedNotes: inputNoteIds.length > 0
               })
 
-              const { result } = await this.invokeCliAgent({
+              const { result, actualAgentId } = await this.invokeCliAgent({
                 taskSlug: slug,
                 taskDir,
                 command: `review:${slot.id}`,
@@ -1281,18 +1288,22 @@ export class SmartFlowsEngine {
                 prompt,
                 jsonSchema: SUGGESTION_REVIEW_OUTPUT_JSON_SCHEMA,
                 zodSchema: ReviewPayloadSchema,
+                avoidAgentIds: new Set([targetRec.agentId]),
+                avoidFamily: targetRec.family,
                 config
               })
 
               if (result.error) {
-                throw new Error(`Reviewer '${slot.agentId}' (${slot.id}) failed: ${result.error.message}`)
+                throw new Error(`Reviewer '${actualAgentId}' (${slot.id}) failed: ${result.error.message}`)
               }
 
               const payload = ReviewPayloadSchema.parse(result.structuredOutput)
-              const agentCfg = config.agents[slot.agentId]!
+              const agentCfg = config.agents[actualAgentId]!
               const revFamily = result.family ?? agentCfg.family
               const sameFamilyWarning =
-                params.sameFamilyWarningOverride ?? revFamily === targetRec.family
+                actualAgentId === slot.agentId
+                  ? (params.sameFamilyWarningOverride ?? revFamily === targetRec.family)
+                  : revFamily === targetRec.family
 
               return SuggestionReviewArtifactSchema.parse({
                 version: 1,
@@ -1302,7 +1313,7 @@ export class SmartFlowsEngine {
                 targetSha256: targetSha,
                 siblingSuggestionIds: siblingRecs.map((s) => s.id),
                 briefSha256: briefSha,
-                reviewerAgentId: slot.agentId,
+                reviewerAgentId: actualAgentId,
                 configuredModel: agentCfg.model,
                 ...(result.reportedModel ? { reportedModel: result.reportedModel } : {}),
                 modelSource: result.modelSource ?? 'configured',
@@ -2582,8 +2593,10 @@ export class SmartFlowsEngine {
     persistSession?: boolean
     jsonSchema?: Record<string, any>
     zodSchema?: ZodType<T, any, any>
+    avoidAgentIds?: Set<string>
+    avoidFamily?: AgentConfig['family']
     config: EffectiveSmartFlowsConfig
-  }): Promise<{ result: CliRunResult; events: CliEvent[]; agentRunId: string }> {
+  }): Promise<{ result: CliRunResult; events: CliEvent[]; agentRunId: string; actualAgentId: string }> {
     const agentCfg = params.config.agents[params.agentId]
     if (!agentCfg) {
       throw new Error(`Agent '${params.agentId}' is not defined in smartflows.json`)
@@ -2675,6 +2688,7 @@ export class SmartFlowsEngine {
     }
 
     try {
+      let actualAgentId = params.agentId
       let result = await queue.enqueue(agentCfg.provider, req, { runId: agentRunId })
 
       // Walk the full `fallbacks` chain on quota-exceeded or provider-not-authenticated
@@ -2683,7 +2697,7 @@ export class SmartFlowsEngine {
           result.error?.code === 'provider-not-authenticated') &&
         (params.config.fallbacks[params.agentId]?.length ?? 0) > 0
       ) {
-        const tried = new Set<string>([params.agentId])
+        const tried = new Set<string>([params.agentId, ...(params.avoidAgentIds ?? [])])
         const detections = await this.registry.detectAll({ force: true })
         while (
           result.error?.code === 'quota-exceeded' ||
@@ -2694,10 +2708,12 @@ export class SmartFlowsEngine {
               requestedAgentId: params.agentId,
               config: params.config,
               detections,
-              avoidAgentIds: tried
+              avoidAgentIds: tried,
+              avoidFamily: params.avoidFamily
             })
             if (!fb.usedFallback || tried.has(fb.agentId)) break
             tried.add(fb.agentId)
+            actualAgentId = fb.agentId
             appendLog({
               type: 'fallback',
               from: params.agentId,
@@ -2716,12 +2732,12 @@ export class SmartFlowsEngine {
         }
       }
 
-      appendLog({ type: 'result', timestamp: new Date().toISOString(), result })
+      appendLog({ type: 'result', timestamp: new Date().toISOString(), actualAgentId, result })
       this.onEvent?.({
         type: 'agent-run-finished',
         agentRunId,
         taskSlug: params.taskSlug,
-        agentId: params.agentId,
+        agentId: actualAgentId,
         ok: !result.error && !result.timedOut && result.exitCode === 0,
         durationMs: result.durationMs,
         tokensIn: result.tokensIn,
@@ -2729,7 +2745,7 @@ export class SmartFlowsEngine {
         errorMessage: result.error?.message
       })
 
-      return { result, events, agentRunId }
+      return { result, events, agentRunId, actualAgentId }
     } finally {
       this.activeAborts.delete(agentRunId)
     }

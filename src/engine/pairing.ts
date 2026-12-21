@@ -20,16 +20,12 @@ export interface CrossReviewAssignment {
   sameFamilyWarning: boolean
 }
 
-/**
- * Checks whether a configured agent is ready and compliant with subscription-only
- * policy (`H1` / §2.1).
- */
 export function isAgentCallable(
   agentConfig: AgentConfig,
   detections: Partial<Record<CliProviderId, DetectionResult>>
 ): { ok: boolean; reason?: string } {
   const det = detections[agentConfig.provider]
-  if (!det) return { ok: true } // Unknown detection map -> allow attempt
+  if (!det) return { ok: true }
   if (!det.installed) {
     return { ok: false, reason: `${agentConfig.provider} CLI is not installed.` }
   }
@@ -40,6 +36,13 @@ export function isAgentCallable(
     }
   }
   if (det.authStatus === 'missing') {
+    // Built-in OpenCode free models (`opencode/*-free`) work even without stored auth credentials
+    if (
+      agentConfig.provider === 'opencode' &&
+      verifyOpenCodeModelSubscription(det, agentConfig.model).allowed
+    ) {
+      return { ok: true }
+    }
     return {
       ok: false,
       reason: det.authDetail ?? `${agentConfig.provider} is not logged in.`
@@ -61,7 +64,7 @@ export function isAgentCallable(
 
 /**
  * Resolves `requestedAgentId` to itself if callable, or walks `config.fallbacks[requestedAgentId]`
- * (preferring distinct-family candidates when `avoidFamily` is provided).
+ * (strictly honoring `avoidAgentIds` and preferring distinct-family candidates when `avoidFamily` is set).
  */
 export function resolveCallableAgentId(params: {
   requestedAgentId: string
@@ -86,7 +89,6 @@ export function resolveCallableAgentId(params: {
     .filter((id) => id !== requestedAgentId && !avoidAgentIds?.has(id) && Boolean(config.agents[id]))
     .filter((id) => isAgentCallable(config.agents[id]!, detections).ok)
 
-  // Prefer different family if avoidFamily is specified
   const crossFamily = avoidFamily
     ? callableCandidates.find((id) => config.agents[id]!.family !== avoidFamily)
     : undefined
@@ -108,11 +110,14 @@ export function resolveCallableAgentId(params: {
 
 /**
  * Enforces §3.1 step 3 cross-review pairing rules in code:
- * (a) Never self-review (`reviewer.agentId !== author.agentId`, and never same
- *     provider+reportedModel).
- * (b) Assign distinct `family` reviewers first.
- * (c) Under `"all-peers"`, if two agents share a model family across different CLIs,
- *     assign same-family different-harness review last and tag `sameFamilyWarning: true`.
+ * - Primary reviewer pool is the active planning team (`suggestions` authors +
+ *   `config.planning.suggestions.agents`), so a 2-agent `plan-standard` run
+ *   (`claude-opus` + `agy-gemini`) strictly pairs those 2 agents with each other
+ *   and NEVER unexpectedly spawns a 3rd unrequested catalog agent (`opencode` / `codex`).
+ * - Remaining catalog agents in `config.agents` serve purely as an overflow pool
+ *   when the primary team lacks enough distinct-family peers (e.g. a 1-agent `suggest --auto-review`).
+ * - Never self-reviews; prefers distinct `family` first; tags `sameFamilyWarning: true`
+ *   only when falling back to same-family different-harness peers.
  */
 export function assignCrossReviewers(params: {
   suggestions: SuggestionManifestRecord[]
@@ -125,21 +130,24 @@ export function assignCrossReviewers(params: {
   const { suggestions, config, detections } = params
   if (params.reviewsPerSuggestion === 0) return []
 
-  // Build pool of callable agents (suggested planners first, then remaining configured agents)
-  const basePool =
+  const isCallableId = (id: string): boolean =>
+    Boolean(config.agents[id] && isAgentCallable(config.agents[id]!, detections).ok)
+
+  // Primary pool: ONLY the explicitly requested candidates, or the active batch/configured planners!
+  const primaryPool = (
     params.candidatePoolIds && params.candidatePoolIds.length > 0
       ? params.candidatePoolIds
-      : [
-          ...new Set([
-            ...suggestions.map((s) => s.agentId),
-            ...config.planning.suggestions.agents,
-            ...Object.keys(config.agents)
-          ])
-        ]
+      : [...new Set([...suggestions.map((s) => s.agentId), ...config.planning.suggestions.agents])]
+  ).filter(isCallableId)
 
-  const callablePool = basePool.filter(
-    (id) => config.agents[id] && isAgentCallable(config.agents[id]!, detections).ok
-  )
+  const primarySet = new Set(primaryPool)
+
+  // Overflow pool: other configured agents in `smartflows.json`, used ONLY if `primaryPool`
+  // doesn't have enough distinct-family peers (never under `"all-peers"` where "peers" = batch peers).
+  const overflowPool =
+    params.candidatePoolIds && params.candidatePoolIds.length > 0
+      ? []
+      : Object.keys(config.agents).filter((id) => !primarySet.has(id) && isCallableId(id))
 
   const assignments: CrossReviewAssignment[] = []
   let roundRobinOffset = 0
@@ -148,41 +156,52 @@ export function assignCrossReviewers(params: {
     const authorId = sug.agentId
     const authorFamily = sug.family
 
-    const peers = callablePool.filter((candId) => {
-      if (candId === authorId) return false
-      const cand = config.agents[candId]!
-      // Never allow same CLI binary + identical model even under two aliases
-      if (
-        cand.provider === config.agents[authorId]?.provider &&
-        (cand.model === sug.reportedModel || cand.model === sug.configuredModel)
-      ) {
-        return false
-      }
-      return true
-    })
+    const filterValidPeers = (pool: string[]): string[] =>
+      pool.filter((candId) => {
+        if (candId === authorId) return false
+        const cand = config.agents[candId]!
+        if (
+          cand.provider === config.agents[authorId]?.provider &&
+          (cand.model === sug.reportedModel || cand.model === sug.configuredModel)
+        ) {
+          return false
+        }
+        return true
+      })
 
-    const distinctFamilyPeers = peers.filter((id) => config.agents[id]!.family !== authorFamily)
-    const sameFamilyDifferentHarnessPeers = peers.filter(
+    const primaryPeers = filterValidPeers(primaryPool)
+    const overflowPeers = filterValidPeers(overflowPool)
+
+    const primaryDistinct = primaryPeers.filter((id) => config.agents[id]!.family !== authorFamily)
+    const overflowDistinct = overflowPeers.filter((id) => config.agents[id]!.family !== authorFamily)
+
+    const rotate = (arr: string[]): string[] =>
+      arr.length > 0 ? arr.map((_, i) => arr[(i + roundRobinOffset) % arr.length]!) : []
+
+    // Rotate within primary planners FIRST; overflow distinct peers only append after all primary distinct peers!
+    const rotatedPrimaryDistinct = rotate(primaryDistinct)
+    roundRobinOffset += 1
+
+    const sameFamilyDifferentHarnessPeers = [
+      ...primaryPeers,
+      ...(params.reviewsPerSuggestion === 'all-peers' ? [] : overflowPeers)
+    ].filter(
       (id) =>
         config.agents[id]!.family === authorFamily &&
         config.agents[id]!.provider !== config.agents[authorId]?.provider
     )
 
-    // Rotate distinct-family peers fairly across suggestions
-    const rotatedDistinct =
-      distinctFamilyPeers.length > 0
-        ? distinctFamilyPeers.map(
-            (_, i) => distinctFamilyPeers[(i + roundRobinOffset) % distinctFamilyPeers.length]!
-          )
-        : []
-    roundRobinOffset += 1
-
     const allowSameFamily =
       params.reviewsPerSuggestion === 'all-peers' || params.policy === 'all-peers'
 
+    const distinctCandidates =
+      params.reviewsPerSuggestion === 'all-peers'
+        ? rotatedPrimaryDistinct
+        : [...rotatedPrimaryDistinct, ...overflowDistinct]
+
     const orderedCandidates: Array<{ id: string; sameFamilyWarning: boolean }> = [
-      ...rotatedDistinct.map((id) => ({ id, sameFamilyWarning: false })),
-      ...(allowSameFamily || rotatedDistinct.length === 0
+      ...distinctCandidates.map((id) => ({ id, sameFamilyWarning: false })),
+      ...(allowSameFamily || distinctCandidates.length === 0
         ? sameFamilyDifferentHarnessPeers.map((id) => ({ id, sameFamilyWarning: true }))
         : [])
     ]
@@ -210,7 +229,8 @@ export function assignCrossReviewers(params: {
 
 /**
  * Selects reviewer agent IDs for a `ReviewPassConfig` on the Master Plan,
- * enforcing cross-family separation from `synthesizerAgentId` (`R2-B2` / `R3-B1`).
+ * preferring active `planning.suggestions.agents` peers before reaching into
+ * inactive catalog agents in `config.agents`.
  */
 export function selectMasterPassReviewers(params: {
   pass: ReviewPassConfig
@@ -234,8 +254,12 @@ export function selectMasterPassReviewers(params: {
     )
   }
 
-  const allCallable = Object.keys(config.agents).filter(
-    (id) => id !== synthesizerAgentId && isAgentCallable(config.agents[id]!, detections).ok
+  // Order active planners ahead of extra catalog agents
+  const orderedIds = [
+    ...new Set([...config.planning.suggestions.agents, ...Object.keys(config.agents)])
+  ]
+  const allCallable = orderedIds.filter(
+    (id) => id !== synthesizerAgentId && config.agents[id] && isAgentCallable(config.agents[id]!, detections).ok
   )
   const crossFamily = allCallable.filter((id) => config.agents[id]!.family !== synthesizerFamily)
   const sameFamilyOtherCli = allCallable.filter(
@@ -245,7 +269,9 @@ export function selectMasterPassReviewers(params: {
   )
 
   if (pass.reviewers === 'all-peers') {
-    const peers = [...crossFamily, ...sameFamilyOtherCli]
+    const activeSet = new Set(config.planning.suggestions.agents)
+    const activePeers = [...crossFamily, ...sameFamilyOtherCli].filter((id) => activeSet.has(id))
+    const peers = activePeers.length > 0 ? activePeers : [...crossFamily, ...sameFamilyOtherCli]
     if (peers.length === 0) {
       throw new Error(
         `No callable peer reviewer available for Master Plan pass '${pass.id}' (synthesizer: '${synthesizerAgentId}').`
@@ -254,7 +280,6 @@ export function selectMasterPassReviewers(params: {
     return peers
   }
 
-  // 'different-family'
   const count = pass.count ?? 1
   const pool = crossFamily.length > 0 ? crossFamily : sameFamilyOtherCli
   if (pool.length === 0) {

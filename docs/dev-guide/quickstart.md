@@ -1,0 +1,257 @@
+# SmartFlows Developer Quickstart
+
+SmartFlows (`@iserter/smartflows`) is a local-first, human-on-the-loop multi-agent planning engine and Web UI. It orchestrates **2 to 4+ coding-agent CLIs** (`claude`, `agy`, `codex`, `opencode`) strictly over your **existing vendor subscriptions**—never raw AI API keys—to produce blind competing plans, cross-family reviews, a 100% ledger-verified Master Plan, and an execution-ready Task DAG.
+
+---
+
+## 1. Prerequisites
+
+- **Node.js `>= 22`** and **`git`**
+- **2 or more signed-in coding-agent CLIs** on your `PATH`:
+  - **Claude Code (`claude`):** `claude login` (Pro / Max subscription via `claude.ai`)
+  - **Antigravity (`agy`):** `agy login` (Google OAuth subscription)
+  - **Codex (`codex`, optional 3rd/4th agent):** `codex login` (ChatGPT subscription)
+  - **OpenCode (`opencode`, optional 3rd/4th agent):** works out of the box with built-in free models (`opencode/deepseek-v4.1-flash-free`) or subscription integrations (`opencode-go/*`, GitHub Copilot)
+- **Optional media tools:** `ffmpeg` and `ffprobe` (`brew install ffmpeg` on macOS) for deterministic video keyframe extraction when task briefs reference `.mp4`/`.mov`/`.webm` files.
+
+---
+
+## 2. Installation & One-Time Global Setup
+
+### Option A: Install from npm (Recommended)
+
+```bash
+npm install -g @iserter/smartflows
+smartflows install
+```
+
+*(Zero-install alternative: `npx @iserter/smartflows install`)*
+
+### Option B: Build & Install from Local Source
+
+```bash
+git clone https://github.com/iSerter/smartflows.git
+cd smartflows
+pnpm install
+pnpm build
+node dist/cli/bin.js install
+```
+
+### What `smartflows install` Sets Up
+1. **Global Agent Skills:** Installs `SKILL.md` into:
+   - `~/.agents/skills/smartflows/SKILL.md` (used by Antigravity `agy`, OpenCode, and Codex)
+   - `~/.claude/skills/smartflows/SKILL.md` (used by Claude Code)
+2. **Version-Independent CLI Binary (`~/.local/bin/smartflows`):** Symlinks `smartflows` into `~/.local/bin` so the command stays on `PATH` even when switching Node versions via `nvm` or running inside non-interactive AI agent subshells.
+3. **Subscription Health Check:** Runs `smartflows doctor` automatically.
+
+---
+
+## 3. Verify Subscription Health (`smartflows doctor`)
+
+Before launching runs in any project, verify your CLI installations and subscription logins:
+
+```bash
+smartflows doctor
+```
+
+Example output:
+
+```text
+SmartFlows Doctor — /Users/you/Projects/your-app
+Preset: plan-standard (smartflows.json) · Overall: HEALTHY
+
+Configured Agents:
+  ✔ claude-opus   [claude-code v2.1.353 · opus · anthropic] — Signed in via claude.ai (max_5x)
+  ✔ agy-gemini    [antigravity v1.6.1 · gemini-4-neon-high · google] — Signed in as you@example.com (Google OAuth).
+  ⚠ codex         [codex v0.169.0 · gpt-5.3-codex · openai] — Not logged in to Codex CLI (`codex login`). → fallback: opencode
+  ✔ opencode      [opencode v2.5.1 · opencode/deepseek-v4.1-flash-free · other] — Verified built-in free OpenCode model
+
+Tools: git=/usr/bin/git · ffmpeg=/opt/homebrew/bin/ffmpeg · ffprobe=/opt/homebrew/bin/ffprobe
+```
+
+> **Subscription Guardrail:** SmartFlows automatically strips all `*_API_KEY` environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, etc.) from spawned CLI subprocesses so an exported shell key never silently triggers pay-per-token billing.
+
+---
+
+## 4. End-to-End CLI Walkthrough (In Any Repository)
+
+You can use SmartFlows inside **any** git repository—zero config files are required to start (it defaults to the `plan-standard` 2-agent preset).
+
+### Step 1: Initialize Project Config (Optional)
+
+```bash
+cd /path/to/your-project
+
+# Writes smartflows.json and registers this repo in ~/.smartflows/projects.json for the Web UI
+smartflows init --preset plan-standard
+```
+
+*(Add `--lean-pr` if you want intermediate suggestion/review drafts gitignored while keeping `00-task-brief.md`, `02-master-plan.md`, `02-ledger.md`, `02-decision-summary.md`, and `tasks/*` tracked.)*
+
+### Step 2: Create a Task & Write the Brief
+
+```bash
+smartflows new 01-realtime-sync
+```
+
+Edit `tasks/01-realtime-sync/00-task-brief.md` in your IDE (or pass `--brief-file ./my-notes.md` during `new`).
+- If your brief references a video or image inside the repo or task folder (e.g. `` `demo.mp4` ``), SmartFlows automatically probes dimensions/codecs via `ffprobe` and extracts PNG keyframes into `tasks/01-realtime-sync/.smartflows/assets/` so read-only planners can inspect the frames.
+
+### Step 3: Run Blind Multi-Agent Planning & Cross-Reviews
+
+```bash
+smartflows plan 01-realtime-sync
+```
+
+What happens under the hood:
+1. **Deterministic Inventory (`data/00-context.json`):** 100% TypeScript code builds a framing-neutral repo file map, `package.json` scripts summary, `AGENTS.md`/`CLAUDE.md` list, and media frame metadata.
+2. **Conditional Clarify Gate:** A fast read-only pass checks strictly for product/UX/scope ambiguities that reading the codebase cannot answer.
+   - If `questions.length === 0`, planning continues immediately.
+   - If questions exist, `smartflows plan` pauses cleanly with **exit code `42`**. Answer them in the Web UI or via CLI, then re-run `smartflows plan`:
+     ```bash
+     # Accept recommended defaults, or answer specific question IDs:
+     smartflows clarify 01-realtime-sync --answer Q1="File-backed JSON" --defaults
+     smartflows plan 01-realtime-sync
+     ```
+3. **Blind Parallel Suggestions (`01-plan-suggestion-01..02.md`):** `claude-opus` and `agy-gemini` run concurrently in `mode: 'read-only'` inside isolated external snapshots (`~/.smartflows/work/<repoId>/<runId>/`) with `<tasksDir>` scrubbed so neither planner can see the other's draft. Required `##` headings are validated deterministically.
+4. **Cross-Family Reviews (`01-plan-suggestion-XX-review-01.md`):** Each planner cross-reviews the peer family's suggestion (while comparing sibling plans side-by-side to extract `findings[]`, `factChecks[]`, `mustAdoptIdeas[]`, and `designForks[]`), then pauses at the **Open Planning Workbench**.
+
+### Step 4: Iterate at the Workbench & Synthesize the Master Plan
+
+At the Workbench, there are **zero iteration caps**. You can go straight to Master Plan synthesis or trigger additional suggestions and reviews—with or without extra notes:
+
+```bash
+# Optional: ask for an additional informed (or --blind) suggestion with extra direction
+smartflows suggest 01-realtime-sync --agents claude-opus --notes "Keep WebSocket payloads binary" --auto-review
+
+# Optional: run an extra security review pass on S01 or on master
+smartflows review 01-realtime-sync --target S01 --rubric builtin:security
+
+# Optional: mark an abandoned suggestion inactive so its findings leave the active ledger gate
+smartflows archive-suggestion 01-realtime-sync S02
+
+# Synthesize 02-master-plan.md + 100% verified 02-ledger.md + run masterReviewPasses[]
+smartflows master 01-realtime-sync
+```
+
+During `smartflows master`:
+- **Step A** emits native Markdown `02-master-plan.md` (validated for all 7 required `##` headings).
+- **Step B** emits `data/02-ledger.json` and `data/02-decisions.json`, verified in TypeScript by `LedgerVerifier` (every active `mustAdopt` idea and `BLOCKER`/`MAJOR` finding must map to an actual `#`/`##`/`###` heading in `02-master-plan.md`, be rejected with $\ge 40$-char rationale, or be superseded by a valid `NOTE-XX`).
+- **Ordered `masterReviewPasses[]`** verify the Master Plan in forward order (auto-revising via the synthesizer up to `maxAutoRevisionsPerInvocation` without backward ping-pong loops).
+
+### Step 5: Edit in IDE (Optional), Approve & Split into Task DAG
+
+You can edit `tasks/01-realtime-sync/02-master-plan.md` directly in your IDE at any time:
+- Minor human edits do **not** force re-running every AI review pass: SmartFlows runs zero-token heading + `LedgerVerifier` checks immediately and lets you approve directly against the diff since the last verified SHA.
+- Once satisfied, record human approval and decompose the plan into a Wave-0 + parallel Task DAG:
+
+```bash
+smartflows approve 01-realtime-sync --split
+```
+
+This emits:
+- `tasks/01-realtime-sync/data/03-task-graph.json` (validated acyclic DAG with Wave-0 shared contracts and automatic wave serialization of any tasks with overlapping `ownedPaths`)
+- `tasks/01-realtime-sync/tasks/01-*.md`, `02-*.md`, ...
+
+---
+
+## 5. Using the Web UI (`smartflows serve`)
+
+Launch the single-process localhost server and React Planning Workbench UI (`127.0.0.1:4317`):
+
+```bash
+smartflows serve
+```
+
+`smartflows serve` prints a bootstrap URL:
+
+```text
+SmartFlows Server listening on http://127.0.0.1:4317
+Bootstrap Web UI session URL (token auto-exchanged for HttpOnly cookie):
+  http://127.0.0.1:4317/#token=<64-char-hex>
+```
+
+Open that URL in your browser:
+- The `#token=...` URL fragment is exchanged once at `POST /api/session` for an `HttpOnly; SameSite=Strict` session cookie and immediately stripped from the address bar so tokens never leak in URLs or SSE query strings.
+- **One server manages all your local repos:** Use the **Repository** dropdown or **`+ Register Repo`** in **1. Inbox & Projects** to switch between any number of local projects (`~/.smartflows/projects.json`).
+- Whenever `smartflows serve` is running, terminal `smartflows` CLI commands automatically delegate to the running server so live tool calls and reasoning stream into **2. Live Run View**.
+
+---
+
+## 6. Driving SmartFlows from an AI Coding Agent (`SKILL.md`)
+
+Because `smartflows install` registers `~/.agents/skills/smartflows/SKILL.md` and `~/.claude/skills/smartflows/SKILL.md`, you can ask **Claude Code**, **Antigravity (`agy`)**, **Codex**, or **OpenCode** inside any project:
+
+> *"Use smartflows to create and run multi-agent planning for `<feature>`."*
+
+Host agents use `--detach` + `smartflows wait <slug> --until-pause` so multi-minute planning batches never hit foreground shell tool timeouts:
+
+```bash
+smartflows plan 01-realtime-sync --detach
+smartflows wait 01-realtime-sync --until-pause   # exits 42 when paused at Clarify Gate or Workbench
+smartflows status 01-realtime-sync --json
+```
+
+---
+
+## 7. Customizing `smartflows.json` & Presets
+
+### Built-In Presets
+- **`plan-standard` (default):** 2 blind planners (`claude-opus`, `agy-gemini`), 1 cross-family review per plan, 1 `sufficiency` Master review pass.
+- **`plan-deep`:** 3 blind planners (`claude-opus`, `agy-gemini`, `opencode`), `"all-peers"` cross-reviews, and 2 ordered Master review passes (`sufficiency` $\rightarrow$ `security`).
+
+### Slot Override Rule
+Any top-level slot specified under `planning` in `smartflows.json` (`clarify`, `suggestions`, `crossReview`, `synthesis`, `masterReviewPasses`) **replaces that preset slot as a whole**—arrays are never implicitly merged:
+
+```json
+{
+  "$schema": "./schemas/smartflows.schema.json",
+  "version": 1,
+  "preset": "plan-standard",
+  "planning": {
+    "masterReviewPasses": [
+      {
+        "id": "sufficiency",
+        "rubric": "builtin:plan-sufficiency",
+        "reviewers": "different-family",
+        "count": 1,
+        "defaultReviseRounds": 1
+      },
+      {
+        "id": "custom-arch",
+        "rubric": "prompts/architecture-rubric.md",
+        "reviewers": ["agy-gemini"],
+        "defaultReviseRounds": 1
+      }
+    ]
+  },
+  "git": {
+    "autoCommit": false,
+    "ignoreIntermediateArtifacts": false
+  }
+}
+```
+
+---
+
+## 8. CLI Command Reference
+
+| Command | Purpose |
+|---|---|
+| `smartflows install [--init]` | Install global `SKILL.md` files, link `~/.local/bin/smartflows`, and run `doctor`. |
+| `smartflows init [--preset ...] [--lean-pr]` | Write `smartflows.json` in current repo and register in `~/.smartflows/projects.json`. |
+| `smartflows doctor [--json]` | Check CLI versions, subscription logins, quotas, `ffmpeg`/`ffprobe`, and prune orphaned snapshots. |
+| `smartflows new <slug> [--preset ...] [--brief-file ...]` | Create `tasks/<slug>/00-task-brief.md` and `data/manifest.json`. |
+| `smartflows plan <slug> [--agents a,b] [--detach]` | Run deterministic inventory $\rightarrow$ Clarify Gate $\rightarrow$ blind suggestions $\rightarrow$ cross-reviews. |
+| `smartflows clarify <slug> --answer Q1="..." [--defaults]` | Record answers to `data/00-clarifications.json`. |
+| `smartflows suggest <slug> [--agents ...] [--blind] [--notes "..."]` | Request `1..N` additional plan suggestions (`--auto-review` optional). |
+| `smartflows review <slug> --target <S01\|master> [--rubric ...]` | Run `1..N` read-only reviews with `builtin:*` or `prompts/*.md` rubric. |
+| `smartflows master <slug> [--notes "..."] [--only-passes]` | Synthesize/revise `02-master-plan.md` + `02-ledger.json` and run `masterReviewPasses[]`. |
+| `smartflows approve <slug> [--split] [--acknowledge-stale-brief]` | Record human `APPROVED` status (supports diff-based IDE edit approval) and optionally split. |
+| `smartflows split <slug>` | Decompose `APPROVED` Master Plan into `data/03-task-graph.json` and `tasks/NN-*.md`. |
+| `smartflows archive-suggestion <slug> <SXX> [--restore]` | Toggle a suggestion `inactive` / `active`. |
+| `smartflows resolve-conflict <slug> --strategy <mode>` | Resolve a CAS edit conflict (`keep-human` \| `accept-candidate` \| `merge`). |
+| `smartflows run <slug> [--detach]` | Drive statelessly until the next human gate (exits `42` when paused, `0` when split). |
+| `smartflows status [slug] [--json]` | Inspect computed artifact-hash readiness state for one or all tasks. |
+| `smartflows wait <slug> --until-pause` | Wait for detached/in-flight runs on `<slug>` to settle. |
+| `smartflows serve [--host 127.0.0.1] [--port 4317]` | Start localhost HTTP + SSE server and 5-screen React Planning Workbench UI. |

@@ -120,14 +120,31 @@ export function LiveRunScreen({
                   {(run.recentEvents ?? []).length === 0 ? (
                     <div className="text-slate-500">Waiting for first CLI stream event...</div>
                   ) : (
-                    (run.recentEvents ?? []).slice(-40).map((ev: any, idx: number) => {
+                    (run.recentEvents ?? []).slice(-50).map((ev: any, idx: number) => {
+                      if (ev.kind === 'session-start') {
+                        return (
+                          <div key={idx} className="text-slate-500">
+                            ⚡ spawned <code>{ev.provider}</code> ({ev.model ?? 'default'}) — streaming events...
+                          </div>
+                        )
+                      }
                       if (ev.kind === 'tool-call') {
                         return (
                           <div key={idx} className="text-amber-300">
                             → tool: <strong>{ev.tool}</strong>{' '}
                             <span className="text-slate-500">
-                              {JSON.stringify(ev.input).slice(0, 110)}
+                              {JSON.stringify(ev.input).slice(0, 120)}
                             </span>
+                          </div>
+                        )
+                      }
+                      if (ev.kind === 'tool-result') {
+                        return (
+                          <div
+                            key={idx}
+                            className={ev.ok === false ? 'text-rose-400' : 'text-slate-500'}
+                          >
+                            {ev.ok === false ? '✖' : '←'} {ev.tool} finished
                           </div>
                         )
                       }
@@ -146,6 +163,17 @@ export function LiveRunScreen({
                           >
                             {ev.final ? '✔ final: ' : ''}
                             {String(ev.text).slice(0, 200)}
+                          </div>
+                        )
+                      }
+                      if (ev.kind === 'session-end') {
+                        return (
+                          <div
+                            key={idx}
+                            className={ev.ok ? 'text-emerald-400' : 'text-rose-400'}
+                          >
+                            {ev.ok ? '✔' : '✖'} session completed in{' '}
+                            {((ev.durationMs ?? 0) / 1000).toFixed(1)}s
                           </div>
                         )
                       }
