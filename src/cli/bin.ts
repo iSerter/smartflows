@@ -656,6 +656,95 @@ export async function runCli(argv = process.argv): Promise<void> {
       console.log(`Conflict resolved via '${opts.strategy}' (task badge: ${state.badge}).`)
     })
 
+  // ── smartflows complete <slug> ──────────────────────────────────────
+  program
+    .command('complete <slug>')
+    .description('Manually mark a task as COMPLETED (removes it from Needs Attention)')
+    .option('--note <text>', 'Optional completion note')
+    .action(async (slug: string, opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const config = loadProjectConfig(repoRoot).effective
+      if (!program.opts().direct) {
+        const delegated = await delegateActionToServer({
+          config,
+          repoRoot,
+          slug,
+          action: 'complete',
+          payload: { note: opts.note }
+        })
+        if (delegated.delegated) {
+          console.log(`Marked '${slug}' as COMPLETED.`)
+          return
+        }
+      }
+      const engine = new SmartFlowsEngine({ repoRoot })
+      const state = await engine.setTaskResolution({
+        slug,
+        status: 'COMPLETED',
+        note: opts.note
+      })
+      console.log(`Marked '${state.slug}' as [${state.badge}].`)
+    })
+
+  // ── smartflows cancel <slug> ────────────────────────────────────────
+  program
+    .command('cancel <slug>')
+    .description('Cancel a task (aborts any in-flight runs and marks it CANCELLED)')
+    .option('--note <text>', 'Optional cancellation reason')
+    .action(async (slug: string, opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const config = loadProjectConfig(repoRoot).effective
+      if (!program.opts().direct) {
+        const delegated = await delegateActionToServer({
+          config,
+          repoRoot,
+          slug,
+          action: 'cancel',
+          payload: { note: opts.note }
+        })
+        if (delegated.delegated) {
+          console.log(`Cancelled '${slug}'.`)
+          return
+        }
+      }
+      const engine = new SmartFlowsEngine({ repoRoot })
+      const state = await engine.setTaskResolution({
+        slug,
+        status: 'CANCELLED',
+        note: opts.note
+      })
+      console.log(`Marked '${state.slug}' as [${state.badge}].`)
+    })
+
+  // ── smartflows reopen <slug> ────────────────────────────────────────
+  program
+    .command('reopen <slug>')
+    .description('Reopen a COMPLETED or CANCELLED task back to its computed artifact state')
+    .action(async (slug: string) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      const config = loadProjectConfig(repoRoot).effective
+      if (!program.opts().direct) {
+        const delegated = await delegateActionToServer({
+          config,
+          repoRoot,
+          slug,
+          action: 'reopen',
+          payload: {}
+        })
+        if (delegated.delegated) {
+          const nextBadge = (delegated.data as any)?.result?.badge ?? 'OPEN'
+          console.log(`Reopened '${slug}' (task badge: ${nextBadge}).`)
+          return
+        }
+      }
+      const engine = new SmartFlowsEngine({ repoRoot })
+      const state = await engine.setTaskResolution({
+        slug,
+        status: 'OPEN'
+      })
+      console.log(`Reopened '${state.slug}' (task badge: [${state.badge}]).`)
+    })
+
   // ── smartflows run <slug> ───────────────────────────────────────────
   program
     .command('run <slug>')
@@ -705,6 +794,11 @@ export async function runCli(argv = process.argv): Promise<void> {
         }
         if (state.conflict) {
           console.log(`✖ CAS Conflict: candidate at ${state.conflict.candidatePath}`)
+        }
+        if (state.resolution) {
+          console.log(
+            `Resolution: ${state.resolution.status} by ${state.resolution.resolvedBy} at ${state.resolution.resolvedAt}${state.resolution.note ? ` — "${state.resolution.note}"` : ''}`
+          )
         }
         return
       }
@@ -759,7 +853,9 @@ export async function runCli(argv = process.argv): Promise<void> {
           if (
             opts.untilPause &&
             state.badge !== 'APPROVED' &&
-            state.badge !== 'SPLIT_COMPLETE'
+            state.badge !== 'SPLIT_COMPLETE' &&
+            state.badge !== 'COMPLETED' &&
+            state.badge !== 'CANCELLED'
           ) {
             process.exitCode = 42
           }

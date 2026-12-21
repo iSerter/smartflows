@@ -376,6 +376,14 @@ export const ConflictRecordSchema = z.object({
 })
 export type ConflictRecord = z.infer<typeof ConflictRecordSchema>
 
+export const TaskResolutionRecordSchema = z.object({
+  status: z.enum(['COMPLETED', 'CANCELLED']),
+  resolvedBy: z.string().min(1),
+  resolvedAt: z.string(),
+  note: z.string().optional()
+})
+export type TaskResolutionRecord = z.infer<typeof TaskResolutionRecordSchema>
+
 export const TaskManifestSchema = z.object({
   version: z.literal(1).default(1),
   slug: z.string().min(1),
@@ -406,6 +414,7 @@ export const TaskManifestSchema = z.object({
   masterReviews: z.array(MasterReviewManifestRecordSchema).default([]),
   approval: ApprovalRecordSchema.optional(),
   conflict: ConflictRecordSchema.optional(),
+  resolution: TaskResolutionRecordSchema.optional(),
   taskGraph: z
     .object({
       path: z.string().min(1),

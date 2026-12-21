@@ -220,6 +220,51 @@ export function AppShell() {
     [activeProjectId, projectData]
   )
 
+  const handleResolveTask = useCallback(
+    async (slug: string, action: 'complete' | 'cancel' | 'reopen') => {
+      if (!activeProjectId) return
+      try {
+        await triggerTaskAction({
+          slug,
+          projectId: activeProjectId,
+          action
+        })
+        await projectData.refreshProjectData(activeProjectId, { background: true })
+        if (action === 'reopen') {
+          pushToast({
+            title: `Reopened ${slug}`,
+            tone: 'info'
+          })
+        } else {
+          pushToast({
+            title:
+              action === 'complete'
+                ? `Marked ${slug} as completed`
+                : `Cancelled ${slug}`,
+            tone: action === 'complete' ? 'success' : 'neutral',
+            actionLabel: 'Undo',
+            onAction: () => {
+              void triggerTaskAction({
+                slug,
+                projectId: activeProjectId,
+                action: 'reopen'
+              }).then(() =>
+                projectData.refreshProjectData(activeProjectId, { background: true })
+              )
+            }
+          })
+        }
+      } catch (err: any) {
+        pushToast({
+          title: `Could not ${action} ${slug}`,
+          description: err?.message ?? String(err),
+          tone: 'danger'
+        })
+      }
+    },
+    [activeProjectId, projectData]
+  )
+
   const handleRemovedProject = useCallback(
     async (removedId: string) => {
       const updated = await projectData.refreshProjects()
@@ -351,6 +396,7 @@ export function AppShell() {
                         onOpenNewTask={() => setNewTaskOpen(true)}
                         onStartPlanning={(slug) => void handleStartPlanning(slug)}
                         onOpenRuns={handleOpenRunsDock}
+                        onResolveTask={(slug, action) => void handleResolveTask(slug, action)}
                       />
                     )}
 

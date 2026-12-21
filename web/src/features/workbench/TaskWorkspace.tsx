@@ -1,4 +1,5 @@
 import {
+  CheckCircle2,
   CheckSquare,
   Edit3,
   FilePlus2,
@@ -7,9 +8,11 @@ import {
   ListTree,
   MessageSquarePlus,
   MoreHorizontal,
+  RotateCcw,
   SearchCheck,
   ShieldCheck,
-  StickyNote
+  StickyNote,
+  XCircle
 } from 'lucide-react'
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
@@ -49,6 +52,7 @@ import {
   MenuContent,
   MenuItem,
   MenuRoot,
+  MenuSeparator,
   MenuTrigger,
   Sheet,
   Tooltip,
@@ -457,8 +461,54 @@ export function TaskWorkspace({
       case 'view-task-dag':
         updateTaskRoute({ doc: 'dag', mode: 'read' })
         break
+      case 'reopen-task':
+        void handleResolutionChange('reopen')
+        break
     }
   }
+
+  const handleResolutionChange = useCallback(
+    async (action: 'complete' | 'cancel' | 'reopen') => {
+      setBusyAction(true)
+      try {
+        await triggerTaskAction({
+          slug: route.slug,
+          projectId: route.projectId,
+          action
+        })
+        await onReloadDetail()
+        if (action === 'reopen') {
+          pushToast({
+            title: 'Task reopened',
+            description: 'Restored computed readiness state.',
+            tone: 'info'
+          })
+        } else {
+          pushToast({
+            title: action === 'complete' ? 'Marked as completed' : 'Task cancelled',
+            tone: action === 'complete' ? 'success' : 'neutral',
+            actionLabel: 'Undo',
+            onAction: () => {
+              void triggerTaskAction({
+                slug: route.slug,
+                projectId: route.projectId,
+                action: 'reopen'
+              }).then(() => onReloadDetail())
+            }
+          })
+        }
+      } catch (err: any) {
+        pushToast({
+          title: `Could not ${action} task`,
+          description: err?.message ?? String(err),
+          tone: 'danger'
+        })
+      } finally {
+        setBusyAction(false)
+      }
+    },
+    [route.slug, route.projectId, onReloadDetail]
+  )
 
   const handleFixChecklist = (target: ChecklistFixTarget) => {
     switch (target.kind) {
@@ -674,6 +724,32 @@ export function TaskWorkspace({
                 <MenuItem onSelect={() => updateTaskRoute({ clarify: true }, { replace: false })}>
                   <span>Open Clarify gate…</span>
                 </MenuItem>
+
+                <MenuSeparator />
+
+                {detail.state.badge !== 'COMPLETED' && (
+                  <MenuItem onSelect={() => void handleResolutionChange('complete')}>
+                    <CheckCircle2 className="h-3.5 w-3.5 text-success-fg" />
+                    <span>Mark as completed</span>
+                  </MenuItem>
+                )}
+
+                {(detail.state.badge === 'COMPLETED' || detail.state.badge === 'CANCELLED') && (
+                  <MenuItem onSelect={() => void handleResolutionChange('reopen')}>
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Reopen task</span>
+                  </MenuItem>
+                )}
+
+                {detail.state.badge !== 'CANCELLED' && (
+                  <MenuItem
+                    destructive
+                    onSelect={() => void handleResolutionChange('cancel')}
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    <span>Cancel task</span>
+                  </MenuItem>
+                )}
               </MenuContent>
             </MenuRoot>
           </div>

@@ -647,13 +647,37 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
             slug,
             strategy: body.strategy
           })
+        case 'complete':
+          return engine.setTaskResolution({
+            slug,
+            status: 'COMPLETED',
+            note: typeof body.note === 'string' ? body.note : undefined
+          })
+        case 'cancel':
+          return engine.setTaskResolution({
+            slug,
+            status: 'CANCELLED',
+            note: typeof body.note === 'string' ? body.note : undefined
+          })
+        case 'reopen':
+          return engine.setTaskResolution({
+            slug,
+            status: 'OPEN'
+          })
         default:
           throw new Error(`Unknown action '${action}'`)
       }
     }
 
     // Synchronous fast actions or CLI-delegated `wait: true` calls wait for completion
-    const fastActions = new Set(['approve', 'archive-suggestion', 'restore-suggestion'])
+    const fastActions = new Set([
+      'approve',
+      'archive-suggestion',
+      'restore-suggestion',
+      'complete',
+      'cancel',
+      'reopen'
+    ])
     if (wait || fastActions.has(action) || (action === 'resolve-conflict' && body.strategy !== 'merge')) {
       try {
         const result = await executeAction()

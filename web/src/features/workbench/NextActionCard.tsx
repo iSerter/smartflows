@@ -1,4 +1,4 @@
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight, RotateCcw } from 'lucide-react'
 import React from 'react'
 import type { EvaluatedTaskStateDto } from '../../api'
 import { cn } from '../../lib/cn'
@@ -31,7 +31,12 @@ export function NextActionCard({
               ? 'border-info-border/40 bg-info-bg/40'
               : 'border-hairline bg-surface'
 
-  const ctaVariant = plan.tone === 'danger' ? 'danger' : 'primary'
+  const ctaVariant =
+    plan.action === 'reopen-task'
+      ? 'secondary'
+      : plan.tone === 'danger'
+        ? 'danger'
+        : 'primary'
 
   return (
     <div
@@ -56,8 +61,17 @@ export function NextActionCard({
         disabled={busy}
         onClick={() => onTriggerNextAction(plan.action)}
       >
-        <span>{plan.ctaLabel}</span>
-        <ArrowRight className="h-4 w-4" />
+        {plan.action === 'reopen-task' ? (
+          <>
+            <RotateCcw className="h-4 w-4" />
+            <span>{plan.ctaLabel}</span>
+          </>
+        ) : (
+          <>
+            <span>{plan.ctaLabel}</span>
+            <ArrowRight className="h-4 w-4" />
+          </>
+        )}
       </Button>
     </div>
   )

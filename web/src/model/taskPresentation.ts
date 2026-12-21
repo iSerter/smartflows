@@ -19,6 +19,7 @@ export interface BadgePresentation {
     | 'pen-tool'
     | 'shield-check'
     | 'git-branch'
+    | 'x-circle'
   stage: LifecycleStageId
   caption: string
   needsHumanAttention: boolean
@@ -108,6 +109,22 @@ export const TASK_BADGE_PRESENTATION: Record<TaskLifecycleBadge, BadgePresentati
     stage: 'approved',
     caption: 'Split complete',
     needsHumanAttention: false
+  },
+  COMPLETED: {
+    label: 'Completed',
+    tone: 'success',
+    icon: 'check-circle',
+    stage: 'approved',
+    caption: 'Marked completed',
+    needsHumanAttention: false
+  },
+  CANCELLED: {
+    label: 'Cancelled',
+    tone: 'neutral',
+    icon: 'x-circle',
+    stage: 'brief',
+    caption: 'Cancelled',
+    needsHumanAttention: false
   }
 }
 
@@ -126,6 +143,7 @@ export type NextActionKind =
   | 'review-edits-and-approve'
   | 'split-into-tasks'
   | 'view-task-dag'
+  | 'reopen-task'
 
 export interface SecondaryGateChip {
   id: 'stale-brief' | 'clarify-pending' | 'in-flight' | 'blindness-warning'
@@ -171,6 +189,33 @@ export function deriveNextAction(
       label: 'Blindness audit warning',
       tone: 'attention'
     })
+  }
+
+  // 0. Terminal human overrides (COMPLETED / CANCELLED) silence gate prompts until reopened
+  if (state.badge === 'COMPLETED') {
+    return {
+      action: 'reopen-task',
+      title: 'Task marked completed',
+      ctaLabel: 'Reopen task',
+      reason: state.resolution?.note
+        ? `Completed — ${state.resolution.note}`
+        : 'Marked completed manually. All plans, reviews, and history remain available to inspect or reopen.',
+      tone: 'success',
+      secondaryChips: []
+    }
+  }
+
+  if (state.badge === 'CANCELLED') {
+    return {
+      action: 'reopen-task',
+      title: 'Task cancelled',
+      ctaLabel: 'Reopen task',
+      reason: state.resolution?.note
+        ? `Cancelled — ${state.resolution.note}`
+        : 'This task was cancelled and removed from active queues. Reopen anytime to resume planning.',
+      tone: 'neutral',
+      secondaryChips: []
+    }
   }
 
   // 1. Highest precedence: CONFLICT
@@ -357,12 +402,20 @@ export function deriveLifecycleStages(state: EvaluatedTaskStateDto): StepperStag
   const currentIdx = STAGE_ORDER.findIndex((s) => s.id === pres.stage)
 
   return STAGE_ORDER.map((s, idx) => {
-    if (state.badge === 'SPLIT_COMPLETE') {
+    if (state.badge === 'SPLIT_COMPLETE' || state.badge === 'COMPLETED') {
       return {
         id: s.id,
         label: s.label,
         status: 'done',
         ...(idx === STAGE_ORDER.length - 1 ? { caption: pres.caption } : {})
+      }
+    }
+    if (state.badge === 'CANCELLED') {
+      return {
+        id: s.id,
+        label: s.label,
+        status: idx === 0 ? 'current' : 'upcoming',
+        ...(idx === 0 ? { caption: pres.caption } : {})
       }
     }
     if (idx < currentIdx) {

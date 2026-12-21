@@ -14,6 +14,8 @@ export type TaskLifecycleBadge =
   | 'HUMAN_EDITED_DIFF_READY'
   | 'APPROVED'
   | 'SPLIT_COMPLETE'
+  | 'COMPLETED'
+  | 'CANCELLED'
 
 export interface WireCliEvent {
   kind: string

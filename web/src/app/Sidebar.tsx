@@ -47,6 +47,7 @@ export function Sidebar({
   const renderTaskItem = (item: TaskSummaryItem) => {
     const pres = getBadgePresentation(item.state.badge)
     const isSelected = activeKind === 'task' && activeSlug === item.slug
+    const isCancelled = item.state.badge === 'CANCELLED'
     const dotClass =
       pres.tone === 'danger'
         ? 'bg-danger-border'
@@ -70,11 +71,16 @@ export function Sidebar({
           isSelected
             ? 'bg-accent-tint text-fg font-semibold'
             : 'text-fg-secondary hover:bg-surface-subtle hover:text-fg',
+          isCancelled && !isSelected && 'opacity-60',
           collapsed && 'justify-center px-0'
         )}
       >
         <span className={cn('h-2 w-2 shrink-0 rounded-full', dotClass)} aria-hidden="true" />
-        {!collapsed && <span className="min-w-0 flex-1 truncate">{item.slug}</span>}
+        {!collapsed && (
+          <span className={cn('min-w-0 flex-1 truncate', isCancelled && 'line-through')}>
+            {item.slug}
+          </span>
+        )}
       </button>
     )
 

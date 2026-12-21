@@ -1,4 +1,13 @@
-import { ArrowRight, FolderPlus, Plus, Sparkles } from 'lucide-react'
+import {
+  ArrowRight,
+  CheckCircle2,
+  FolderPlus,
+  MoreHorizontal,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  XCircle
+} from 'lucide-react'
 import React from 'react'
 import type { ProjectEntry, TaskSummaryItem } from '../../api'
 import { formatRelativeTime } from '../../lib/format'
@@ -6,7 +15,15 @@ import {
   deriveNextAction,
   getBadgePresentation
 } from '../../model/taskPresentation'
-import { Button, EmptyState, StatusPill } from '../../ui'
+import {
+  Button,
+  EmptyState,
+  MenuContent,
+  MenuItem,
+  MenuRoot,
+  MenuTrigger,
+  StatusPill
+} from '../../ui'
 
 export function HomeView({
   project,
@@ -15,7 +32,8 @@ export function HomeView({
   onOpenClarify,
   onOpenNewTask,
   onStartPlanning,
-  onOpenRuns
+  onOpenRuns,
+  onResolveTask
 }: {
   project: ProjectEntry | undefined
   tasks: TaskSummaryItem[]
@@ -24,6 +42,7 @@ export function HomeView({
   onOpenNewTask: () => void
   onStartPlanning: (slug: string) => void
   onOpenRuns: () => void
+  onResolveTask?: (slug: string, action: 'complete' | 'cancel' | 'reopen') => void
 }) {
   const attentionTasks = tasks.filter((t) => getBadgePresentation(t.state.badge).needsHumanAttention)
 
@@ -38,6 +57,49 @@ export function HomeView({
     } else {
       onOpenTask(item.slug)
     }
+  }
+
+  const renderTaskOverflowMenu = (item: TaskSummaryItem) => {
+    if (!onResolveTask) return null
+    const isCompleted = item.state.badge === 'COMPLETED'
+    const isCancelled = item.state.badge === 'CANCELLED'
+    return (
+      <MenuRoot>
+        <MenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={`Task actions for ${item.slug}`}
+            className="px-2"
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </Button>
+        </MenuTrigger>
+        <MenuContent align="end">
+          {!isCompleted && (
+            <MenuItem onSelect={() => onResolveTask(item.slug, 'complete')}>
+              <CheckCircle2 className="h-3.5 w-3.5 text-success-fg" />
+              <span>Mark as completed</span>
+            </MenuItem>
+          )}
+          {(isCompleted || isCancelled) && (
+            <MenuItem onSelect={() => onResolveTask(item.slug, 'reopen')}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Reopen task</span>
+            </MenuItem>
+          )}
+          {!isCancelled && (
+            <MenuItem
+              destructive
+              onSelect={() => onResolveTask(item.slug, 'cancel')}
+            >
+              <XCircle className="h-3.5 w-3.5" />
+              <span>Cancel task</span>
+            </MenuItem>
+          )}
+        </MenuContent>
+      </MenuRoot>
+    )
   }
 
   return (
@@ -109,14 +171,17 @@ export function HomeView({
                           {item.state.activeSuggestionCount} plans ·{' '}
                           {item.state.suggestionReviewCount} reviews
                         </span>
-                        <Button
-                          variant={next.tone === 'danger' ? 'danger' : 'primary'}
-                          size="sm"
-                          onClick={() => handleCardCta(item)}
-                        >
-                          <span>{next.ctaLabel}</span>
-                          <ArrowRight className="h-4 w-4" />
-                        </Button>
+                        <div className="flex items-center gap-1.5">
+                          {renderTaskOverflowMenu(item)}
+                          <Button
+                            variant={next.tone === 'danger' ? 'danger' : 'primary'}
+                            size="sm"
+                            onClick={() => handleCardCta(item)}
+                          >
+                            <span>{next.ctaLabel}</span>
+                            <ArrowRight className="h-4 w-4" />
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   )
@@ -187,6 +252,7 @@ export function HomeView({
                         <span>{next.action === 'answer-clarify' ? 'Answer' : 'Open'}</span>
                         <ArrowRight className="h-4 w-4" />
                       </Button>
+                      {renderTaskOverflowMenu(item)}
                     </div>
                   </div>
                 )

@@ -39,6 +39,12 @@ export interface EvaluatedTaskStateDto {
     candidateDecisionsPath?: string
     detectedAt: string
   } | null
+  resolution?: {
+    status: 'COMPLETED' | 'CANCELLED'
+    resolvedBy: string
+    resolvedAt: string
+    note?: string
+  } | null
   masterPlanState: {
     exists: boolean
     diskSha256: string | null

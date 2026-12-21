@@ -53,6 +53,7 @@ export interface EvaluatedTaskState {
   unansweredClarificationsCount: number
   inFlightRuns: InFlightRunRecord[]
   conflict: TaskManifest['conflict'] | null
+  resolution: TaskManifest['resolution'] | null
   masterPlanState: {
     exists: boolean
     diskSha256: string | null
@@ -234,7 +235,11 @@ export function evaluateTaskState(params: {
 
   // Determine badge
   let badge: TaskLifecycleBadge
-  if (manifest.conflict) {
+  if (inFlightRuns.length > 0 && !manifest.resolution) {
+    badge = 'RUNNING'
+  } else if (manifest.resolution) {
+    badge = manifest.resolution.status
+  } else if (manifest.conflict) {
     badge = 'CONFLICT'
   } else if (inFlightRuns.length > 0) {
     badge = 'RUNNING'
@@ -257,7 +262,8 @@ export function evaluateTaskState(params: {
   }
 
   const canApproveDirectly = Boolean(
-    !manifest.conflict &&
+    !manifest.resolution &&
+      !manifest.conflict &&
       diskMasterSha256 &&
       headingsCheck?.ok &&
       ledgerCheck?.ok &&
@@ -267,7 +273,8 @@ export function evaluateTaskState(params: {
   const requiresStaleBriefAckForApprove = staleArtifactIds.length > 0
 
   const canSplit = Boolean(
-    !manifest.conflict &&
+    !manifest.resolution &&
+      !manifest.conflict &&
       diskMasterSha256 &&
       isApprovedOnCurrentDisk &&
       (isHumanApproved || config.planning.synthesis.allowAutoApproveForSplit)
@@ -275,7 +282,11 @@ export function evaluateTaskState(params: {
 
   // Stateless convergence step for `smartflows run <slug>`
   let nextRunStep: EvaluatedTaskState['nextRunStep']
-  if (manifest.conflict) {
+  if (manifest.resolution?.status === 'COMPLETED') {
+    nextRunStep = { action: 'done', reason: 'Task marked completed by human.' }
+  } else if (manifest.resolution?.status === 'CANCELLED') {
+    nextRunStep = { action: 'done', reason: 'Task cancelled by human.' }
+  } else if (manifest.conflict) {
     nextRunStep = {
       action: 'pause',
       reason: `CAS conflict detected on ${manifest.conflict.target}; resolve conflict first.`
@@ -311,6 +322,7 @@ export function evaluateTaskState(params: {
     unansweredClarificationsCount,
     inFlightRuns,
     conflict: manifest.conflict ?? null,
+    resolution: manifest.resolution ?? null,
     masterPlanState: {
       exists: Boolean(diskMasterSha256),
       diskSha256: diskMasterSha256,

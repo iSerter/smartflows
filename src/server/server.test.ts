@@ -557,4 +557,60 @@ describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) 
     expect(healthRes.status).toBe(200)
     expect(healthRes.headers.get('content-security-policy')).toBeNull()
   })
+
+  it('supports synchronous complete, cancel, and reopen task actions over /api/tasks/:slug/actions/:action', async () => {
+    const { app, bootstrapToken } = createSmartFlowsApp({
+      defaultRepoRoot: repoRoot,
+      host: '127.0.0.1',
+      port: 4317,
+      homeDir
+    })
+    const headers = {
+      Host: '127.0.0.1:4317',
+      'X-SmartFlows-Token': bootstrapToken,
+      'Content-Type': 'application/json'
+    }
+
+    const createRes = await app.request('http://127.0.0.1:4317/api/tasks', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ slug: '05-close-reopen', briefContent: '# Close Test\n' })
+    })
+    expect(createRes.status).toBe(200)
+
+    const completeRes = await app.request(
+      'http://127.0.0.1:4317/api/tasks/05-close-reopen/actions/complete',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ note: 'Shipped manually' })
+      }
+    )
+    expect(completeRes.status).toBe(200)
+    const completeBody = (await completeRes.json()) as any
+    expect(completeBody.result.badge).toBe('COMPLETED')
+    expect(completeBody.result.resolution.note).toBe('Shipped manually')
+
+    const cancelRes = await app.request(
+      'http://127.0.0.1:4317/api/tasks/05-close-reopen/actions/cancel',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ note: 'Dropped' })
+      }
+    )
+    expect(cancelRes.status).toBe(200)
+    expect(((await cancelRes.json()) as any).result.badge).toBe('CANCELLED')
+
+    const reopenRes = await app.request(
+      'http://127.0.0.1:4317/api/tasks/05-close-reopen/actions/reopen',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({})
+      }
+    )
+    expect(reopenRes.status).toBe(200)
+    expect(((await reopenRes.json()) as any).result.badge).toBe('NEW')
+  })
 })

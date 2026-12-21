@@ -168,6 +168,7 @@ export class SmartFlowsEngine {
   readonly workRootDir: string
   private readonly onEvent?: (event: SmartFlowsLiveEvent) => void
   private readonly activeAborts = new Map<string, AbortController>()
+  private readonly activeAbortsBySlug = new Map<string, Set<string>>()
 
   constructor(opts: SmartFlowsEngineOptions) {
     this.repoRoot = path.resolve(opts.repoRoot)
@@ -192,11 +193,27 @@ export class SmartFlowsEngine {
     return true
   }
 
+  cancelTaskRuns(slug: string): number {
+    const cleanSlug = sanitizeSlug(slug)
+    const ids = this.activeAbortsBySlug.get(cleanSlug)
+    if (!ids || ids.size === 0) return 0
+    let count = 0
+    for (const id of [...ids]) {
+      const ac = this.activeAborts.get(id)
+      if (ac) {
+        ac.abort()
+        count += 1
+      }
+    }
+    return count
+  }
+
   cancelAllRuns(): void {
     for (const ac of this.activeAborts.values()) {
       ac.abort()
     }
     this.activeAborts.clear()
+    this.activeAbortsBySlug.clear()
   }
 
   async doctor(opts?: { includeUsageProbe?: boolean }): Promise<DoctorReport> {
@@ -2254,6 +2271,7 @@ export class SmartFlowsEngine {
           ...(verifiedSha ? { passesVerifiedOnSha256: verifiedSha } : {}),
           ...(currentState.hasStaleArtifacts ? { staleBriefAcknowledged: true } : {})
         }
+        manifest.resolution = undefined
         saveManifestUnsafe(taskDir, manifest)
       })
 
@@ -2457,6 +2475,72 @@ export class SmartFlowsEngine {
   }
 
   /**
+   * Manually marks a task `COMPLETED` or `CANCELLED`, or reopens (`OPEN`) it back
+   * to its computed artifact-hash readiness state.
+   */
+  async setTaskResolution(params: {
+    slug: string
+    status: 'COMPLETED' | 'CANCELLED' | 'OPEN'
+    note?: string
+    resolvedBy?: string
+  }): Promise<EvaluatedTaskState> {
+    const config = this.getConfig()
+    const cleanSlug = sanitizeSlug(params.slug)
+    const taskDir = this.getTaskDir(cleanSlug, config)
+    if (!fs.existsSync(path.join(taskDir, 'data', 'manifest.json'))) {
+      if (fs.existsSync(path.join(taskDir, '00-task-brief.md'))) {
+        await this.adoptExistingTaskFolder(cleanSlug, config)
+      } else {
+        throw new Error(`Task '${cleanSlug}' does not exist at ${taskDir}`)
+      }
+    }
+
+    if (params.status === 'COMPLETED' || params.status === 'CANCELLED') {
+      this.cancelTaskRuns(cleanSlug)
+    }
+
+    const userLabel = params.resolvedBy ?? `human:${os.userInfo().username || 'local'}`
+    const trimmedNote = params.note?.trim()
+
+    await withTaskLock(taskDir, () => {
+      const manifest = loadManifest(taskDir)
+      if (params.status === 'OPEN') {
+        manifest.resolution = undefined
+      } else {
+        manifest.resolution = {
+          status: params.status,
+          resolvedBy: userLabel,
+          resolvedAt: new Date().toISOString(),
+          ...(trimmedNote ? { note: trimmedNote } : {})
+        }
+      }
+      saveManifestUnsafe(taskDir, manifest)
+    })
+
+    const commitMsg =
+      params.status === 'OPEN'
+        ? `chore(smartflows): reopen task ${cleanSlug}`
+        : `chore(smartflows): mark task ${cleanSlug} ${params.status.toLowerCase()}`
+    maybeAutoCommitTask({
+      repoRoot: this.repoRoot,
+      tasksDir: config.tasksDir,
+      slug: cleanSlug,
+      message: commitMsg,
+      config
+    })
+
+    const { state } = await this.getTaskStatus(cleanSlug)
+    const reason =
+      params.status === 'OPEN'
+        ? 'Reopened task'
+        : params.status === 'COMPLETED'
+          ? 'Marked task completed'
+          : 'Cancelled task'
+    this.emitTaskUpdated(cleanSlug, state.badge, reason)
+    return state
+  }
+
+  /**
    * Resolves a CAS conflict (`keep-human`, `accept-candidate`, or `merge` via synthesizer).
    */
   async resolveConflict(params: {
@@ -2630,6 +2714,13 @@ export class SmartFlowsEngine {
     const agentRunId = `${params.command.replace(/[^a-zA-Z0-9_-]/g, '-')}-${params.agentId}-${randomUUID().slice(0, 6)}`
     const ac = new AbortController()
     this.activeAborts.set(agentRunId, ac)
+    const cleanTaskSlug = sanitizeSlug(params.taskSlug)
+    let slugRuns = this.activeAbortsBySlug.get(cleanTaskSlug)
+    if (!slugRuns) {
+      slugRuns = new Set<string>()
+      this.activeAbortsBySlug.set(cleanTaskSlug, slugRuns)
+    }
+    slugRuns.add(agentRunId)
 
     const logDir = path.join(params.taskDir, '.smartflows', 'logs')
     fs.mkdirSync(logDir, { recursive: true })
@@ -2773,6 +2864,13 @@ export class SmartFlowsEngine {
       return { result, events, agentRunId, actualAgentId }
     } finally {
       this.activeAborts.delete(agentRunId)
+      const setForSlug = this.activeAbortsBySlug.get(cleanTaskSlug)
+      if (setForSlug) {
+        setForSlug.delete(agentRunId)
+        if (setForSlug.size === 0) {
+          this.activeAbortsBySlug.delete(cleanTaskSlug)
+        }
+      }
     }
   }
 

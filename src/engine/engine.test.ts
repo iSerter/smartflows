@@ -997,4 +997,55 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
     })
     expect(passesOnly.totalPlannedRuns).toBe(full.totalPlannedRuns - 2)
   })
+
+  it('supports manual task resolution (COMPLETED, CANCELLED) and reopening back to computed artifact state', async () => {
+    const engine = new SmartFlowsEngine({
+      repoRoot,
+      lockDir,
+      workRootDir
+    })
+    const { taskDir } = await engine.createTask({
+      slug: '10-manual-resolution',
+      briefContent: '# Manual Resolution Test\n'
+    })
+
+    // Simulate an incomplete draft master plan on disk (evaluates to MASTER_NEEDS_REVISION)
+    fs.writeFileSync(
+      path.join(taskDir, '02-master-plan.md'),
+      '# Draft Master Without Required Headings\n',
+      'utf-8'
+    )
+    const before = await engine.getTaskStatus('10-manual-resolution')
+    expect(before.state.badge).toBe('MASTER_NEEDS_REVISION')
+
+    // Mark completed manually
+    const completed = await engine.setTaskResolution({
+      slug: '10-manual-resolution',
+      status: 'COMPLETED',
+      note: 'Implemented directly',
+      resolvedBy: 'human:iserter'
+    })
+    expect(completed.badge).toBe('COMPLETED')
+    expect(completed.resolution?.status).toBe('COMPLETED')
+    expect(completed.resolution?.note).toBe('Implemented directly')
+    expect(completed.nextRunStep.action).toBe('done')
+
+    // Cancel manually
+    const cancelled = await engine.setTaskResolution({
+      slug: '10-manual-resolution',
+      status: 'CANCELLED',
+      note: 'No longer needed'
+    })
+    expect(cancelled.badge).toBe('CANCELLED')
+    expect(cancelled.resolution?.status).toBe('CANCELLED')
+    expect(cancelled.nextRunStep.action).toBe('done')
+
+    // Reopen -> immediately reverts to computed artifact-hash readiness (MASTER_NEEDS_REVISION)
+    const reopened = await engine.setTaskResolution({
+      slug: '10-manual-resolution',
+      status: 'OPEN'
+    })
+    expect(reopened.badge).toBe('MASTER_NEEDS_REVISION')
+    expect(reopened.resolution).toBeNull()
+  })
 })

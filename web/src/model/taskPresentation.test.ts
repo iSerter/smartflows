@@ -53,7 +53,9 @@ describe('taskPresentation & deriveNextAction', () => {
       'MASTER_VERIFIED',
       'HUMAN_EDITED_DIFF_READY',
       'APPROVED',
-      'SPLIT_COMPLETE'
+      'SPLIT_COMPLETE',
+      'COMPLETED',
+      'CANCELLED'
     ]
     for (const b of badges) {
       const p = TASK_BADGE_PRESENTATION[b]
@@ -61,6 +63,48 @@ describe('taskPresentation & deriveNextAction', () => {
       expect(p.label).not.toBe(b)
       expect(p.stage).toBeTruthy()
     }
+    expect(TASK_BADGE_PRESENTATION.COMPLETED.needsHumanAttention).toBe(false)
+    expect(TASK_BADGE_PRESENTATION.CANCELLED.needsHumanAttention).toBe(false)
+  })
+
+  it('silences attention gates when COMPLETED or CANCELLED and offers reopen-task', () => {
+    const completed = deriveNextAction(
+      makeState({
+        badge: 'COMPLETED',
+        resolution: {
+          status: 'COMPLETED',
+          resolvedBy: 'human:iserter',
+          resolvedAt: 'now',
+          note: 'Implemented directly'
+        },
+        unansweredClarificationsCount: 2
+      })
+    )
+    expect(completed.action).toBe('reopen-task')
+    expect(completed.tone).toBe('success')
+    expect(completed.reason).toContain('Implemented directly')
+
+    const cancelled = deriveNextAction(
+      makeState({
+        badge: 'CANCELLED',
+        conflict: {
+          target: '02-master-plan.md',
+          expectedSha256: 'a',
+          humanSha256: 'b',
+          candidatePath: 'cand.md',
+          detectedAt: 'now'
+        }
+      })
+    )
+    expect(cancelled.action).toBe('reopen-task')
+    expect(cancelled.tone).toBe('neutral')
+
+    expect(deriveLifecycleStages(makeState({ badge: 'COMPLETED' })).every((s) => s.status === 'done')).toBe(
+      true
+    )
+    expect(
+      deriveLifecycleStages(makeState({ badge: 'CANCELLED' })).some((s) => s.status === 'attention')
+    ).toBe(false)
   })
 
   it('enforces gate precedence: CONFLICT > NEEDS_CLARIFICATION > RUNNING > badge', () => {

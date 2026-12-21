@@ -49,6 +49,11 @@ smartflows wait <slug> --until-pause
 
 # 7. After explicit human approval, record approval and decompose into Wave-0 + parallel Task DAG:
 smartflows approve <slug> --split
+
+# 8. Manually mark a task completed (e.g. implemented directly), cancel it, or reopen it:
+smartflows complete <slug> --note "Implemented directly"
+smartflows cancel <slug> --note "Superseded"
+smartflows reopen <slug>
 ```
 
 ## Reading Canonical Task Artifacts
