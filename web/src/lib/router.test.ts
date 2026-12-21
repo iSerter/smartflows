@@ -8,6 +8,7 @@ describe('hash router parseRoute / formatRoute', () => {
       { kind: 'home', projectId: 'proj-1', runsOpen: true },
       { kind: 'runs', projectId: 'proj-1' },
       { kind: 'settings', projectId: 'proj-1', tab: 'passes' },
+      { kind: 'settings', projectId: 'proj-1', tab: 'github' },
       {
         kind: 'task',
         projectId: 'proj-1',
@@ -58,5 +59,9 @@ describe('hash router parseRoute / formatRoute', () => {
     expect(parseRoute('#/')).toBeNull()
     expect(parseRoute('#/unknown/x')).toBeNull()
     expect(parseRoute('#/p/proj/t/slug/extra/bad')).toBeNull()
+    expect(parseRoute('#/p/proj/settings?tab=nonexistent')).toEqual({
+      kind: 'settings',
+      projectId: 'proj'
+    })
   })
 })

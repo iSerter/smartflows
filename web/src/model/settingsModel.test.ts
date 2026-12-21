@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   findAgentReferences,
+  getGithubDraft,
   resetRawSlot,
+  setGithubField,
   updateRawPreset,
+  validateGithubDraft,
   validateRawJson,
   type RawConfigObject
 } from './settingsModel'
@@ -54,5 +57,27 @@ describe('settingsModel', () => {
     const good = validateRawJson('{"version": 1, "preset": "plan-deep"}')
     expect(good.ok).toBe(true)
     expect(good.value?.preset).toBe('plan-deep')
+  })
+
+  it('round-trips raw.github without clobbering unrelated keys and validates enabled actors', () => {
+    const raw: RawConfigObject = {
+      version: 1,
+      preset: 'plan-standard',
+      customKey: 'keep-me'
+    }
+    const enabled = setGithubField(raw, 'enabled', true)
+    expect(enabled.customKey).toBe('keep-me')
+    expect(enabled.github?.enabled).toBe(true)
+
+    const draft = getGithubDraft(enabled)
+    expect(draft.enabled).toBe(true)
+    const issues = validateGithubDraft(draft)
+    expect(issues.some((i) => i.path === 'github.allowedActors')).toBe(true)
+
+    const withActor = setGithubField(enabled, 'allowedActors', ['alice'])
+    const withNullSlash = setGithubField(withActor, 'triggers.slashCommand', null)
+    const validDraft = getGithubDraft(withNullSlash)
+    expect(validDraft.triggers.slashCommand).toBeNull()
+    expect(validateGithubDraft(validDraft)).toEqual([])
   })
 })

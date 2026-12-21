@@ -330,6 +330,7 @@ export function AppShell() {
                 defaultProjectId={projectData.defaultProjectId}
                 activeTask={activeTaskSummary}
                 attentionCount={attentionCount}
+                criticalAlertCount={projectData.criticalCount}
                 loadingBarVisible={projectData.refreshing || taskDetail.refreshing}
                 themePref={themePref}
                 onThemeChange={setThemePref}
@@ -382,6 +383,12 @@ export function AppShell() {
                       <HomeView
                         project={activeProject}
                         tasks={projectData.tasks}
+                        alerts={projectData.alerts}
+                        onRefreshAlerts={() => {
+                          if (activeProjectId) {
+                            void projectData.refreshAlerts(activeProjectId)
+                          }
+                        }}
                         onOpenTask={(slug) =>
                           safeNavigate({ kind: 'task', projectId: activeProjectId, slug })
                         }

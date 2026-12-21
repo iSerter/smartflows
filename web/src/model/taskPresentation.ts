@@ -1,4 +1,4 @@
-import type { TaskLifecycleBadge } from '../../../src/schemas/wireTypes'
+import type { TaskLifecycleBadge, TaskOriginWire } from '../../../src/schemas/wireTypes'
 import type { EvaluatedTaskStateDto } from '../api'
 
 export type SemanticTone = 'neutral' | 'info' | 'attention' | 'danger' | 'success' | 'human'
@@ -435,4 +435,20 @@ export function deriveLifecycleStages(state: EvaluatedTaskStateDto): StepperStag
     }
     return { id: s.id, label: s.label, status: 'upcoming' }
   })
+}
+
+export interface OriginPillInfo {
+  label: string
+  href: string
+  prHref?: string
+}
+
+export function originPill(task: { origin?: TaskOriginWire | null }): OriginPillInfo | null {
+  const origin = task.origin
+  if (!origin || origin.kind !== 'github') return null
+  return {
+    label: `Issue #${origin.issueNumber}`,
+    href: origin.issueUrl,
+    ...(origin.prUrl ? { prHref: origin.prUrl } : {})
+  }
 }

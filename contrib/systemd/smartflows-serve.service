@@ -1,0 +1,17 @@
+[Unit]
+Description=SmartFlows dev server
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=@NODE@ @SMARTFLOWS_CLI@ --repo @REPO@ serve
+Environment=PATH=@PATH@
+EnvironmentFile=-%h/.smartflows/env
+UMask=0077
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

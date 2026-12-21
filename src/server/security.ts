@@ -179,6 +179,41 @@ export function isRequestAuthenticated(c: Context, bootstrapToken: string): bool
   if (headerToken && constantTimeEquals(headerToken.trim(), bootstrapToken)) {
     return true
   }
+  const authHeader = c.req.header('authorization')
+  if (authHeader) {
+    const m = /^Bearer\s+(.+)$/i.exec(authHeader.trim())
+    if (m && constantTimeEquals(m[1]!.trim(), bootstrapToken)) {
+      return true
+    }
+  }
+  return false
+}
+
+const LOOPBACK_REMOTE_ADDRESSES = new Set([
+  '127.0.0.1',
+  '::1',
+  '::ffff:127.0.0.1'
+])
+
+/**
+ * Returns true when the request arrived directly over HTTPS, or via a local
+ * loopback reverse proxy (such as `tailscale serve`) forwarding `X-Forwarded-Proto: https`.
+ */
+export function isSecureRequest(c: Context): boolean {
+  try {
+    if (new URL(c.req.url).protocol === 'https:') {
+      return true
+    }
+  } catch {
+    /* ignore malformed url */
+  }
+  const forwardedProto = (c.req.header('x-forwarded-proto') ?? '').split(',')[0]?.trim().toLowerCase()
+  if (forwardedProto === 'https') {
+    const remoteAddress = (c.env as any)?.incoming?.socket?.remoteAddress
+    if (typeof remoteAddress === 'string' && LOOPBACK_REMOTE_ADDRESSES.has(remoteAddress)) {
+      return true
+    }
+  }
   return false
 }
 
@@ -187,6 +222,7 @@ export function issueSessionCookie(c: Context, bootstrapToken: string): void {
   setCookie(c, SESSION_COOKIE_NAME, signed, {
     httpOnly: true,
     sameSite: 'Strict',
+    secure: isSecureRequest(c),
     path: '/',
     maxAge: 30 * 24 * 3600
   })

@@ -79,3 +79,75 @@ export interface LiveRunSummaryWire {
   errorMessage?: string
   recentEvents: WireCliEvent[]
 }
+
+export type DoctorAlertSeverity = 'critical' | 'warning' | 'info'
+export type DoctorAlertSource = 'agent' | 'github' | 'server' | 'automation'
+
+export interface DoctorAlert {
+  id: string
+  severity: DoctorAlertSeverity
+  source: DoctorAlertSource
+  title: string
+  detail: string
+  remediation?: string
+  expiresAt?: string
+}
+
+export interface AlertsResponseWire {
+  alerts: DoctorAlert[]
+  generatedAt: string
+  cached: boolean
+}
+
+export type IssueStageWire =
+  | 'queued'
+  | 'claimed'
+  | 'snapshotted'
+  | 'worktree-ready'
+  | 'task-created'
+  | 'running'
+  | 'paused'
+  | 'push-blocked'
+  | 'diverged'
+  | 'closed'
+
+export interface TaskOriginWire {
+  kind: 'github'
+  issueNumber: number
+  issueUrl: string
+  prUrl?: string
+  branch: string
+  syncState?: IssueStageWire
+  syncError?: string
+}
+
+export type GithubPollerStateWire =
+  | 'disabled'
+  | 'standby'
+  | 'polling'
+  | 'backoff'
+  | 'auth-error'
+  | 'duplicate-repo'
+
+export interface GithubStatusWire {
+  projectId: string
+  state: GithubPollerStateWire
+  reason?: string
+  repo?: string
+  hostname?: string
+  lastPollAt?: string
+  nextPollAt?: string
+  queuedCount: number
+  backoffUntil?: string
+}
+
+export function alertSeverityRank(sev: DoctorAlertSeverity): number {
+  switch (sev) {
+    case 'critical':
+      return 0
+    case 'warning':
+      return 1
+    case 'info':
+      return 2
+  }
+}

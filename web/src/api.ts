@@ -1,4 +1,10 @@
-import type { LiveRunSummaryWire, TaskLifecycleBadge } from '../../src/schemas/wireTypes'
+import type {
+  AlertsResponseWire,
+  GithubStatusWire,
+  LiveRunSummaryWire,
+  TaskLifecycleBadge,
+  TaskOriginWire
+} from '../../src/schemas/wireTypes'
 import { runBootstrapSession } from './lib/bootstrap'
 
 export interface ProjectEntry {
@@ -72,6 +78,7 @@ export interface TaskSummaryItem {
   slug: string
   manifest: any
   state: EvaluatedTaskStateDto
+  origin?: TaskOriginWire
 }
 
 export interface FullTaskDetail {
@@ -79,6 +86,7 @@ export interface FullTaskDetail {
   config: any
   manifest: any
   state: EvaluatedTaskStateDto
+  origin?: TaskOriginWire
   documents: {
     briefMarkdown: string
     masterPlanMarkdown: string | null
@@ -111,10 +119,27 @@ export interface BatchCostPreviewDto {
   notes: string[]
 }
 
+export interface ConfigValidationIssue {
+  path: string
+  message: string
+}
+
 export interface ApiError extends Error {
   status?: number
   code?: string
   currentSha256?: string | null
+  issues?: ConfigValidationIssue[]
+}
+
+export class ConfigValidationError extends Error implements ApiError {
+  status = 400
+  issues: ConfigValidationIssue[]
+
+  constructor(message: string, issues: ConfigValidationIssue[]) {
+    super(message)
+    this.name = 'ConfigValidationError'
+    this.issues = issues
+  }
 }
 
 let unauthorizedHandler: (() => void) | null = null
@@ -141,6 +166,12 @@ async function apiFetch<T = any>(
     unauthorizedHandler()
   }
   if (!res.ok || data?.ok === false) {
+    if (res.status === 400 && Array.isArray(data?.issues)) {
+      throw new ConfigValidationError(
+        data?.error ?? 'Configuration validation failed',
+        data.issues
+      )
+    }
     const err = new Error(data?.error ?? `HTTP ${res.status}`) as ApiError
     err.status = res.status
     if (typeof data?.code === 'string') err.code = data.code
@@ -346,10 +377,56 @@ export async function cancelLiveRun(agentRunId: string): Promise<{ cancelled: bo
 
 export async function fetchDoctor(
   projectId?: string,
-  signal?: AbortSignal
+  signalOrOpts?: AbortSignal | { signal?: AbortSignal; usage?: boolean }
 ): Promise<{ report: any }> {
-  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
+  const signal =
+    signalOrOpts && 'aborted' in signalOrOpts ? signalOrOpts : signalOrOpts?.signal
+  const usage =
+    signalOrOpts && !('aborted' in signalOrOpts) ? signalOrOpts.usage : undefined
+  const params = new URLSearchParams()
+  if (projectId) params.set('projectId', projectId)
+  if (usage === false) params.set('usage', 'false')
+  const qs = params.toString() ? `?${params.toString()}` : ''
   return apiFetch(`/api/doctor${qs}`, { signal })
+}
+
+export async function fetchAlerts(
+  projectId?: string,
+  opts?: { refresh?: boolean; signal?: AbortSignal }
+): Promise<AlertsResponseWire> {
+  const params = new URLSearchParams()
+  if (projectId) params.set('projectId', projectId)
+  if (opts?.refresh) params.set('refresh', '1')
+  const qs = params.toString() ? `?${params.toString()}` : ''
+  return apiFetch(`/api/alerts${qs}`, { signal: opts?.signal })
+}
+
+export async function fetchGithubStatus(
+  projectId?: string,
+  signal?: AbortSignal
+): Promise<GithubStatusWire> {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
+  return apiFetch(`/api/github/status${qs}`, { signal })
+}
+
+export async function retryGithubSync(
+  projectId: string,
+  slug: string
+): Promise<{ ok: boolean; queued?: boolean }> {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
+  return apiFetch(`/api/github/tasks/${encodeURIComponent(slug)}/sync${qs}`, {
+    method: 'POST'
+  })
+}
+
+export async function removeGithubTask(
+  projectId: string,
+  slug: string
+): Promise<{ ok: boolean; removed?: boolean }> {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
+  return apiFetch(`/api/github/tasks/${encodeURIComponent(slug)}${qs}`, {
+    method: 'DELETE'
+  })
 }
 
 export async function fetchConfig(

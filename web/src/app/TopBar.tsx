@@ -14,6 +14,7 @@ export function TopBar({
   defaultProjectId,
   activeTask,
   attentionCount,
+  criticalAlertCount = 0,
   loadingBarVisible,
   themePref,
   onThemeChange,
@@ -33,6 +34,7 @@ export function TopBar({
   defaultProjectId: string
   activeTask?: TaskSummaryItem
   attentionCount: number
+  criticalAlertCount?: number
   loadingBarVisible: boolean
   themePref: ThemePreference
   onThemeChange: (next: ThemePreference) => void
@@ -70,6 +72,7 @@ export function TopBar({
           ? 'Connecting…'
           : 'Offline'
 
+  const totalAttentionCount = attentionCount + criticalAlertCount
   const taskPres = activeTask ? getBadgePresentation(activeTask.state.badge) : null
 
   return (
@@ -115,14 +118,25 @@ export function TopBar({
 
         {/* Right: Attention pill + SSE + Runs button + Inspector toggle + ThemeSwitcher */}
         <div className="flex shrink-0 items-center gap-2.5">
-          {attentionCount > 0 && (
+          {totalAttentionCount > 0 && (
             <button
               type="button"
               onClick={onNavigateHome}
-              className="hidden md:inline-flex items-center gap-2 rounded-full bg-attention-bg px-3.5 py-1.5 text-xs font-medium text-attention-fg hover:opacity-90 cursor-pointer"
+              className={cn(
+                'hidden md:inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-medium hover:opacity-90 cursor-pointer',
+                criticalAlertCount > 0
+                  ? 'bg-danger-bg text-danger-fg'
+                  : 'bg-attention-bg text-attention-fg'
+              )}
             >
-              <span className="h-2 w-2 rounded-full bg-attention-border" aria-hidden="true" />
-              <span className="tabular-nums">{attentionCount} need you</span>
+              <span
+                className={cn(
+                  'h-2 w-2 rounded-full',
+                  criticalAlertCount > 0 ? 'bg-danger-border' : 'bg-attention-border'
+                )}
+                aria-hidden="true"
+              />
+              <span className="tabular-nums">{totalAttentionCount} need you</span>
             </button>
           )}
 

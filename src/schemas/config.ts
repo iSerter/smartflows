@@ -120,6 +120,40 @@ export const ServerConfigSchema = z.object({
 })
 export type ServerConfig = z.infer<typeof ServerConfigSchema>
 
+export const GithubTriggersSchema = z.object({
+  label: z.string().min(1).nullable(),
+  slashCommand: z.string().min(1).nullable()
+})
+export type GithubTriggersConfig = z.infer<typeof GithubTriggersSchema>
+
+/**
+ * Plain `z.object` (no `superRefine` / `ZodEffects`) so `.partial()` works in Zod 3.
+ * Runtime & save-time safety invariants live in `src/schemas/githubSafety.ts`.
+ */
+export const GithubConfigBaseSchema = z.object({
+  enabled: z.boolean(),
+  repo: z.string().min(1).nullable(),
+  remote: z.string().min(1),
+  baseBranch: z.string().min(1).nullable(),
+  pollIntervalSeconds: z.number().int().min(30),
+  triggers: GithubTriggersSchema,
+  allowedActors: z.array(z.string().min(1)),
+  requireAllowlistedAuthor: z.boolean(),
+  pollerHosts: z.array(z.string().min(1)),
+  maxIntakesPerHour: z.number().int().min(1),
+  maxConcurrentIssueTasks: z.number().int().min(1),
+  branchPrefix: z.string().min(1),
+  createDraftPr: z.boolean(),
+  workbenchBaseUrl: z.string().min(1).nullable(),
+  preset: PresetNameSchema.nullable()
+})
+export type GithubConfig = z.infer<typeof GithubConfigBaseSchema>
+
+export const RawGithubConfigSchema = GithubConfigBaseSchema.partial().extend({
+  triggers: GithubTriggersSchema.partial().optional()
+})
+export type RawGithubConfig = z.infer<typeof RawGithubConfigSchema>
+
 /**
  * User-authored `smartflows.json` input schema. Any omitted top-level slot falls
  * back to the selected `preset` template; any provided `planning.<slot>` replaces
@@ -136,7 +170,8 @@ export const RawSmartFlowsConfigSchema = z.object({
   concurrency: ConcurrencyConfigSchema.partial().optional(),
   git: GitConfigSchema.partial().optional(),
   safety: SafetyConfigSchema.partial().optional(),
-  server: ServerConfigSchema.partial().optional()
+  server: ServerConfigSchema.partial().optional(),
+  github: RawGithubConfigSchema.optional()
 })
 export type RawSmartFlowsConfig = z.infer<typeof RawSmartFlowsConfigSchema>
 
@@ -151,6 +186,7 @@ export const EffectiveSmartFlowsConfigSchema = z.object({
   concurrency: ConcurrencyConfigSchema,
   git: GitConfigSchema,
   safety: SafetyConfigSchema,
-  server: ServerConfigSchema
+  server: ServerConfigSchema,
+  github: GithubConfigBaseSchema
 })
 export type EffectiveSmartFlowsConfig = z.infer<typeof EffectiveSmartFlowsConfigSchema>

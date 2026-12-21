@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { serve } from '@hono/node-server'
@@ -6,18 +7,32 @@ import type { CliAgentRegistry, CliEvent } from '@iserter/cli-agents'
 import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import {
+  ConfigValidationError,
   loadProjectConfig,
   previewBatchCost,
   saveProjectConfig
 } from '../engine/configLoader'
+import type { GitExecSync } from '../engine/gitPolicy'
+import type { HeadlessProbeResult } from '../engine/headless'
 import { reapStaleInFlightRuns } from '../engine/locks'
 import { pruneOrphanedSnapshots } from '../engine/snapshots'
-import { getSmartFlowsHomeDir, readJsonIfExists } from '../engine/utils'
+import {
+  indexPath as getWorktreeIndexPath,
+  validateIndex,
+  type GitAsyncRunner
+} from '../engine/taskWorktrees'
+import { computeRepoId, getSmartFlowsHomeDir, readJsonIfExists } from '../engine/utils'
 import {
   CasConflictError,
   SmartFlowsEngine,
   type SmartFlowsLiveEvent
 } from '../engine/workflows'
+import {
+  createGithubManagerIfNeeded,
+  type GithubPollerManager,
+  type GithubPollerManagerOptions
+} from '../github/manager'
+import type { GhAuthStatus, GhTransport } from '../github/types'
 import {
   ClarificationsArtifactSchema,
   ContextArtifactSchema,
@@ -30,6 +45,7 @@ import {
 } from '../schemas/artifacts'
 import type { PresetName } from '../schemas/config'
 import { BUILTIN_PRESETS, resolveEffectiveConfig } from '../schemas/presets'
+import { registerGithubRoutes } from './githubRoutes'
 import { ProjectsRegistry } from './projectsRegistry'
 import {
   buildAllowedHostSet,
@@ -69,6 +85,15 @@ export interface CreateSmartFlowsAppOptions {
   lockDir?: string
   workRootDir?: string
   staticWebDir?: string
+  /** Optional injections for deterministic testing (M4A / M4B). */
+  githubTransportFactory?: () => GhTransport
+  githubManagerFactory?: (opts: GithubPollerManagerOptions) => GithubPollerManager | null
+  hostname?: string
+  clock?: () => number
+  gitAsync?: GitAsyncRunner
+  gitSync?: GitExecSync
+  ghAuthProbe?: () => Promise<GhAuthStatus>
+  headlessProbe?: () => Promise<HeadlessProbeResult>
 }
 
 export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
@@ -84,10 +109,16 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   const engines = new Map<string, SmartFlowsEngine>()
   const liveRuns = new Map<string, LiveAgentRunSummary>()
   const sseSubscribers = new Set<(event: SmartFlowsLiveEvent & { projectId: string }) => void>()
+  const broadcastListeners = new Set<(event: SmartFlowsLiveEvent & { projectId: string }) => void>()
   const shutdownAbort = new AbortController()
   const activeSseClosers = new Set<() => void>()
 
-  const shutdown = (): void => {
+  let githubManager: GithubPollerManager | null = null
+
+  const shutdown = async (): Promise<void> => {
+    if (githubManager) {
+      await githubManager.stopAll().catch(() => {})
+    }
     if (!shutdownAbort.signal.aborted) {
       shutdownAbort.abort()
     }
@@ -100,6 +131,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     }
     activeSseClosers.clear()
     sseSubscribers.clear()
+    broadcastListeners.clear()
     for (const eng of engines.values()) {
       eng.cancelAllRuns()
     }
@@ -140,6 +172,13 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     }
 
     const enriched = { ...ev, projectId }
+    for (const listener of broadcastListeners) {
+      try {
+        listener(enriched)
+      } catch {
+        /* ignore listener failure */
+      }
+    }
     for (const sub of sseSubscribers) {
       try {
         sub(enriched)
@@ -166,6 +205,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     if (!engine) {
       engine = new SmartFlowsEngine({
         repoRoot: entry.path,
+        homeDir,
         registry: opts.registry,
         lockDir: opts.lockDir ?? path.join(homeDir, 'locks'),
         workRootDir: opts.workRootDir ?? path.join(homeDir, 'work'),
@@ -176,13 +216,58 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     return { projectId: entry.id, engine }
   }
 
-  // Startup cleanup: prune orphaned worktrees and stale in-flight runs across registered repos
+  const ensureGithubManager = (): GithubPollerManager | null => {
+    if (githubManager) return githubManager
+    const factory = opts.githubManagerFactory ?? createGithubManagerIfNeeded
+    const managerOpts: GithubPollerManagerOptions = {
+      homeDir,
+      getEngineForProject: (pid) => getEngineForProject(pid),
+      listProjects: () => projectsRegistry.list(),
+      transportFactory: opts.githubTransportFactory,
+      hostname: opts.hostname ?? os.hostname(),
+      clock: opts.clock,
+      workbenchDefaultBaseUrl: () => `http://${host}:${port}`,
+      gitAsync: opts.gitAsync,
+      gitSync: opts.gitSync
+    }
+    // Only invoke the custom/default factory when at least one project is effectively enabled
+    const hasEnabled = projectsRegistry.list().some((p) => {
+      try {
+        return loadProjectConfig(p.path).effective.github.enabled
+      } catch {
+        return false
+      }
+    })
+    if (!hasEnabled) return null
+    githubManager = factory(managerOpts)
+    if (githubManager) {
+      const boundMgr = githubManager
+      broadcastListeners.add((ev) => boundMgr.onBroadcast(ev))
+    }
+    return githubManager
+  }
+
+  // Startup cleanup: prune orphaned worktrees (primary + indexed GitHub worktrees) and stale in-flight runs
+  const effectiveWorkRoot = opts.workRootDir ?? path.join(homeDir, 'work')
   for (const proj of projectsRegistry.list()) {
-    pruneOrphanedSnapshots(proj.path, opts.workRootDir ?? path.join(homeDir, 'work'))
+    pruneOrphanedSnapshots(proj.path, effectiveWorkRoot)
+    const parentRepoId = computeRepoId(proj.path)
+    if (fs.existsSync(getWorktreeIndexPath(homeDir, parentRepoId))) {
+      const validated = validateIndex({ homeDir, parentRepoId })
+      for (const wtEntry of validated.valid) {
+        pruneOrphanedSnapshots(wtEntry.worktreeDir, effectiveWorkRoot)
+      }
+    }
     const { engine } = getEngineForProject(proj.id)
     for (const slug of engine.listTaskSlugs()) {
       void reapStaleInFlightRuns(engine.getTaskDir(slug)).catch(() => {})
     }
+  }
+
+  // Lazily start GitHub poller manager ONLY if at least one project is effectively enabled
+  const bootManager = ensureGithubManager()
+  if (bootManager) {
+    void bootManager.reconcileAll().catch(() => {})
   }
 
   const app = new Hono()
@@ -190,6 +275,20 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   // Global security guard: Host (DNS rebinding) + Origin (browser CSRF)
   app.use('*', createHostAndOriginGuard({ allowedHosts }))
   app.use('/api/*', createApiAuthMiddleware(bootstrapToken))
+
+  // M4A / M4B routes (/api/alerts, /api/github/status, /api/github/trigger, task sync/remove)
+  const { invalidateAlertsCache } = registerGithubRoutes(app, {
+    homeDir,
+    hostname: opts.hostname,
+    registry: opts.registry,
+    projectsRegistry,
+    getEngineForProject,
+    getGithubManager: () => githubManager,
+    clock: opts.clock,
+    ghAuthProbe: opts.ghAuthProbe,
+    headlessProbe: opts.headlessProbe,
+    gitAsync: opts.gitAsync
+  })
 
   // ── Public Health & Session Bootstrap ───────────────────────────────
   app.get('/api/health', (c) => {
@@ -227,13 +326,17 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     try {
       const body = (await c.req.json()) as { path: string; name?: string }
       const entry = projectsRegistry.register(body.path, body.name)
+      const mgr = ensureGithubManager()
+      if (mgr) {
+        await mgr.reconcileProject(entry.id)
+      }
       return c.json({ ok: true, project: entry })
     } catch (err: any) {
       return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
     }
   })
 
-  app.delete('/api/projects/:id', (c) => {
+  app.delete('/api/projects/:id', async (c) => {
     const id = c.req.param('id')
     if (id === defaultProject.id) {
       return c.json(
@@ -244,6 +347,10 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     const removed = projectsRegistry.remove(id)
     if (removed) {
       engines.delete(id)
+      invalidateAlertsCache(id)
+      if (githubManager) {
+        await githubManager.removeProject(id)
+      }
     }
     return c.json({ ok: true, removed })
   })
@@ -284,10 +391,15 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   app.put('/api/config', async (c) => {
     try {
       const projectId = c.req.query('projectId')
-      const { engine } = getEngineForProject(projectId)
+      const { engine, projectId: resolvedProjectId } = getEngineForProject(projectId)
       const body = (await c.req.json()) as { config: unknown }
       const saved = saveProjectConfig(engine.repoRoot, body.config ?? body)
       const reloaded = loadProjectConfig(engine.repoRoot)
+      invalidateAlertsCache(resolvedProjectId)
+      const mgr = ensureGithubManager()
+      if (mgr) {
+        await mgr.reconcileProject(resolvedProjectId)
+      }
       return c.json({
         ok: true,
         configPath: saved.configPath,
@@ -295,6 +407,16 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         effective: saved.effective
       })
     } catch (err: any) {
+      if (err instanceof ConfigValidationError) {
+        return c.json(
+          {
+            ok: false,
+            error: err.message,
+            issues: err.issues
+          },
+          400
+        )
+      }
       return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
     }
   })
@@ -306,8 +428,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       const slugs = engine.listTaskSlugs()
       const tasks = await Promise.all(
         slugs.map(async (slug) => {
-          const { manifest, state } = await engine.getTaskStatus(slug)
-          return { slug, manifest, state }
+          const { manifest, state, origin } = await engine.getTaskStatus(slug)
+          return { slug, manifest, state, ...(origin ? { origin } : {}) }
         })
       )
       return c.json({ ok: true, projectId, tasks })
@@ -341,7 +463,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     try {
       const slug = c.req.param('slug')
       const { engine, projectId } = getEngineForProject(c.req.query('projectId'))
-      const { manifest, state, taskDir, config } = await engine.getTaskStatus(slug)
+      const { manifest, state, taskDir, config, origin } = await engine.getTaskStatus(slug)
 
       const readTextOpt = (rel?: string): string | null => {
         if (!rel) return null
@@ -409,6 +531,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         config,
         manifest,
         state,
+        ...(origin ? { origin } : {}),
         documents: {
           briefMarkdown,
           masterPlanMarkdown,
@@ -902,6 +1025,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     port,
     projectsRegistry,
     getEngineForProject,
+    getGithubManager: () => githubManager,
     shutdown
   }
 }
@@ -911,6 +1035,7 @@ export interface RunningSmartFlowsServer {
   port: number
   bootstrapToken: string
   bootstrapUrl: string
+  getGithubManager: () => GithubPollerManager | null
   close(): Promise<void>
 }
 
@@ -941,9 +1066,10 @@ export async function startSmartFlowsServer(
           port: actualPort,
           bootstrapToken: created.bootstrapToken,
           bootstrapUrl,
-          close: () =>
-            new Promise<void>((resClose) => {
-              created.shutdown()
+          getGithubManager: created.getGithubManager,
+          close: async () => {
+            await created.shutdown()
+            await new Promise<void>((resClose) => {
               let settled = false
               const finish = (): void => {
                 if (settled) return
@@ -959,6 +1085,7 @@ export async function startSmartFlowsServer(
               ;(server as any).closeIdleConnections?.()
               ;(server as any).closeAllConnections?.()
             })
+          }
         })
       }
     )

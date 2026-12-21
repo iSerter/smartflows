@@ -1,19 +1,32 @@
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   FolderPlus,
+  GitPullRequest,
   MoreHorizontal,
   Plus,
+  RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   XCircle
 } from 'lucide-react'
 import React from 'react'
+import type { DoctorAlert } from '../../../../src/schemas/wireTypes'
 import type { ProjectEntry, TaskSummaryItem } from '../../api'
 import { formatRelativeTime } from '../../lib/format'
 import {
+  alertPresentation,
+  doctorLink,
+  sortAlerts
+} from '../../model/alertsModel'
+import {
   deriveNextAction,
-  getBadgePresentation
+  getBadgePresentation,
+  originPill
 } from '../../model/taskPresentation'
 import {
   Button,
@@ -22,12 +35,15 @@ import {
   MenuItem,
   MenuRoot,
   MenuTrigger,
-  StatusPill
+  StatusPill,
+  pushToast
 } from '../../ui'
 
 export function HomeView({
   project,
   tasks,
+  alerts = [],
+  onRefreshAlerts,
   onOpenTask,
   onOpenClarify,
   onOpenNewTask,
@@ -37,6 +53,8 @@ export function HomeView({
 }: {
   project: ProjectEntry | undefined
   tasks: TaskSummaryItem[]
+  alerts?: DoctorAlert[]
+  onRefreshAlerts?: () => void
   onOpenTask: (slug: string) => void
   onOpenClarify: (slug: string) => void
   onOpenNewTask: () => void
@@ -45,6 +63,46 @@ export function HomeView({
   onResolveTask?: (slug: string, action: 'complete' | 'cancel' | 'reopen') => void
 }) {
   const attentionTasks = tasks.filter((t) => getBadgePresentation(t.state.badge).needsHumanAttention)
+  const sortedAlerts = sortAlerts(alerts)
+
+  const copyRemediation = (cmd: string) => {
+    void navigator.clipboard?.writeText(cmd).then(() => {
+      pushToast({ title: 'Copied remediation command', tone: 'info' })
+    })
+  }
+
+  const renderOriginPills = (item: TaskSummaryItem) => {
+    const pill = originPill(item)
+    if (!pill) return null
+    return (
+      <>
+        {pill.href ? (
+          <a
+            href={pill.href}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 rounded-full border border-hairline bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-fg-secondary hover:text-accent-link"
+          >
+            <span>{pill.label}</span>
+            <ExternalLink className="h-3 w-3" />
+          </a>
+        ) : (
+          <StatusPill label={pill.label} tone="info" />
+        )}
+        {pill.prHref && (
+          <a
+            href={pill.prHref}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 rounded-full border border-info-border/35 bg-info-bg/70 px-2 py-0.5 text-[11px] font-medium text-info-fg hover:opacity-90"
+          >
+            <GitPullRequest className="h-3 w-3" />
+            <span>Draft PR</span>
+          </a>
+        )}
+      </>
+    )
+  }
 
   const handleCardCta = (item: TaskSummaryItem) => {
     const next = deriveNextAction(item.state, item.manifest)
@@ -120,6 +178,101 @@ export function HomeView({
         </Button>
       </div>
 
+      {/* System health strip (above Needs your attention) */}
+      <section aria-label="System health">
+        {sortedAlerts.length === 0 ? (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-hairline bg-surface px-4 py-2.5 text-xs text-fg-secondary">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-success-fg" />
+              <span className="font-medium text-fg">All systems healthy</span>
+            </div>
+            <div className="flex items-center gap-2">
+              {onRefreshAlerts && (
+                <button
+                  type="button"
+                  onClick={onRefreshAlerts}
+                  className="inline-flex items-center gap-1 text-fg-muted hover:text-fg cursor-pointer"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Refresh</span>
+                </button>
+              )}
+              {project && (
+                <a
+                  href={doctorLink(project.id)}
+                  className="font-medium text-accent-link hover:underline"
+                >
+                  View in Doctor
+                </a>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-attention-border/40 bg-surface p-4 space-y-3 shadow-sf-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-fg">
+                <AlertTriangle className="h-4 w-4 text-attention-fg" />
+                <span>System health ({sortedAlerts.length})</span>
+              </div>
+              <div className="flex items-center gap-3 text-xs">
+                {onRefreshAlerts && (
+                  <button
+                    type="button"
+                    onClick={onRefreshAlerts}
+                    className="inline-flex items-center gap-1 text-fg-muted hover:text-fg cursor-pointer"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>Refresh</span>
+                  </button>
+                )}
+                {project && (
+                  <a
+                    href={doctorLink(project.id)}
+                    className="font-medium text-accent-link hover:underline"
+                  >
+                    View in Doctor
+                  </a>
+                )}
+              </div>
+            </div>
+            <div className="space-y-2">
+              {sortedAlerts.map((alert) => {
+                const pres = alertPresentation(alert.severity)
+                return (
+                  <div
+                    key={alert.id}
+                    className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-hairline bg-canvas px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusPill label={pres.label} tone={pres.tone} />
+                        <span className="font-semibold text-fg">{alert.title}</span>
+                      </div>
+                      <p className="text-fg-secondary">{alert.detail}</p>
+                      {alert.remediation && (
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <code className="rounded bg-surface-subtle px-2 py-0.5 font-mono text-[11px] text-fg">
+                            {alert.remediation}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => copyRemediation(alert.remediation!)}
+                            className="inline-flex items-center gap-1 text-[11px] text-fg-muted hover:text-fg cursor-pointer"
+                          >
+                            <Copy className="h-3 w-3" />
+                            <span>Copy</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Empty state */}
       {tasks.length === 0 ? (
         <EmptyState
@@ -152,13 +305,16 @@ export function HomeView({
                     >
                       <div className="space-y-2.5">
                         <div className="flex items-center justify-between gap-3">
-                          <button
-                            type="button"
-                            onClick={() => onOpenTask(item.slug)}
-                            className="text-base font-semibold tracking-tight text-fg hover:text-accent-link truncate cursor-pointer"
-                          >
-                            {item.slug}
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => onOpenTask(item.slug)}
+                              className="text-base font-semibold tracking-tight text-fg hover:text-accent-link truncate cursor-pointer"
+                            >
+                              {item.slug}
+                            </button>
+                            {renderOriginPills(item)}
+                          </div>
                           <StatusPill label={pres.label} tone={pres.tone} />
                         </div>
                         <p className="text-sm text-fg-secondary leading-relaxed">
@@ -218,6 +374,7 @@ export function HomeView({
                           tone={pres.tone}
                           pulse={item.state.badge === 'RUNNING'}
                         />
+                        {renderOriginPills(item)}
                         {item.state.hasStaleArtifacts && (
                           <StatusPill label="Brief changed" tone="attention" />
                         )}

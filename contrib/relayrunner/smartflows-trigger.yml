@@ -1,0 +1,47 @@
+# Illustrative example ONLY — verify exact RelayRunner configuration keys upstream
+# before enabling in your repository.
+#
+# SmartFlows does NOT require any GitHub Actions workflow when using the built-in
+# outbound ETag poller. Use EITHER the built-in poller OR RelayRunner dispatch per repo.
+#
+# Routing note:
+# - Configure RelayRunner to prefer your primary MacBook self-hosted runner first
+#   and fall back to your always-on Linux dev server self-hosted runner second.
+# - GitHub-hosted cloud fallback is explicitly DISABLED. Never run SmartFlows on
+#   cloud runners; subscription CLIs must stay on your own hosts.
+#
+# `smartflows trigger` exit codes:
+#   0 = queued or deduplicated (success)
+#   2 = local smartflows serve offline or server.token missing (retry on fallback host)
+#   3 = rejected by allowlist / policy or GitHub automation disabled (do not retry)
+#   1 = unexpected error
+
+name: SmartFlows Trigger (Illustrative RelayRunner Example)
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  dispatch-smartflows:
+    runs-on: [self-hosted, smartflows]
+    if: >-
+      (github.event_name == 'issues' && github.event.label.name == 'smartflows:plan') ||
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request && contains(github.event.comment.body, '/smartflows plan'))
+    steps:
+      - name: Notify local SmartFlows server
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+        run: |
+          if [ -n "${COMMENT_ID}" ]; then
+            smartflows trigger --issue "${ISSUE_NUMBER}" --comment-id "${COMMENT_ID}"
+          else
+            smartflows trigger --issue "${ISSUE_NUMBER}"
+          fi

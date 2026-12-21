@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { DoctorAlert } from '../../../src/schemas/wireTypes'
 import {
+  fetchAlerts,
   fetchConfig,
   fetchProjects,
   fetchTasks,
   type ProjectEntry,
   type TaskSummaryItem
 } from '../api'
+import { sortAlerts, summarizeAlerts } from '../model/alertsModel'
 
 export interface ProjectDataState {
   projects: ProjectEntry[]
@@ -14,6 +17,8 @@ export interface ProjectDataState {
   tasks: TaskSummaryItem[]
   config: any | null
   rawConfig: any | null
+  alerts: DoctorAlert[]
+  criticalCount: number
   loading: boolean
   refreshing: boolean
   error: string | null
@@ -28,6 +33,7 @@ export function useProjectData(authReady: boolean, activeProjectId: string) {
   const [tasks, setTasks] = useState<TaskSummaryItem[]>([])
   const [config, setConfig] = useState<any | null>(null)
   const [rawConfig, setRawConfig] = useState<any | null>(null)
+  const [alerts, setAlerts] = useState<DoctorAlert[]>([])
   const [loading, setLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -61,15 +67,27 @@ export function useProjectData(authReady: boolean, activeProjectId: string) {
       }
 
       try {
-        const [tasksRes, cfgRes] = await Promise.all([
+        // Alerts load in parallel and MUST never block task rendering if /api/alerts fails
+        const alertsPromise = fetchAlerts(projectId, { signal: ac.signal })
+          .then((res) => sortAlerts(res.alerts ?? []))
+          .catch((err) => {
+            if (!ac.signal.aborted) {
+              console.warn('Alerts fetch failed (non-blocking):', err)
+            }
+            return [] as DoctorAlert[]
+          })
+
+        const [tasksRes, cfgRes, nextAlerts] = await Promise.all([
           fetchTasks(projectId, ac.signal),
-          fetchConfig(projectId, ac.signal)
+          fetchConfig(projectId, ac.signal),
+          alertsPromise
         ])
         if (ac.signal.aborted || seq !== seqRef.current) return
         committedProjectRef.current = projectId
         setTasks(tasksRes.tasks)
         setConfig(cfgRes.effective)
         setRawConfig(cfgRes.raw)
+        setAlerts(nextAlerts)
         setError(null)
         setProjectUnavailable(false)
       } catch (err: any) {
@@ -102,6 +120,18 @@ export function useProjectData(authReady: boolean, activeProjectId: string) {
     }
   }, [authReady, activeProjectId, refreshProjectData])
 
+  const refreshAlerts = useCallback(async (projectId: string) => {
+    if (!projectId) return
+    try {
+      const res = await fetchAlerts(projectId, { refresh: true })
+      setAlerts(sortAlerts(res.alerts ?? []))
+    } catch (err) {
+      console.warn('Manual alerts refresh failed:', err)
+    }
+  }, [])
+
+  const criticalCount = summarizeAlerts(alerts).critical
+
   return {
     projects,
     defaultProjectId,
@@ -109,11 +139,14 @@ export function useProjectData(authReady: boolean, activeProjectId: string) {
     tasks,
     config,
     rawConfig,
+    alerts,
+    criticalCount,
     loading,
     refreshing,
     error,
     projectUnavailable,
     refreshProjects,
-    refreshProjectData
+    refreshProjectData,
+    refreshAlerts
   }
 }

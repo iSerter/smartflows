@@ -1,3 +1,51 @@
+import {
+  validateGithubSafety,
+  type GithubConfigLike,
+  type GithubSafetyIssue
+} from '../../../src/schemas/githubSafety'
+
+export interface RawGithubConfigObject {
+  enabled?: boolean
+  repo?: string | null
+  remote?: string
+  baseBranch?: string | null
+  pollIntervalSeconds?: number
+  triggers?: {
+    label?: string | null
+    slashCommand?: string | null
+  }
+  allowedActors?: string[]
+  requireAllowlistedAuthor?: boolean
+  pollerHosts?: string[]
+  maxIntakesPerHour?: number
+  maxConcurrentIssueTasks?: number
+  branchPrefix?: string
+  createDraftPr?: boolean
+  workbenchBaseUrl?: string | null
+  preset?: string | null
+}
+
+export const DEFAULT_GITHUB_CONFIG: GithubConfigLike = {
+  enabled: false,
+  repo: null,
+  remote: 'origin',
+  baseBranch: null,
+  pollIntervalSeconds: 60,
+  triggers: {
+    label: 'smartflows:plan',
+    slashCommand: '/smartflows plan'
+  },
+  allowedActors: [],
+  requireAllowlistedAuthor: true,
+  pollerHosts: [],
+  maxIntakesPerHour: 4,
+  maxConcurrentIssueTasks: 1,
+  branchPrefix: 'smartflows/',
+  createDraftPr: true,
+  workbenchBaseUrl: null,
+  preset: null
+}
+
 export interface RawConfigObject {
   $schema?: string
   version?: 1
@@ -43,6 +91,7 @@ export interface RawConfigObject {
     port?: number
     allowedHosts?: string[]
   }
+  github?: RawGithubConfigObject
   [k: string]: unknown
 }
 
@@ -106,6 +155,7 @@ export function resetRawSlot(
     | 'concurrency'
     | 'git'
     | 'safety'
+    | 'github'
     | 'planning.clarify'
     | 'planning.suggestions'
     | 'planning.crossReview'
@@ -155,8 +205,61 @@ export function computePreviewEffective(
     concurrency: { ...(preset.concurrency ?? {}), ...(raw.concurrency ?? {}) },
     git: { ...(preset.git ?? {}), ...(raw.git ?? {}) },
     safety: { ...(preset.safety ?? {}), ...(raw.safety ?? {}) },
-    server: { ...(preset.server ?? {}), ...(raw.server ?? {}) }
+    server: { ...(preset.server ?? {}), ...(raw.server ?? {}) },
+    github: getGithubDraft(raw, preset.github)
   }
+}
+
+export function getGithubDraft(
+  raw: RawConfigObject,
+  presetGithub?: Partial<GithubConfigLike>
+): GithubConfigLike {
+  const base: GithubConfigLike = {
+    ...DEFAULT_GITHUB_CONFIG,
+    ...(presetGithub ?? {}),
+    triggers: {
+      ...DEFAULT_GITHUB_CONFIG.triggers,
+      ...(presetGithub?.triggers ?? {})
+    }
+  }
+  const override = raw.github
+  if (!override) return structuredClone(base)
+  return {
+    ...base,
+    ...override,
+    triggers: {
+      label:
+        override.triggers && 'label' in override.triggers
+          ? override.triggers.label ?? null
+          : base.triggers.label,
+      slashCommand:
+        override.triggers && 'slashCommand' in override.triggers
+          ? override.triggers.slashCommand ?? null
+          : base.triggers.slashCommand
+    }
+  }
+}
+
+export function setGithubField(
+  raw: RawConfigObject,
+  fieldPath: string,
+  value: unknown
+): RawConfigObject {
+  const next = structuredClone(raw)
+  const gh: Record<string, any> = next.github ? { ...next.github } : {}
+  if (fieldPath.startsWith('triggers.')) {
+    const key = fieldPath.slice('triggers.'.length)
+    gh.triggers = { ...(gh.triggers ?? {}), [key]: value }
+  } else {
+    gh[fieldPath] = value
+  }
+  next.github = gh as RawGithubConfigObject
+  return next
+}
+
+export function validateGithubDraft(draft: GithubConfigLike): GithubSafetyIssue[] {
+  const res = validateGithubSafety(draft)
+  return res.ok ? [] : res.issues
 }
 
 /**

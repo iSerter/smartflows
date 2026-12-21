@@ -76,6 +76,26 @@ const BASE_SHARED = {
   server: {
     host: '127.0.0.1',
     port: 4317
+  },
+  github: {
+    enabled: false,
+    repo: null,
+    remote: 'origin',
+    baseBranch: null,
+    pollIntervalSeconds: 60,
+    triggers: {
+      label: 'smartflows:plan',
+      slashCommand: '/smartflows plan'
+    },
+    allowedActors: [],
+    requireAllowlistedAuthor: true,
+    pollerHosts: [],
+    maxIntakesPerHour: 4,
+    maxConcurrentIssueTasks: 1,
+    branchPrefix: 'smartflows/',
+    createDraftPr: true,
+    workbenchBaseUrl: null,
+    preset: null
   }
 }
 
@@ -298,6 +318,20 @@ export function resolveEffectiveConfig(rawInput?: unknown): EffectiveSmartFlowsC
     server: {
       ...preset.server,
       ...(raw.server ?? {})
+    },
+    github: {
+      ...preset.github,
+      ...(raw.github ?? {}),
+      triggers: {
+        label:
+          raw.github?.triggers && 'label' in raw.github.triggers
+            ? raw.github.triggers.label ?? null
+            : preset.github.triggers.label,
+        slashCommand:
+          raw.github?.triggers && 'slashCommand' in raw.github.triggers
+            ? raw.github.triggers.slashCommand ?? null
+            : preset.github.triggers.slashCommand
+      }
     }
   }
 

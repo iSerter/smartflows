@@ -86,15 +86,19 @@ smartflows/
 │   │   ├── configLoader.ts            # Config persistence, `doctor` health, batch cost preview
 │   │   └── workflows.ts               # SmartFlowsEngine orchestrating all task lifecycle commands
 │   ├── cli/
-│   │   ├── bin.ts                     # Commander CLI, --detach worker spawn, exit-42 gates
-│   │   ├── serverClient.ts            # Single-runner HTTP delegation to `smartflows serve`
+│   │   ├── bin.ts                     # Commander CLI, --detach worker spawn, exit-42 gates, trigger
+│   │   ├── serverClient.ts            # Single-runner HTTP delegation & postToServer helper
 │   │   └── installer.ts               # `smartflows install` & `smartflows init`
+│   ├── github/                        # Opt-in M4B automation (disabled by default: github.enabled=false)
 │   └── server/
-│       ├── security.ts                # 0600 server.token, HMAC cookie, Host & Origin guards
+│       ├── security.ts                # 0600 server.token, HMAC cookie (Secure over HTTPS), Host & Origin guards
 │       ├── projectsRegistry.ts        # Multi-repo switcher persistence (~/.smartflows/projects.json)
+│       ├── githubRoutes.ts            # /api/alerts, /api/github/status, /api/github/trigger & task sync
 │       └── app.ts                     # Hono REST routes, SSE hub, static dist/web SPA serving
 └── web/src/                           # React 19 + Vite 6 + Tailwind v4 SPA (5 focused views)
 ```
+
+> **Phase 2 Opt-In Extensions:** See [Opt-In GitHub Automation](./github-automation.md) (off by default via `github.enabled: false`) and [Always-On Linux Dev Server & Tailscale](./dev-server-tailscale.md).
 
 ---
 

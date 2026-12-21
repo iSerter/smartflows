@@ -604,7 +604,17 @@ export function TaskWorkspace({
             onNoteAdded={onReloadDetail}
           />
         )}
-        {inspectorTab === 'info' && <InfoTab detail={detail} />}
+        {inspectorTab === 'info' && (
+          <InfoTab
+            detail={detail}
+            projectId={route.projectId}
+            slug={route.slug}
+            onReloadDetail={onReloadDetail}
+            onWorktreeRemoved={() => {
+              navigate({ kind: 'home', projectId: route.projectId }, { replace: true })
+            }}
+          />
+        )}
       </div>
     </div>
   )

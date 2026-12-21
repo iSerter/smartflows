@@ -3,8 +3,8 @@ import path from 'node:path'
 import type { EffectiveSmartFlowsConfig } from '../schemas/config'
 import { getSmartFlowsHomeDir } from '../engine/utils'
 
-export function readLocalServerToken(): string | null {
-  const tokenPath = path.join(getSmartFlowsHomeDir(), 'server.token')
+export function readLocalServerToken(homeDir = getSmartFlowsHomeDir()): string | null {
+  const tokenPath = path.join(homeDir, 'server.token')
   if (!fs.existsSync(tokenPath)) return null
   try {
     return fs.readFileSync(tokenPath, 'utf-8').trim() || null
@@ -27,6 +27,74 @@ export async function isLocalServerOnline(config: EffectiveSmartFlowsConfig): Pr
   }
 }
 
+export type PostToServerResult<T = unknown> =
+  | { kind: 'ok'; status: number; json: T }
+  | { kind: 'http-error'; status: number; json: unknown }
+  | { kind: 'offline'; error: string }
+  | { kind: 'no-token' }
+
+/**
+ * Reusable authenticated JSON POST helper for CLI commands (`trigger`, `delegateActionToServer`).
+ * URL resolution precedence: `serverUrl` > `process.env.SMARTFLOWS_SERVER_URL` > config/default `http://127.0.0.1:4317`.
+ * Never logs the bearer token.
+ */
+export async function postToServer<T = any>(params: {
+  path: string
+  body: unknown
+  repoRoot?: string
+  serverUrl?: string
+  config?: Pick<EffectiveSmartFlowsConfig, 'server'>
+  timeoutMs?: number
+  homeDir?: string
+}): Promise<PostToServerResult<T>> {
+  const token = readLocalServerToken(params.homeDir)
+  if (!token) {
+    return { kind: 'no-token' }
+  }
+
+  const rawBase =
+    params.serverUrl?.trim() ||
+    process.env.SMARTFLOWS_SERVER_URL?.trim() ||
+    (params.config
+      ? `http://${params.config.server.host}:${params.config.server.port}`
+      : 'http://127.0.0.1:4317')
+
+  const baseUrl = rawBase.replace(/\/+$/, '')
+  const reqPath = params.path.startsWith('/') ? params.path : `/${params.path}`
+  const url = `${baseUrl}${reqPath}`
+
+  const ac = new AbortController()
+  const timer =
+    params.timeoutMs !== undefined && params.timeoutMs > 0
+      ? setTimeout(() => ac.abort(), params.timeoutMs)
+      : null
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-SmartFlows-Token': token
+      },
+      body: JSON.stringify(params.body),
+      signal: ac.signal
+    })
+    const json = await res.json().catch(() => null)
+    if (res.ok) {
+      return { kind: 'ok', status: res.status, json: json as T }
+    }
+    return { kind: 'http-error', status: res.status, json }
+  } catch (err: any) {
+    const msg = err?.cause?.code
+      ? `${err.cause.code}: ${err.message}`
+      : err?.message ?? String(err)
+    return { kind: 'offline', error: msg }
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 /**
  * Delegates a CLI task action to the running `smartflows serve` process so a
  * single process owns `RunQueue`, `$CODEX_HOME`, and live SSE streams (§6.2 item 1).
@@ -37,44 +105,44 @@ export async function delegateActionToServer<T = any>(params: {
   slug: string
   action: string
   payload: Record<string, unknown>
+  homeDir?: string
 }): Promise<{ delegated: true; data: T } | { delegated: false }> {
-  const token = readLocalServerToken()
+  const token = readLocalServerToken(params.homeDir)
   if (!token) return { delegated: false }
   const online = await isLocalServerOnline(params.config)
   if (!online) return { delegated: false }
 
-  const baseUrl = `http://${params.config.server.host}:${params.config.server.port}`
+  const serverUrl = `http://${params.config.server.host}:${params.config.server.port}`
 
   // Ensure repoRoot is registered on the server
-  await fetch(`${baseUrl}/api/projects`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-SmartFlows-Token': token
-    },
-    body: JSON.stringify({ path: params.repoRoot })
+  await postToServer({
+    path: '/api/projects',
+    body: { path: params.repoRoot },
+    serverUrl,
+    homeDir: params.homeDir
   }).catch(() => {})
 
-  const res = await fetch(
-    `${baseUrl}/api/tasks/${encodeURIComponent(params.slug)}/actions/${encodeURIComponent(params.action)}`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-SmartFlows-Token': token
-      },
-      body: JSON.stringify({
-        ...params.payload,
-        repoRoot: params.repoRoot,
-        wait: true
-      })
-    }
-  )
+  const res = await postToServer<{ ok?: boolean; error?: string; result?: T }>({
+    path: `/api/tasks/${encodeURIComponent(params.slug)}/actions/${encodeURIComponent(params.action)}`,
+    body: {
+      ...params.payload,
+      repoRoot: params.repoRoot,
+      wait: true
+    },
+    serverUrl,
+    homeDir: params.homeDir
+  })
 
-  const body = (await res.json()) as { ok?: boolean; error?: string; result?: T }
-  if (!res.ok || !body.ok) {
-    throw new Error(body.error ?? `Server returned HTTP ${res.status}`)
+  if (res.kind === 'no-token' || res.kind === 'offline') {
+    return { delegated: false }
+  }
+  if (res.kind === 'http-error') {
+    const errBody = res.json as { error?: string } | null
+    throw new Error(errBody?.error ?? `Server returned HTTP ${res.status}`)
+  }
+  if (!res.json || res.json.ok === false) {
+    throw new Error(res.json?.error ?? `Server returned HTTP ${res.status}`)
   }
 
-  return { delegated: true, data: body.result as T }
+  return { delegated: true, data: res.json.result as T }
 }

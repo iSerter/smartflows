@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline/promises'
 import { Command } from 'commander'
@@ -14,6 +15,8 @@ import type { PresetName } from '../schemas/config'
 import { startSmartFlowsServer } from '../server/app'
 import { runGlobalInstall, runProjectInit } from './installer'
 import { delegateActionToServer } from './serverClient'
+import { renderSystemdUnit } from './systemdUnit'
+import { runTriggerCommand } from './trigger'
 
 function parseAgentList(raw?: string): string[] | undefined {
   if (!raw) return undefined
@@ -230,7 +233,7 @@ export async function runCli(argv = process.argv): Promise<void> {
         )
       }
       console.log(
-        `\nTools: git=${report.tools.git ?? 'MISSING'} · ffmpeg=${report.tools.ffmpeg ?? 'MISSING'} · ffprobe=${report.tools.ffprobe ?? 'MISSING'}`
+        `\nTools: git=${report.tools.git ?? 'MISSING'} · gh=${report.tools.gh ?? 'MISSING'} · ffmpeg=${report.tools.ffmpeg ?? 'MISSING'} · ffprobe=${report.tools.ffprobe ?? 'MISSING'}`
       )
       if (report.prunedOrphanSnapshots.length > 0) {
         console.log(`Pruned ${report.prunedOrphanSnapshots.length} orphaned worktree snapshot(s).`)
@@ -869,14 +872,51 @@ export async function runCli(argv = process.argv): Promise<void> {
       }
     })
 
+  // ── smartflows trigger ──────────────────────────────────────────────
+  program
+    .command('trigger')
+    .description('Notify a running smartflows serve instance about a GitHub issue trigger (RelayRunner / scripts)')
+    .requiredOption('--issue <n>', 'GitHub issue number')
+    .option('--comment-id <id>', 'Triggering GitHub comment ID')
+    .option('--event-id <id>', 'Triggering GitHub issue event ID')
+    .option('--server-url <url>', 'Override SmartFlows server base URL')
+    .action(async (opts) => {
+      const repoRoot = path.resolve(program.opts().repo)
+      process.exitCode = await runTriggerCommand({
+        issue: opts.issue,
+        commentId: opts.commentId,
+        eventId: opts.eventId,
+        repo: repoRoot,
+        serverUrl: opts.serverUrl
+      })
+    })
+
   // ── smartflows serve ────────────────────────────────────────────────
   program
     .command('serve')
     .description('Start localhost SmartFlows HTTP + SSE server and Planning Workbench Web UI')
     .option('--host <host>', 'Bind host')
     .option('--port <port>', 'Bind port')
+    .option('--print-systemd-unit', 'Print a user systemd service unit to stdout and exit', false)
     .action(async (opts) => {
       const repoRoot = path.resolve(program.opts().repo)
+      if (opts.printSystemdUnit) {
+        let cliPath = process.argv[1] ?? 'smartflows'
+        try {
+          cliPath = fs.realpathSync(cliPath)
+        } catch {
+          /* keep original argv[1] */
+        }
+        process.stdout.write(
+          renderSystemdUnit({
+            nodePath: process.execPath,
+            cliPath,
+            repoRoot,
+            pathEnv: process.env.PATH
+          })
+        )
+        return
+      }
       const config = loadProjectConfig(repoRoot).effective
       const host = opts.host ?? config.server.host
       const port = opts.port ? parseInt(opts.port, 10) : config.server.port

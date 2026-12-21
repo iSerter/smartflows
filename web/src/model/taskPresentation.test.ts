@@ -4,7 +4,8 @@ import type { EvaluatedTaskStateDto } from '../api'
 import {
   TASK_BADGE_PRESENTATION,
   deriveLifecycleStages,
-  deriveNextAction
+  deriveNextAction,
+  originPill
 } from './taskPresentation'
 
 function makeState(overrides: Partial<EvaluatedTaskStateDto> = {}): EvaluatedTaskStateDto {
@@ -164,5 +165,38 @@ describe('taskPresentation & deriveNextAction', () => {
 
     const stages = deriveLifecycleStages(makeState({ badge: 'SPLIT_COMPLETE' }))
     expect(stages.every((s) => s.status === 'done')).toBe(true)
+  })
+
+  it('derives originPill only for github origin tasks', () => {
+    expect(originPill({})).toBeNull()
+    expect(originPill({ origin: undefined })).toBeNull()
+    expect(
+      originPill({
+        origin: {
+          kind: 'github',
+          issueNumber: 42,
+          issueUrl: 'https://github.com/acme/app/issues/42',
+          branch: 'smartflows/gh-42-test'
+        }
+      })
+    ).toEqual({
+      label: 'Issue #42',
+      href: 'https://github.com/acme/app/issues/42'
+    })
+    expect(
+      originPill({
+        origin: {
+          kind: 'github',
+          issueNumber: 42,
+          issueUrl: 'https://github.com/acme/app/issues/42',
+          prUrl: 'https://github.com/acme/app/pull/101',
+          branch: 'smartflows/gh-42-test'
+        }
+      })
+    ).toEqual({
+      label: 'Issue #42',
+      href: 'https://github.com/acme/app/issues/42',
+      prHref: 'https://github.com/acme/app/pull/101'
+    })
   })
 })

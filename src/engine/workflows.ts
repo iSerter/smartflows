@@ -34,7 +34,13 @@ import {
   type TaskGraphArtifact,
   type TaskManifest
 } from '../schemas/artifacts'
+import {
+  GithubIntakeProvenanceSchema,
+  type TaskWorktreeEntry,
+  type TaskWorktreeIndex
+} from '../github/types'
 import type { AgentConfig, EffectiveSmartFlowsConfig, PresetName } from '../schemas/config'
+import type { TaskOriginWire } from '../schemas/wireTypes'
 import {
   CLARIFY_OUTPUT_JSON_SCHEMA,
   MASTER_REVIEW_OUTPUT_JSON_SCHEMA,
@@ -84,7 +90,9 @@ import {
 import { auditOutsideSnapshotReads, createScrubbedSnapshot } from './snapshots'
 import { evaluatePassProvenance, evaluateTaskState, type EvaluatedTaskState } from './state'
 import { validateAndNormalizeTaskGraph } from './taskGraph'
+import { indexPath as getWorktreeIndexPath, readIndex, removeEntry, validateIndex } from './taskWorktrees'
 import {
+  computeRepoId,
   computeUnifiedDiff,
   formatNoteId,
   formatSuggestionId,
@@ -147,12 +155,47 @@ export class CasConflictError extends Error {
   }
 }
 
+export class WorktreeSlugConflictError extends Error {
+  readonly code = 'WORKTREE_SLUG_CONFLICT' as const
+
+  constructor(slug: string) {
+    super(
+      `Task slug '${slug}' is already reserved by a GitHub worktree task in the worktree index.`
+    )
+    this.name = 'WorktreeSlugConflictError'
+  }
+}
+
+export type TaskOriginEnricher = (
+  slug: string,
+  entry: TaskWorktreeEntry
+) => Partial<TaskOriginWire> | undefined
+
+export type ResolvedTaskLocation =
+  | {
+      kind: 'primary'
+      engine: SmartFlowsEngine
+      taskDir: string
+    }
+  | {
+      kind: 'worktree'
+      engine: SmartFlowsEngine
+      taskDir: string
+      entry: TaskWorktreeEntry
+    }
+
 export interface SmartFlowsEngineOptions {
   repoRoot: string
+  /** Optional parent repo root from which live `smartflows.json` is loaded (used by worktree delegates). */
+  configRoot?: string
+  /** Optional home dir override for `~/.smartflows` worktrees/locks/work (useful in tests). */
+  homeDir?: string
   registry?: CliAgentRegistry
   lockDir?: string
   workRootDir?: string
   onEvent?: (event: SmartFlowsLiveEvent) => void
+  /** Internal flag marking a per-worktree delegate engine (never resolves nested delegates). */
+  isWorktreeDelegate?: boolean
 }
 
 function unwrapOuterMarkdownFence(rawText: string): string {
@@ -163,38 +206,142 @@ function unwrapOuterMarkdownFence(rawText: string): string {
 
 export class SmartFlowsEngine {
   readonly repoRoot: string
+  readonly configRoot: string
+  readonly homeDir: string
+  readonly parentRepoId: string
   readonly registry: CliAgentRegistry
   readonly lockDir: string
   readonly workRootDir: string
+  private readonly isWorktreeDelegate: boolean
   private readonly onEvent?: (event: SmartFlowsLiveEvent) => void
   private readonly activeAborts = new Map<string, AbortController>()
   private readonly activeAbortsBySlug = new Map<string, Set<string>>()
+  private readonly delegates = new Map<string, SmartFlowsEngine>()
+  private cachedIndexMtimeMs: number | null = null
+  private cachedIndex: TaskWorktreeIndex | null = null
+  private worktreeIndexWarnings: string[] = []
+  private originEnricher?: TaskOriginEnricher
 
   constructor(opts: SmartFlowsEngineOptions) {
     this.repoRoot = path.resolve(opts.repoRoot)
+    this.configRoot = path.resolve(opts.configRoot ?? opts.repoRoot)
+    this.homeDir = opts.homeDir ?? getSmartFlowsHomeDir()
+    this.parentRepoId = computeRepoId(this.repoRoot)
     this.registry = opts.registry ?? new CliAgentRegistry()
-    this.lockDir = opts.lockDir ?? path.join(getSmartFlowsHomeDir(), 'locks')
-    this.workRootDir = opts.workRootDir ?? path.join(getSmartFlowsHomeDir(), 'work')
+    this.lockDir = opts.lockDir ?? path.join(this.homeDir, 'locks')
+    this.workRootDir = opts.workRootDir ?? path.join(this.homeDir, 'work')
     this.onEvent = opts.onEvent
+    this.isWorktreeDelegate = Boolean(opts.isWorktreeDelegate)
+  }
+
+  setOriginEnricher(enricher: TaskOriginEnricher | undefined): void {
+    this.originEnricher = enricher
+  }
+
+  getWorktreeIndexWarnings(): string[] {
+    return [...this.worktreeIndexWarnings]
   }
 
   getConfig(): EffectiveSmartFlowsConfig {
-    return loadProjectConfig(this.repoRoot).effective
+    return loadProjectConfig(this.configRoot).effective
+  }
+
+  private readCachedWorktreeIndex(): TaskWorktreeIndex {
+    if (this.isWorktreeDelegate) {
+      return { version: 1, entries: [] }
+    }
+    const idxPath = getWorktreeIndexPath(this.homeDir, this.parentRepoId)
+    if (!fs.existsSync(idxPath)) {
+      this.cachedIndexMtimeMs = null
+      this.cachedIndex = null
+      return { version: 1, entries: [] }
+    }
+    try {
+      const mtime = fs.statSync(idxPath).mtimeMs
+      if (this.cachedIndex && this.cachedIndexMtimeMs === mtime) {
+        return this.cachedIndex
+      }
+      const idx = readIndex({ homeDir: this.homeDir, parentRepoId: this.parentRepoId })
+      this.cachedIndexMtimeMs = mtime
+      this.cachedIndex = idx
+      return idx
+    } catch {
+      return { version: 1, entries: [] }
+    }
+  }
+
+  private getOrCreateDelegate(entry: TaskWorktreeEntry): SmartFlowsEngine {
+    const existing = this.delegates.get(entry.slug)
+    if (existing && existing.repoRoot === path.resolve(entry.worktreeDir)) {
+      return existing
+    }
+    const delegate = new SmartFlowsEngine({
+      repoRoot: entry.worktreeDir,
+      configRoot: this.configRoot,
+      homeDir: this.homeDir,
+      registry: this.registry,
+      lockDir: this.lockDir,
+      workRootDir: this.workRootDir,
+      onEvent: this.onEvent,
+      isWorktreeDelegate: true
+    })
+    this.delegates.set(entry.slug, delegate)
+    return delegate
+  }
+
+  resolveTaskLocation(slug: string, config = this.getConfig()): ResolvedTaskLocation {
+    const cleanSlug = sanitizeSlug(slug)
+    if (!this.isWorktreeDelegate) {
+      const idx = this.readCachedWorktreeIndex()
+      const entry = idx.entries.find((e) => e.slug === cleanSlug)
+      if (entry && fs.existsSync(entry.worktreeDir) && fs.existsSync(path.join(entry.worktreeDir, '.git'))) {
+        const delegate = this.getOrCreateDelegate(entry)
+        return {
+          kind: 'worktree',
+          engine: delegate,
+          taskDir: delegate.getTaskDir(cleanSlug, config),
+          entry
+        }
+      }
+    }
+    return {
+      kind: 'primary',
+      engine: this,
+      taskDir: path.join(this.repoRoot, config.tasksDir, cleanSlug)
+    }
   }
 
   getTaskDir(slug: string, config = this.getConfig()): string {
-    return path.join(this.repoRoot, config.tasksDir, sanitizeSlug(slug))
+    const cleanSlug = sanitizeSlug(slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(cleanSlug, config)
+      if (loc.kind === 'worktree') {
+        return loc.taskDir
+      }
+    }
+    return path.join(this.repoRoot, config.tasksDir, cleanSlug)
   }
 
   cancelAgentRun(agentRunId: string): boolean {
     const ac = this.activeAborts.get(agentRunId)
-    if (!ac) return false
-    ac.abort()
-    return true
+    if (ac) {
+      ac.abort()
+      return true
+    }
+    for (const del of this.delegates.values()) {
+      if (del.cancelAgentRun(agentRunId)) return true
+    }
+    return false
   }
 
   cancelTaskRuns(slug: string): number {
     const cleanSlug = sanitizeSlug(slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(cleanSlug)
+      if (loc.kind === 'worktree') {
+        return loc.engine.cancelTaskRuns(cleanSlug)
+      }
+    }
     const ids = this.activeAbortsBySlug.get(cleanSlug)
     if (!ids || ids.size === 0) return 0
     let count = 0
@@ -214,31 +361,73 @@ export class SmartFlowsEngine {
     }
     this.activeAborts.clear()
     this.activeAbortsBySlug.clear()
+    for (const del of this.delegates.values()) {
+      del.cancelAllRuns()
+    }
   }
 
   async doctor(opts?: { includeUsageProbe?: boolean }): Promise<DoctorReport> {
     return runDoctor({
-      repoRoot: this.repoRoot,
+      repoRoot: this.configRoot,
       registry: this.registry,
       workRootDir: this.workRootDir,
+      homeDir: this.homeDir,
       includeUsageProbe: opts?.includeUsageProbe
     })
   }
 
   listTaskSlugs(): string[] {
     const config = this.getConfig()
+    const slugs = new Set<string>()
     const root = path.join(this.repoRoot, config.tasksDir)
-    if (!fs.existsSync(root)) return []
-    return fs
-      .readdirSync(root, { withFileTypes: true })
-      .filter(
-        (d) =>
+    if (fs.existsSync(root)) {
+      for (const d of fs.readdirSync(root, { withFileTypes: true })) {
+        if (
           d.isDirectory() &&
           !d.name.startsWith('.') &&
           fs.existsSync(path.join(root, d.name, 'data', 'manifest.json'))
-      )
-      .map((d) => d.name)
-      .sort()
+        ) {
+          slugs.add(d.name)
+        }
+      }
+    }
+
+    if (!this.isWorktreeDelegate) {
+      const idxPath = getWorktreeIndexPath(this.homeDir, this.parentRepoId)
+      if (fs.existsSync(idxPath)) {
+        const { valid, missing } = validateIndex({
+          homeDir: this.homeDir,
+          parentRepoId: this.parentRepoId
+        })
+        if (missing.length > 0) {
+          for (const m of missing) {
+            this.delegates.delete(m.slug)
+            const msg = `GitHub worktree for task '${m.slug}' is missing on disk and was pruned from the index.`
+            if (!this.worktreeIndexWarnings.includes(msg)) {
+              this.worktreeIndexWarnings.push(msg)
+            }
+            void removeEntry({
+              homeDir: this.homeDir,
+              parentRepoId: this.parentRepoId,
+              slug: m.slug
+            }).catch(() => {})
+          }
+          this.cachedIndex = null
+          this.cachedIndexMtimeMs = null
+        }
+        for (const entry of valid) {
+          const wtTaskDir = path.join(entry.worktreeDir, config.tasksDir, entry.slug)
+          if (
+            fs.existsSync(path.join(wtTaskDir, 'data', 'manifest.json')) ||
+            fs.existsSync(path.join(wtTaskDir, '00-task-brief.md'))
+          ) {
+            slugs.add(entry.slug)
+          }
+        }
+      }
+    }
+
+    return [...slugs].sort()
   }
 
   async getTaskStatus(slug: string): Promise<{
@@ -246,10 +435,30 @@ export class SmartFlowsEngine {
     state: EvaluatedTaskState
     config: EffectiveSmartFlowsConfig
     taskDir: string
+    origin?: TaskOriginWire
   }> {
     const config = this.getConfig()
     const cleanSlug = sanitizeSlug(slug)
-    const taskDir = this.getTaskDir(cleanSlug, config)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(cleanSlug, config)
+      if (loc.kind === 'worktree') {
+        const inner = await loc.engine.getTaskStatus(cleanSlug)
+        const prov = readJsonIfExists(
+          path.join(inner.taskDir, 'data', '00-github-intake.json'),
+          GithubIntakeProvenanceSchema
+        )
+        const enriched = this.originEnricher?.(cleanSlug, loc.entry)
+        const origin: TaskOriginWire = {
+          kind: 'github',
+          issueNumber: prov?.issueNumber ?? loc.entry.issueNumber,
+          issueUrl: prov?.issueUrl ?? '',
+          branch: loc.entry.branch,
+          ...(enriched ?? {})
+        }
+        return { ...inner, origin }
+      }
+    }
+    const taskDir = path.join(this.repoRoot, config.tasksDir, cleanSlug)
     if (!fs.existsSync(path.join(taskDir, 'data', 'manifest.json'))) {
       // Support adopting pre-existing task folders that already have `00-task-brief.md`
       if (fs.existsSync(path.join(taskDir, '00-task-brief.md'))) {
@@ -349,10 +558,26 @@ export class SmartFlowsEngine {
     preset?: PresetName
     briefContent?: string
     briefFilePath?: string
+    /** Internal option used by GitHub IntakeWorker after `ensureTaskWorktree`. */
+    allowIndexedWorktree?: boolean
   }): Promise<{ slug: string; taskDir: string; manifest: TaskManifest }> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
-    const taskDir = this.getTaskDir(slug, config)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(slug, config)
+      if (loc.kind === 'worktree') {
+        if (params.allowIndexedWorktree) {
+          return loc.engine.createTask({
+            slug,
+            preset: params.preset,
+            briefContent: params.briefContent,
+            briefFilePath: params.briefFilePath
+          })
+        }
+        throw new WorktreeSlugConflictError(slug)
+      }
+    }
+    const taskDir = path.join(this.repoRoot, config.tasksDir, slug)
     const manifestPath = path.join(taskDir, 'data', 'manifest.json')
     if (fs.existsSync(manifestPath)) {
       throw new Error(`Task '${slug}' already exists at ${taskDir}`)
@@ -416,6 +641,10 @@ export class SmartFlowsEngine {
   }): Promise<HumanNote> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(slug, config)
+      if (loc.kind === 'worktree') return loc.engine.addHumanNote(params)
+    }
     const taskDir = this.getTaskDir(slug, config)
 
     return withTaskLock(taskDir, () => {
@@ -450,6 +679,10 @@ export class SmartFlowsEngine {
   ): Promise<{ briefSha256: string }> {
     const config = this.getConfig()
     const cleanSlug = sanitizeSlug(slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(cleanSlug, config)
+      if (loc.kind === 'worktree') return loc.engine.updateBrief(cleanSlug, newBriefMarkdown, opts)
+    }
     const taskDir = this.getTaskDir(cleanSlug, config)
     return withTaskLock(taskDir, () => {
       const manifest = loadManifest(taskDir)
@@ -480,6 +713,10 @@ export class SmartFlowsEngine {
   }): Promise<{ sha256: string; revision: number }> {
     const config = this.getConfig()
     const cleanSlug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(cleanSlug, config)
+      if (loc.kind === 'worktree') return loc.engine.saveHumanMasterPlanEdit(params)
+    }
     const taskDir = this.getTaskDir(cleanSlug, config)
     return withTaskLock(taskDir, () => {
       const manifest = loadManifest(taskDir)
@@ -548,9 +785,16 @@ export class SmartFlowsEngine {
   }> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(slug, config)
+      if (loc.kind === 'worktree') {
+        return loc.engine.runPlanBatch({ ...params, includeWorkingTree: false })
+      }
+    }
     const taskDir = this.getTaskDir(slug, config)
-    const includeWorkingTree =
-      params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots
+    const includeWorkingTree = this.isWorktreeDelegate
+      ? false
+      : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
 
     // 1. Deterministic Context Inventory (100% TypeScript code + ffprobe/ffmpeg)
     const context = await buildDeterministicContext({
@@ -754,6 +998,10 @@ export class SmartFlowsEngine {
   }): Promise<ClarificationsArtifact> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(slug, config)
+      if (loc.kind === 'worktree') return loc.engine.answerClarifications(params)
+    }
     const taskDir = this.getTaskDir(slug, config)
 
     const updated = await withTaskLock(taskDir, () => {
@@ -811,9 +1059,16 @@ export class SmartFlowsEngine {
   }): Promise<{ createdSuggestionIds: string[]; createdReviewIds: string[] }> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(slug, config)
+      if (loc.kind === 'worktree') {
+        return loc.engine.runSuggest({ ...params, includeWorkingTree: false })
+      }
+    }
     const taskDir = this.getTaskDir(slug, config)
-    const includeWorkingTree =
-      params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots
+    const includeWorkingTree = this.isWorktreeDelegate
+      ? false
+      : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
     const blind = params.blind ?? false
 
     // Ensure 00-context.json exists
@@ -1182,9 +1437,16 @@ export class SmartFlowsEngine {
   }> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(slug, config)
+      if (loc.kind === 'worktree') {
+        return loc.engine.runReview({ ...params, includeWorkingTree: false })
+      }
+    }
     const taskDir = this.getTaskDir(slug, config)
-    const includeWorkingTree =
-      params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots
+    const includeWorkingTree = this.isWorktreeDelegate
+      ? false
+      : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
     const isMaster = params.target.toLowerCase() === 'master'
 
     const inputNoteIds = [...(params.noteIds ?? [])]
@@ -1670,9 +1932,16 @@ export class SmartFlowsEngine {
   }> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(slug, config)
+      if (loc.kind === 'worktree') {
+        return loc.engine.runMaster({ ...params, includeWorkingTree: false })
+      }
+    }
     const taskDir = this.getTaskDir(slug, config)
-    const includeWorkingTree =
-      params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots
+    const includeWorkingTree = this.isWorktreeDelegate
+      ? false
+      : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
 
     const inputNoteIds = [...(params.noteIds ?? [])]
     if (params.notes && params.notes.trim()) {
@@ -2187,6 +2456,10 @@ export class SmartFlowsEngine {
   }> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(slug, config)
+      if (loc.kind === 'worktree') return loc.engine.runApprove(params)
+    }
     const taskDir = this.getTaskDir(slug, config)
 
     const lease = await registerInFlightCommand({
@@ -2314,9 +2587,16 @@ export class SmartFlowsEngine {
   }> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(slug, config)
+      if (loc.kind === 'worktree') {
+        return loc.engine.runSplit({ ...params, includeWorkingTree: false })
+      }
+    }
     const taskDir = this.getTaskDir(slug, config)
-    const includeWorkingTree =
-      params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots
+    const includeWorkingTree = this.isWorktreeDelegate
+      ? false
+      : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
 
     const { manifest: curManifest, state: curState } = await this.getTaskStatus(slug)
     if (!curState.canSplit || !curManifest.approval) {
@@ -2456,6 +2736,12 @@ export class SmartFlowsEngine {
   ): Promise<EvaluatedTaskState> {
     const config = this.getConfig()
     const cleanSlug = sanitizeSlug(slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(cleanSlug, config)
+      if (loc.kind === 'worktree') {
+        return loc.engine.setSuggestionStatus(cleanSlug, suggestionId, status)
+      }
+    }
     const taskDir = this.getTaskDir(cleanSlug, config)
     const targetId = suggestionId.toUpperCase()
 
@@ -2486,6 +2772,10 @@ export class SmartFlowsEngine {
   }): Promise<EvaluatedTaskState> {
     const config = this.getConfig()
     const cleanSlug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(cleanSlug, config)
+      if (loc.kind === 'worktree') return loc.engine.setTaskResolution(params)
+    }
     const taskDir = this.getTaskDir(cleanSlug, config)
     if (!fs.existsSync(path.join(taskDir, 'data', 'manifest.json'))) {
       if (fs.existsSync(path.join(taskDir, '00-task-brief.md'))) {
@@ -2549,6 +2839,10 @@ export class SmartFlowsEngine {
   }): Promise<EvaluatedTaskState> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(slug, config)
+      if (loc.kind === 'worktree') return loc.engine.resolveConflict(params)
+    }
     const taskDir = this.getTaskDir(slug, config)
     const manifestBefore = loadManifest(taskDir)
     const conflict = manifestBefore.conflict
@@ -2659,6 +2953,10 @@ export class SmartFlowsEngine {
     reason: string
     state: EvaluatedTaskState
   }> {
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(slug)
+      if (loc.kind === 'worktree') return loc.engine.runUntilPause(slug)
+    }
     const { state: initial } = await this.getTaskStatus(slug)
 
     if (initial.nextRunStep.action === 'done') {

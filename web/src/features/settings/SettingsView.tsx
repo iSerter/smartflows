@@ -1,6 +1,13 @@
 import { Save } from 'lucide-react'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { fetchConfig, fetchDoctor, fetchPresets, saveConfigApi } from '../../api'
+import {
+  ConfigValidationError,
+  fetchConfig,
+  fetchDoctor,
+  fetchPresets,
+  saveConfigApi,
+  type ConfigValidationIssue
+} from '../../api'
 import { cn } from '../../lib/cn'
 import type { SettingsTabId } from '../../lib/router'
 import {
@@ -12,6 +19,7 @@ import {
 import { Button, StatusPill, pushToast } from '../../ui'
 import { AgentsTab } from './AgentsTab'
 import { DoctorTab } from './DoctorTab'
+import { GitHubTab } from './GitHubTab'
 import { JsonTab } from './JsonTab'
 import { PassesTab } from './PassesTab'
 import { PlanningTab } from './PlanningTab'
@@ -23,6 +31,7 @@ const TABS: Array<{ id: SettingsTabId; label: string }> = [
   { id: 'planning', label: 'Planning' },
   { id: 'passes', label: 'Review Passes' },
   { id: 'safety', label: 'Concurrency & Safety' },
+  { id: 'github', label: 'GitHub' },
   { id: 'json', label: 'Raw JSON' }
 ]
 
@@ -48,6 +57,7 @@ export function SettingsView({
   const [rawJsonText, setRawJsonText] = useState('')
   const [saving, setSaving] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
+  const [serverIssues, setServerIssues] = useState<ConfigValidationIssue[]>([])
 
   const abortRef = useRef<AbortController | null>(null)
 
@@ -126,6 +136,7 @@ export function SettingsView({
     setRawDraft(nextRaw)
     setRawJsonText(JSON.stringify(nextRaw, null, 2))
     setServerError(null)
+    setServerIssues([])
   }
 
   const handleTabSwitch = (target: SettingsTabId) => {
@@ -147,6 +158,7 @@ export function SettingsView({
     if (!jsonValidation.ok || !jsonValidation.value) return
     setSaving(true)
     setServerError(null)
+    setServerIssues([])
     try {
       const payload = activeTab === 'json' ? jsonValidation.value : rawDraft
       const res = await saveConfigApi(payload, projectId)
@@ -162,6 +174,9 @@ export function SettingsView({
         tone: 'success'
       })
     } catch (err: any) {
+      if (err instanceof ConfigValidationError) {
+        setServerIssues(err.issues)
+      }
       setServerError(err?.message ?? String(err))
     } finally {
       setSaving(false)
@@ -289,6 +304,16 @@ export function SettingsView({
           <SafetyTab
             raw={rawDraft}
             effective={effectivePreview}
+            onChangeRaw={handleVisualChange}
+          />
+        )}
+        {activeTab === 'github' && (
+          <GitHubTab
+            projectId={projectId}
+            raw={rawDraft}
+            effective={effectivePreview}
+            serverIssues={serverIssues}
+            doctor={doctor}
             onChangeRaw={handleVisualChange}
           />
         )}
