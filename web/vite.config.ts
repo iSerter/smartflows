@@ -15,6 +15,9 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    fs: {
+      allow: [path.resolve(webRoot, '..')]
+    },
     proxy: {
       '/api': 'http://127.0.0.1:4317'
     }

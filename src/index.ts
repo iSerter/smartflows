@@ -3,6 +3,7 @@ export * from './schemas/presets'
 export * from './schemas/findings'
 export * from './schemas/artifacts'
 export * from './schemas/jsonSchemas'
+export * from './schemas/wireTypes'
 
 export * from './engine/utils'
 export * from './engine/headings'

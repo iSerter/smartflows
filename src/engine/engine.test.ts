@@ -5,6 +5,7 @@ import path from 'node:path'
 import { CliAgentRegistry, FakeProvider, whichBinary } from '@iserter/cli-agents'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  CasConflictError,
   REQUIRED_PLAN_HEADINGS,
   SmartFlowsEngine,
   assignCrossReviewers,
@@ -14,6 +15,7 @@ import {
   createScrubbedSnapshot,
   evaluateCommandConflict,
   parseMarkdownHeadings,
+  previewBatchCost,
   registerInFlightCommand,
   resolveEffectiveConfig,
   saveProjectConfig,
@@ -958,5 +960,41 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
         }
       ])
     ).toThrow(/Cycle detected/)
+  })
+
+  it('enforces atomic brief CAS via CasConflictError and supports previewBatchCost skipInitialSynthesis', async () => {
+    const engine = new SmartFlowsEngine({
+      repoRoot,
+      lockDir,
+      workRootDir
+    })
+    const created = await engine.createTask({
+      slug: '09-brief-cas',
+      briefContent: '# Original Brief\n'
+    })
+    const baseSha = created.manifest.brief.sha256
+
+    // Stale expectedSha256 throws CasConflictError with currentSha256
+    await expect(
+      engine.updateBrief('09-brief-cas', '# Bad\n', { expectedSha256: '00000000' })
+    ).rejects.toSatisfy((err: unknown) => {
+      return err instanceof CasConflictError && err.code === 'CAS_CONFLICT' && err.currentSha256 === baseSha
+    })
+
+    // Matching expectedSha256 succeeds
+    const updated = await engine.updateBrief('09-brief-cas', '# Updated\n', {
+      expectedSha256: baseSha
+    })
+    expect(updated.briefSha256).not.toBe(baseSha)
+
+    // previewBatchCost skipInitialSynthesis omits the 2 synthesis turns
+    const cfg = resolveEffectiveConfig({ version: 1, preset: 'plan-deep' })
+    const full = previewBatchCost({ action: 'master', config: cfg })
+    const passesOnly = previewBatchCost({
+      action: 'master',
+      config: cfg,
+      skipInitialSynthesis: true
+    })
+    expect(passesOnly.totalPlannedRuns).toBe(full.totalPlannedRuns - 2)
   })
 })

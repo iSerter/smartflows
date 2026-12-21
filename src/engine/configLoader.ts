@@ -254,6 +254,7 @@ export function previewBatchCost(params: {
   agents?: string[]
   reviewsPerPlan?: number | 'all-peers'
   autoReview?: boolean
+  skipInitialSynthesis?: boolean
 }): BatchCostPreview {
   const { config } = params
   const byAgent: Record<string, number> = {}
@@ -297,8 +298,10 @@ export function previewBatchCost(params: {
     for (const r of reviewers) addRun(r, 1)
   } else if (params.action === 'master') {
     const synth = params.agents?.[0] ?? config.planning.synthesis.agent
-    // Step A + Step B = 2 turns (plus worst-case auto-revisions)
-    addRun(synth, 2)
+    // Step A + Step B = 2 turns (omitted when skipInitialSynthesis is true)
+    if (!params.skipInitialSynthesis) {
+      addRun(synth, 2)
+    }
     for (const pass of config.planning.masterReviewPasses) {
       const count = Array.isArray(pass.reviewers) ? pass.reviewers.length : (pass.count ?? 1)
       const peer =

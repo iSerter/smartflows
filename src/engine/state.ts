@@ -25,19 +25,10 @@ import {
   type ActiveRequiredFinding,
   type LedgerVerificationResult
 } from './ledgerVerifier'
+import type { TaskLifecycleBadge } from '../schemas/wireTypes'
 import { computeUnifiedDiff, readJsonIfExists, sha256FileIfExists } from './utils'
 
-export type TaskLifecycleBadge =
-  | 'NEW'
-  | 'RUNNING'
-  | 'NEEDS_CLARIFICATION'
-  | 'CONFLICT'
-  | 'WORKBENCH_READY'
-  | 'MASTER_NEEDS_REVISION'
-  | 'MASTER_VERIFIED'
-  | 'HUMAN_EDITED_DIFF_READY'
-  | 'APPROVED'
-  | 'SPLIT_COMPLETE'
+export type { TaskLifecycleBadge }
 
 export interface PassVerificationStatus {
   passId: string

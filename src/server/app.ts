@@ -13,7 +13,11 @@ import {
 import { reapStaleInFlightRuns } from '../engine/locks'
 import { pruneOrphanedSnapshots } from '../engine/snapshots'
 import { getSmartFlowsHomeDir, readJsonIfExists } from '../engine/utils'
-import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../engine/workflows'
+import {
+  CasConflictError,
+  SmartFlowsEngine,
+  type SmartFlowsLiveEvent
+} from '../engine/workflows'
 import {
   ClarificationsArtifactSchema,
   ContextArtifactSchema,
@@ -25,7 +29,7 @@ import {
   TaskGraphArtifactSchema
 } from '../schemas/artifacts'
 import type { PresetName } from '../schemas/config'
-import { BUILTIN_PRESETS } from '../schemas/presets'
+import { BUILTIN_PRESETS, resolveEffectiveConfig } from '../schemas/presets'
 import { ProjectsRegistry } from './projectsRegistry'
 import {
   buildAllowedHostSet,
@@ -230,7 +234,17 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   })
 
   app.delete('/api/projects/:id', (c) => {
-    const removed = projectsRegistry.remove(c.req.param('id'))
+    const id = c.req.param('id')
+    if (id === defaultProject.id) {
+      return c.json(
+        { ok: false, error: 'Cannot remove the startup default repository.' },
+        409
+      )
+    }
+    const removed = projectsRegistry.remove(id)
+    if (removed) {
+      engines.delete(id)
+    }
     return c.json({ ok: true, removed })
   })
 
@@ -425,11 +439,28 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   app.put('/api/tasks/:slug/brief', async (c) => {
     try {
       const slug = c.req.param('slug')
-      const body = (await c.req.json()) as { projectId?: string; content: string }
+      const body = (await c.req.json()) as {
+        projectId?: string
+        content: string
+        expectedSha256?: string
+      }
       const { engine } = getEngineForProject(body.projectId)
-      const res = await engine.updateBrief(slug, body.content)
+      const res = await engine.updateBrief(slug, body.content, {
+        expectedSha256: body.expectedSha256
+      })
       return c.json({ ok: true, ...res })
     } catch (err: any) {
+      if (err instanceof CasConflictError) {
+        return c.json(
+          {
+            ok: false,
+            code: err.code,
+            error: err.message,
+            currentSha256: err.currentSha256
+          },
+          409
+        )
+      }
       return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
     }
   })
@@ -450,6 +481,17 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       })
       return c.json({ ok: true, ...res })
     } catch (err: any) {
+      if (err instanceof CasConflictError) {
+        return c.json(
+          {
+            ok: false,
+            code: err.code,
+            error: err.message,
+            currentSha256: err.currentSha256
+          },
+          409
+        )
+      }
       return c.json({ ok: false, error: err?.message ?? String(err) }, 409)
     }
   })
@@ -482,7 +524,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         answers: Record<string, string>
         continuePlan?: boolean
       }
-      const { engine } = getEngineForProject(body.projectId)
+      const { engine, projectId: resolvedProjectId } = getEngineForProject(body.projectId)
       const clarifications = await engine.answerClarifications({
         slug,
         answers: body.answers
@@ -490,6 +532,12 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       if (body.continuePlan) {
         void engine.runPlanBatch({ slug, skipClarify: true }).catch((err) => {
           console.error(`Background plan continuation failed for '${slug}':`, err)
+          broadcast(resolvedProjectId, {
+            type: 'task-updated',
+            taskSlug: slug,
+            badge: 'ERROR',
+            reason: err?.message ?? String(err)
+          })
         })
       }
       return c.json({ ok: true, clarifications, continued: Boolean(body.continuePlan) })
@@ -506,14 +554,20 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         agents?: string[]
         reviewsPerPlan?: number | 'all-peers'
         autoReview?: boolean
+        preset?: PresetName
+        skipInitialSynthesis?: boolean
       }
       const { engine } = getEngineForProject(body.projectId)
+      const config = body.preset
+        ? resolveEffectiveConfig({ ...loadProjectConfig(engine.repoRoot).raw, preset: body.preset })
+        : engine.getConfig()
       const preview = previewBatchCost({
         action: body.action,
-        config: engine.getConfig(),
+        config,
         agents: body.agents,
         reviewsPerPlan: body.reviewsPerPlan,
-        autoReview: body.autoReview
+        autoReview: body.autoReview,
+        skipInitialSynthesis: body.skipInitialSynthesis
       })
       return c.json({ ok: true, preview })
     } catch (err: any) {
@@ -526,7 +580,10 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     const slug = c.req.param('slug')
     const action = c.req.param('action')
     const body = (await c.req.json().catch(() => ({}))) as Record<string, any>
-    const { engine } = getEngineForProject(body.projectId, body.repoRoot)
+    const { engine, projectId: resolvedProjectId } = getEngineForProject(
+      body.projectId,
+      body.repoRoot
+    )
     const wait = body.wait === true
 
     const executeAction = async (): Promise<unknown> => {
@@ -608,7 +665,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
 
     // Long multi-agent Web UI calls run asynchronously and stream live via `/api/events`
     void executeAction().catch((err) => {
-      broadcast(defaultProject.id, {
+      broadcast(resolvedProjectId, {
         type: 'task-updated',
         taskSlug: slug,
         badge: 'ERROR',
@@ -708,36 +765,107 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     ) ??
     candidateWebDirs.find((d) => fs.existsSync(path.join(d, 'index.html')))
 
+  const SPA_CSP =
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+
+  const MIME_BY_EXT: Record<string, string> = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.json': 'application/json; charset=utf-8',
+    '.woff2': 'font/woff2',
+    '.png': 'image/png',
+    '.ico': 'image/x-icon',
+    '.map': 'application/json; charset=utf-8',
+    '.webmanifest': 'application/manifest+json; charset=utf-8',
+    '.txt': 'text/plain; charset=utf-8'
+  }
+
   if (staticDir) {
+    const resolvedStaticDir = path.resolve(staticDir)
+    const spaSecurityHeaders = {
+      'Content-Security-Policy': SPA_CSP,
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer'
+    }
+
     app.get('*', (c) => {
-      const reqPath = new URL(c.req.url).pathname
-      if (reqPath.startsWith('/api/')) {
+      const rawPath = new URL(c.req.url).pathname
+      if (rawPath.startsWith('/api/')) {
         return c.json({ ok: false, error: 'Not found' }, 404)
       }
-      const cleanRel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '')
-      const candidate = path.resolve(staticDir, cleanRel)
-      const targetFile =
-        candidate.startsWith(staticDir) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()
-          ? candidate
-          : path.join(staticDir, 'index.html')
 
+      let reqPath: string
+      try {
+        reqPath = decodeURIComponent(rawPath)
+      } catch {
+        return new Response('Bad Request', {
+          status: 400,
+          headers: { ...spaSecurityHeaders, 'Content-Type': 'text/plain; charset=utf-8' }
+        })
+      }
+
+      // Guard against encoded or raw traversal segments before resolving
+      if (reqPath.includes('\0') || reqPath.split('/').some((seg) => seg === '..')) {
+        return new Response('Not found', {
+          status: 404,
+          headers: {
+            ...spaSecurityHeaders,
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-cache'
+          }
+        })
+      }
+
+      const cleanRel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '')
+      const candidate = path.resolve(resolvedStaticDir, cleanRel)
+      const rel = path.relative(resolvedStaticDir, candidate)
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        return new Response('Not found', {
+          status: 404,
+          headers: {
+            ...spaSecurityHeaders,
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-cache'
+          }
+        })
+      }
+
+      const existsAsFile = fs.existsSync(candidate) && fs.statSync(candidate).isFile()
+      const isAssetPath = rel === 'assets' || rel.startsWith(`assets${path.sep}`)
+      const hasExtension = path.extname(cleanRel) !== ''
+
+      if (!existsAsFile && (isAssetPath || hasExtension)) {
+        return new Response('Not found', {
+          status: 404,
+          headers: {
+            ...spaSecurityHeaders,
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-cache'
+          }
+        })
+      }
+
+      const targetFile = existsAsFile ? candidate : path.join(resolvedStaticDir, 'index.html')
+      const targetRel = path.relative(resolvedStaticDir, targetFile)
       const ext = path.extname(targetFile).toLowerCase()
-      const mime =
-        ext === '.html'
-          ? 'text/html; charset=utf-8'
-          : ext === '.js'
-            ? 'application/javascript; charset=utf-8'
-            : ext === '.css'
-              ? 'text/css; charset=utf-8'
-              : ext === '.svg'
-                ? 'image/svg+xml'
-                : ext === '.json'
-                  ? 'application/json; charset=utf-8'
-                  : 'application/octet-stream'
+      const mime = MIME_BY_EXT[ext] ?? 'application/octet-stream'
+
+      const isResolvedAsset =
+        existsAsFile && targetRel.startsWith(`assets${path.sep}`)
+      const cacheControl = isResolvedAsset
+        ? 'public, max-age=31536000, immutable'
+        : 'no-cache'
 
       return new Response(fs.readFileSync(targetFile), {
         status: 200,
-        headers: { 'Content-Type': mime }
+        headers: {
+          ...spaSecurityHeaders,
+          'Content-Type': mime,
+          'Cache-Control': cacheControl
+        }
       })
     })
   }

@@ -1,0 +1,102 @@
+import { describe, expect, it } from 'vitest'
+import type { FullTaskDetail } from '../api'
+import { buildDocCatalog } from './docCatalog'
+
+function makeDetail(): FullTaskDetail {
+  return {
+    projectId: 'p1',
+    config: {},
+    manifest: {
+      slug: '02-demo',
+      masterPlan: { revision: 2 },
+      conflict: { candidatePath: '.smartflows/staging/cand.md' }
+    },
+    state: {
+      slug: '02-demo',
+      badge: 'CONFLICT',
+      currentBriefSha256: 'b1',
+      briefChangedSinceManifest: false,
+      staleArtifactIds: [],
+      hasStaleArtifacts: false,
+      activeSuggestionCount: 2,
+      inactiveSuggestionCount: 1,
+      suggestionReviewCount: 1,
+      unansweredClarificationsCount: 0,
+      inFlightRuns: [],
+      conflict: {
+        target: '02-master-plan.md',
+        expectedSha256: 'e',
+        humanSha256: 'h',
+        candidatePath: '.smartflows/staging/cand.md',
+        detectedAt: 'now'
+      },
+      masterPlanState: {
+        exists: true,
+        diskSha256: 'sha2',
+        manifestSha256: 'sha2',
+        humanEditedOnDisk: true,
+        lastVerifiedSha256: 'sha1',
+        diffSinceLastVerified: '',
+        headingsCheck: null,
+        ledgerCheck: null,
+        passStatuses: [],
+        allPassesVerifiedOnLatestAgentRevision: false
+      },
+      activeRequiredFindings: [],
+      canApproveDirectly: false,
+      requiresStaleBriefAckForApprove: false,
+      canSplit: false
+    },
+    documents: {
+      briefMarkdown: '# Brief',
+      masterPlanMarkdown: '# Master v2',
+      decisionSummaryMarkdown: '# Summary',
+      ledgerMarkdown: '# Ledger',
+      conflictCandidateMarkdown: '# Candidate',
+      suggestions: [
+        { id: 'S01', path: '01-s01.md', agentId: 'claude-opus', family: 'anthropic', status: 'active', markdown: 's1' },
+        { id: 'S02', path: '01-s02.md', agentId: 'agy-gemini', family: 'google', status: 'active', markdown: 's2', blindnessViolated: true },
+        { id: 'S03', path: '01-s03.md', agentId: 'codex', family: 'openai', status: 'inactive', markdown: 's3' }
+      ],
+      suggestionReviews: [
+        { id: 'S01-R01', targetSuggestionId: 'S01', reviewerAgentId: 'agy-gemini', family: 'google', rubric: 'builtin:cross-review', markdown: 'r1', data: null }
+      ],
+      masterReviews: [
+        { id: 'M-R01', passId: 'sufficiency', rubric: 'builtin:plan-sufficiency', reviewerAgentId: 'agy-gemini', family: 'google', approved: true, markdown: 'mr1', data: null }
+      ],
+      masterHistory: [
+        { revision: 1, sha256: 'sha1', author: 'agent', agentId: 'claude-opus', markdown: '# Master v1' },
+        { revision: 2, sha256: 'sha2', author: 'human', markdown: '# Master v2' }
+      ],
+      splitTasks: [{ path: 'tasks/01-shared.md', markdown: '# T01' }]
+    },
+    records: {
+      ledger: null,
+      decisions: null,
+      notes: null,
+      clarifications: null,
+      context: null,
+      taskGraph: { tasks: [{ id: 'T01', wave: 0 }] }
+    }
+  }
+}
+
+describe('buildDocCatalog', () => {
+  it('organizes core tabs, active/archived plans, master history, candidate, and quick-compare presets', () => {
+    const cat = buildDocCatalog(makeDetail())
+    expect(cat.coreTabs.map((t) => t.key)).toEqual(['master', 'summary', 'brief', 'dag'])
+    expect(cat.activePlans.map((p) => p.key)).toEqual(['sug:S01', 'sug:S02'])
+    expect(cat.archivedPlans.map((p) => p.key)).toEqual(['sug:S03'])
+    expect(cat.historyItems.map((h) => h.key)).toEqual(['master@v1', 'master@v2'])
+    expect(cat.conflictItem?.key).toBe('candidate')
+    expect(cat.defaultPrimaryKey).toBe('master')
+    expect(cat.defaultSecondaryKey).toBe('summary')
+
+    const presetIds = cat.quickCompares.map((q) => q.id)
+    expect(presetIds).toContain('master-vs-candidate')
+    expect(presetIds).toContain('s01-vs-s02')
+    expect(presetIds).toContain('master-vs-summary')
+    expect(presetIds).toContain('current-vs-verified')
+    expect(presetIds).toContain('latest-vs-prev')
+  })
+})

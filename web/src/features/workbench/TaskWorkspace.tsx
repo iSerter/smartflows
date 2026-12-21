@@ -1,0 +1,889 @@
+import {
+  CheckSquare,
+  Edit3,
+  FilePlus2,
+  GitMerge,
+  Info,
+  ListTree,
+  MessageSquarePlus,
+  MoreHorizontal,
+  SearchCheck,
+  ShieldCheck,
+  StickyNote
+} from 'lucide-react'
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import {
+  saveTaskBrief,
+  saveTaskMasterPlan,
+  triggerTaskAction,
+  type ApiError,
+  type FullTaskDetail
+} from '../../api'
+import { cn } from '../../lib/cn'
+import type { AnchoredHeading } from '../../lib/headingAnchors'
+import {
+  navigate,
+  type DiffLayoutMode,
+  type InspectorTabId,
+  type Route,
+  type TaskViewMode
+} from '../../lib/router'
+import type { ChecklistFixTarget } from '../../model/approvalChecklist'
+import {
+  buildDocCatalog,
+  type DocCatalogItem,
+  type QuickComparePreset
+} from '../../model/docCatalog'
+import {
+  buildDraftStorageKey,
+  clearDraftFromStorage,
+  createInitialEditorSession,
+  editorSessionReducer,
+  readDraftFromStorage,
+  writeDraftToStorage,
+  type EditableDocKind
+} from '../../model/editorSession'
+import type { NextActionKind } from '../../model/taskPresentation'
+import {
+  Button,
+  MenuContent,
+  MenuItem,
+  MenuRoot,
+  MenuTrigger,
+  Sheet,
+  Tooltip,
+  pushToast
+} from '../../ui'
+import { ClarifySheet } from '../clarify/ClarifySheet'
+import { DocumentBar } from './DocumentBar'
+import { LifecycleStepper } from './LifecycleStepper'
+import type { HeadingJumpRequest } from './MarkdownReader'
+import { NextActionCard } from './NextActionCard'
+import { ProvenancePopover } from './ProvenancePopover'
+import { ReaderCanvas } from './ReaderCanvas'
+import { FindingsTab } from './inspector/FindingsTab'
+import { InfoTab } from './inspector/InfoTab'
+import { NotesTab } from './inspector/NotesTab'
+import { OutlineTab } from './inspector/OutlineTab'
+import { ApproveSheet } from './sheets/ApproveSheet'
+import { ConflictSheet, type ConflictStrategy } from './sheets/ConflictSheet'
+import { MasterSheet } from './sheets/MasterSheet'
+import { ReviewSheet } from './sheets/ReviewSheet'
+import { SuggestSheet } from './sheets/SuggestSheet'
+
+type TaskRoute = Extract<Route, { kind: 'task' }>
+
+export function TaskWorkspace({
+  route,
+  detail,
+  loading,
+  error,
+  compactViewport,
+  wideViewport,
+  inspectorOpen,
+  onInspectorOpenChange,
+  onReloadDetail,
+  onOpenRunsDock,
+  onDirtyChange
+}: {
+  route: TaskRoute
+  detail: FullTaskDetail | null
+  loading: boolean
+  error: string | null
+  compactViewport: boolean
+  wideViewport: boolean
+  inspectorOpen: boolean
+  onInspectorOpenChange: (open: boolean) => void
+  onReloadDetail: () => Promise<void>
+  onOpenRunsDock: () => void
+  onDirtyChange: (dirty: boolean) => void
+}) {
+  const [activeSheet, setActiveSheet] = useState<
+    null | 'suggest' | 'review' | 'master' | 'approve' | 'conflict'
+  >(null)
+  const [busyAction, setBusyAction] = useState(false)
+  const [jumpRequest, setJumpRequest] = useState<HeadingJumpRequest | null>(null)
+  const jumpNonceRef = useRef(0)
+
+  const [editorSession, dispatchEditor] = useReducer(
+    editorSessionReducer,
+    undefined,
+    createInitialEditorSession
+  )
+
+  const editorIsDirty =
+    editorSession.status === 'dirty' || editorSession.status === 'conflict'
+
+  useEffect(() => {
+    onDirtyChange(editorIsDirty)
+    return () => onDirtyChange(false)
+  }, [editorIsDirty, onDirtyChange])
+
+  // Reset editor when switching task slug or project
+  useEffect(() => {
+    dispatchEditor({ type: 'DISCARD' })
+  }, [route.projectId, route.slug])
+
+  const catalog = useMemo(() => (detail ? buildDocCatalog(detail) : null), [detail])
+
+  const primaryKey = useMemo(() => {
+    if (!catalog) return 'brief'
+    if (route.doc && catalog.byKey.has(route.doc)) return route.doc
+    return catalog.defaultPrimaryKey
+  }, [catalog, route.doc])
+
+  const secondaryKey = useMemo(() => {
+    if (!catalog) return 'brief'
+    if (route.cmp && catalog.byKey.has(route.cmp)) return route.cmp
+    return catalog.defaultSecondaryKey
+  }, [catalog, route.cmp])
+
+  const mode: TaskViewMode = route.mode ?? 'read'
+  const diffLayout: DiffLayoutMode = route.diff ?? 'unified'
+  const inspectorTab: InspectorTabId = route.inspector ?? 'outline'
+
+  const updateTaskRoute = useCallback(
+    (patch: Partial<TaskRoute>, opts?: { replace?: boolean }) => {
+      navigate(
+        {
+          ...route,
+          ...patch
+        },
+        { replace: opts?.replace ?? true }
+      )
+    },
+    [route]
+  )
+
+  // Observe external disk updates while editing (SSE drift detection without mutating baseSha256)
+  useEffect(() => {
+    if (!detail || editorSession.status === 'idle' || !editorSession.kind) return
+    const liveSha =
+      editorSession.kind === 'master'
+        ? detail.state.masterPlanState.diskSha256
+        : detail.state.currentBriefSha256
+    const liveContent =
+      editorSession.kind === 'master'
+        ? detail.documents.masterPlanMarkdown
+        : detail.documents.briefMarkdown
+    dispatchEditor({
+      type: 'EXTERNAL_DISK_UPDATE',
+      diskSha256: liveSha,
+      diskContent: liveContent
+    })
+  }, [
+    detail?.state.masterPlanState.diskSha256,
+    detail?.state.currentBriefSha256,
+    detail?.documents.masterPlanMarkdown,
+    detail?.documents.briefMarkdown,
+    editorSession.status,
+    editorSession.kind
+  ])
+
+  // Debounced draft persistence to sessionStorage['sf.draft.<projectId>.<slug>.<kind>']
+  useEffect(() => {
+    if (!editorSession.kind || editorSession.status === 'idle') return
+    if (editorSession.status !== 'dirty' && editorSession.status !== 'conflict') return
+    const key = buildDraftStorageKey(route.projectId, route.slug, editorSession.kind)
+    const timer = setTimeout(() => {
+      writeDraftToStorage(key, editorSession.draftContent)
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [route.projectId, route.slug, editorSession.kind, editorSession.status, editorSession.draftContent])
+
+  // Sync deep-linked `?h=...` on initial load / route change
+  useEffect(() => {
+    if (!route.h) return
+    jumpNonceRef.current += 1
+    setJumpRequest({ heading: route.h, nonce: jumpNonceRef.current })
+  }, [route.h, route.slug])
+
+  const startEditingDoc = useCallback(
+    (kind: EditableDocKind) => {
+      if (!detail) return
+      const baseSha256 =
+        kind === 'master'
+          ? detail.state.masterPlanState.diskSha256
+          : detail.state.currentBriefSha256
+      const baseContent =
+        kind === 'master'
+          ? (detail.documents.masterPlanMarkdown ?? '')
+          : detail.documents.briefMarkdown
+
+      const draftKey = buildDraftStorageKey(route.projectId, route.slug, kind)
+      const restoredDraft = readDraftFromStorage(draftKey)
+      if (restoredDraft !== null && restoredDraft !== baseContent) {
+        pushToast({
+          title: 'Restored unsaved draft',
+          description: 'Recovered your in-progress draft from this tab.',
+          tone: 'info'
+        })
+      }
+
+      dispatchEditor({
+        type: 'START_EDIT',
+        kind,
+        baseSha256,
+        baseContent,
+        restoredDraft
+      })
+      updateTaskRoute({ doc: kind, mode: 'edit' })
+    },
+    [detail, route.projectId, route.slug, updateTaskRoute]
+  )
+
+  // If URL already has mode=edit on reload, initialize the editor session automatically
+  useEffect(() => {
+    if (!detail || !catalog) return
+    if (mode === 'edit' && editorSession.status === 'idle') {
+      const doc = catalog.byKey.get(primaryKey)
+      if (doc?.editableKind) {
+        startEditingDoc(doc.editableKind)
+      } else {
+        updateTaskRoute({ mode: 'read' })
+      }
+    }
+  }, [detail, catalog, mode, primaryKey, editorSession.status, startEditingDoc, updateTaskRoute])
+
+  const confirmLeaveDirtyEditor = useCallback((): boolean => {
+    if (!editorIsDirty) return true
+    return window.confirm('You have unsaved editor changes. Leave edit mode? (Your draft stays saved in this tab.)')
+  }, [editorIsDirty])
+
+  const handleSaveEditor = useCallback(async () => {
+    if (!editorSession.kind) return
+    dispatchEditor({ type: 'SAVE_START' })
+    const expectedSha256 = editorSession.baseSha256 ?? undefined
+    const kind = editorSession.kind
+    const draftContent = editorSession.draftContent
+
+    try {
+      let newSha = ''
+      if (kind === 'brief') {
+        const res = await saveTaskBrief(
+          route.slug,
+          draftContent,
+          route.projectId,
+          expectedSha256
+        )
+        newSha = res.briefSha256
+      } else {
+        const res = await saveTaskMasterPlan({
+          slug: route.slug,
+          content: draftContent,
+          expectedSha256,
+          projectId: route.projectId
+        })
+        newSha = res.sha256
+      }
+
+      clearDraftFromStorage(buildDraftStorageKey(route.projectId, route.slug, kind))
+      dispatchEditor({ type: 'SAVE_SUCCESS', newSha256: newSha, savedContent: draftContent })
+      pushToast({
+        title: kind === 'master' ? 'Master plan saved' : 'Task brief saved',
+        description: 'Saved cleanly with CAS verification.',
+        tone: 'success'
+      })
+      await onReloadDetail()
+      updateTaskRoute({ mode: 'read' })
+    } catch (err: any) {
+      const apiErr = err as ApiError
+      if (apiErr?.status === 409 || apiErr?.code === 'CAS_CONFLICT') {
+        await onReloadDetail()
+        dispatchEditor({
+          type: 'SAVE_CONFLICT',
+          currentSha256: apiErr.currentSha256 ?? null,
+          errorMessage: apiErr.message
+        })
+      } else {
+        dispatchEditor({
+          type: 'SAVE_ERROR',
+          errorMessage: apiErr?.message ?? String(err)
+        })
+      }
+    }
+  }, [editorSession, route.projectId, route.slug, onReloadDetail, updateTaskRoute])
+
+  const runAction = useCallback(
+    async (action: string, payload?: Record<string, unknown>, successMsg?: string) => {
+      setBusyAction(true)
+      try {
+        const res = await triggerTaskAction({
+          slug: route.slug,
+          projectId: route.projectId,
+          action,
+          payload
+        })
+        setActiveSheet(null)
+        await onReloadDetail()
+        if (res?.queued) {
+          pushToast({
+            title: successMsg ?? `Started ${action}`,
+            description: 'Streaming live output in the Runs dock.',
+            tone: 'info'
+          })
+          onOpenRunsDock()
+        } else if (successMsg) {
+          pushToast({ title: successMsg, tone: 'success' })
+        }
+      } catch (err: any) {
+        pushToast({
+          title: `Action failed (${action})`,
+          description: err?.message ?? String(err),
+          tone: 'danger'
+        })
+      } finally {
+        setBusyAction(false)
+      }
+    },
+    [route.slug, route.projectId, onReloadDetail, onOpenRunsDock]
+  )
+
+  const handleToggleArchive = useCallback(
+    (item: DocCatalogItem) => {
+      if (!item.suggestionId) return
+      const wasInactive = item.suggestionStatus === 'inactive'
+      const action = wasInactive ? 'restore-suggestion' : 'archive-suggestion'
+      const undoAction = wasInactive ? 'archive-suggestion' : 'restore-suggestion'
+      void (async () => {
+        try {
+          await triggerTaskAction({
+            slug: route.slug,
+            projectId: route.projectId,
+            action,
+            payload: { suggestionId: item.suggestionId }
+          })
+          await onReloadDetail()
+          pushToast({
+            title: wasInactive
+              ? `Restored ${item.suggestionId}`
+              : `Archived ${item.suggestionId}`,
+            tone: 'neutral',
+            actionLabel: 'Undo',
+            onAction: () => {
+              void triggerTaskAction({
+                slug: route.slug,
+                projectId: route.projectId,
+                action: undoAction,
+                payload: { suggestionId: item.suggestionId }
+              }).then(() => onReloadDetail())
+            }
+          })
+        } catch (err: any) {
+          pushToast({
+            title: 'Update failed',
+            description: err?.message ?? String(err),
+            tone: 'danger'
+          })
+        }
+      })()
+    },
+    [route.slug, route.projectId, onReloadDetail]
+  )
+
+  const focusHeading = useCallback(
+    (targetHeading: string, forceMaster: boolean) => {
+      jumpNonceRef.current += 1
+      const nextNonce = jumpNonceRef.current
+
+      if (forceMaster) {
+        const masterInCompare =
+          mode === 'compare' && (primaryKey === 'master' || secondaryKey === 'master')
+        if (!masterInCompare) {
+          updateTaskRoute({
+            doc: 'master',
+            mode: mode === 'edit' || mode === 'diff' ? 'read' : mode,
+            h: targetHeading
+          })
+        } else {
+          updateTaskRoute({ h: targetHeading })
+        }
+      } else {
+        updateTaskRoute({
+          mode: mode === 'edit' || mode === 'diff' ? 'read' : mode,
+          h: targetHeading
+        })
+      }
+
+      setJumpRequest({ heading: targetHeading, nonce: nextNonce })
+    },
+    [mode, primaryKey, secondaryKey, updateTaskRoute]
+  )
+
+  const handleHeadingMissing = useCallback(
+    (heading: string, suggestion: AnchoredHeading | null) => {
+      pushToast({
+        title: 'Heading not found in current document',
+        description: suggestion
+          ? `"${heading}" is not present. Closest match: "${suggestion.text}".`
+          : `"${heading}" is not present in this revision.`,
+        tone: 'attention',
+        ...(suggestion
+          ? {
+              actionLabel: 'Jump to closest',
+              onAction: () => focusHeading(suggestion.rawLine, false)
+            }
+          : {})
+      })
+    },
+    [focusHeading]
+  )
+
+  const handleNextAction = (kind: NextActionKind) => {
+    switch (kind) {
+      case 'start-planning':
+        void runAction('plan', undefined, 'Planning batch started')
+        break
+      case 'watch-live':
+        onOpenRunsDock()
+        break
+      case 'answer-clarify':
+        updateTaskRoute({ clarify: true }, { replace: false })
+        break
+      case 'resolve-conflict':
+        setActiveSheet('conflict')
+        break
+      case 'synthesize-master':
+      case 'revise-master':
+        setActiveSheet('master')
+        break
+      case 'approve-and-split':
+      case 'review-edits-and-approve':
+        setActiveSheet('approve')
+        break
+      case 'split-into-tasks':
+        void runAction('split', undefined, 'Task DAG split started')
+        break
+      case 'view-task-dag':
+        updateTaskRoute({ doc: 'dag', mode: 'read' })
+        break
+    }
+  }
+
+  const handleFixChecklist = (target: ChecklistFixTarget) => {
+    switch (target.kind) {
+      case 'conflict':
+        setActiveSheet('conflict')
+        break
+      case 'edit-master':
+        startEditingDoc('master')
+        break
+      case 'findings':
+        updateTaskRoute({ inspector: 'findings' })
+        onInspectorOpenChange(true)
+        break
+      case 'revise-master':
+        setActiveSheet('master')
+        break
+    }
+  }
+
+  if (loading && !detail) {
+    return (
+      <div className="flex h-full items-center justify-center p-8 text-xs text-fg-muted">
+        Loading workspace…
+      </div>
+    )
+  }
+
+  if (!detail || !catalog) {
+    return (
+      <div className="p-6">
+        <div className="rounded-2xl border border-danger-border/40 bg-danger-bg p-5 text-xs text-danger-fg">
+          {error ?? 'Could not load task details.'}
+        </div>
+      </div>
+    )
+  }
+
+  const primaryDoc = catalog.byKey.get(primaryKey) ?? catalog.items[0]!
+  const secondaryDoc = catalog.byKey.get(secondaryKey) ?? catalog.items[0]!
+
+  const inspectorBody = (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center gap-1 border-b border-hairline bg-surface px-3 py-2.5">
+        {(
+          [
+            { id: 'outline', label: 'Outline', icon: ListTree },
+            { id: 'findings', label: 'Findings', icon: CheckSquare },
+            { id: 'notes', label: 'Notes', icon: StickyNote },
+            { id: 'info', label: 'Info', icon: Info }
+          ] as const
+        ).map(({ id, label, icon: Icon }) => {
+          const active = inspectorTab === id
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => updateTaskRoute({ inspector: id })}
+              className={cn(
+                'inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                active
+                  ? 'bg-accent-tint text-accent-link font-semibold'
+                  : 'text-fg-secondary hover:bg-surface-subtle hover:text-fg'
+              )}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span>{label}</span>
+            </button>
+          )
+        })}
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4">
+        {inspectorTab === 'outline' && (
+          <OutlineTab
+            markdown={primaryDoc.content}
+            isMasterOrPlan={
+              primaryDoc.key === 'master' || primaryDoc.group === 'plans'
+            }
+            onJumpToHeading={(h) => focusHeading(h, false)}
+          />
+        )}
+        {inspectorTab === 'findings' && (
+          <FindingsTab
+            detail={detail}
+            onJumpToMasterHeading={(h) => focusHeading(h, true)}
+          />
+        )}
+        {inspectorTab === 'notes' && (
+          <NotesTab
+            projectId={route.projectId}
+            slug={route.slug}
+            detail={detail}
+            onNoteAdded={onReloadDetail}
+          />
+        )}
+        {inspectorTab === 'info' && <InfoTab detail={detail} />}
+      </div>
+    </div>
+  )
+
+  return (
+    <div className="flex h-full min-h-0 overflow-hidden">
+      {/* Main Task Column */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Task Header: Stepper + NextAction + Secondary Action Bar */}
+        <div className="shrink-0 space-y-3.5 border-b border-hairline bg-canvas px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <LifecycleStepper state={detail.state} />
+            <ProvenancePopover detail={detail} />
+          </div>
+
+          <NextActionCard
+            state={detail.state}
+            manifest={detail.manifest}
+            busy={busyAction}
+            onTriggerNextAction={handleNextAction}
+          />
+
+          {/* Secondary Action Bar (unbounded actions always 1 click away) */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Tooltip content="Request additional plan suggestion(s)">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setActiveSheet('suggest')}
+              >
+                <FilePlus2 className="h-4 w-4" />
+                <span>+ Suggestion</span>
+              </Button>
+            </Tooltip>
+
+            <Tooltip content="Launch targeted review with custom rubric">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setActiveSheet('review')}
+              >
+                <SearchCheck className="h-4 w-4" />
+                <span>+ Review &amp; rubric</span>
+              </Button>
+            </Tooltip>
+
+            <Tooltip content="Synthesize or revise the Master Plan">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setActiveSheet('master')}
+              >
+                <GitMerge className="h-4 w-4" />
+                <span>
+                  {detail.state.masterPlanState.exists
+                    ? 'Revise master'
+                    : 'Synthesize master'}
+                </span>
+              </Button>
+            </Tooltip>
+
+            <Tooltip content="Add human note (never launches an agent)">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  updateTaskRoute({ inspector: 'notes' })
+                  onInspectorOpenChange(true)
+                }}
+              >
+                <MessageSquarePlus className="h-4 w-4" />
+                <span>Add note</span>
+              </Button>
+            </Tooltip>
+
+            {primaryDoc.editableKind && mode !== 'edit' && (
+              <Tooltip content={`Edit ${primaryDoc.shortLabel} (CAS protected)`}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => startEditingDoc(primaryDoc.editableKind!)}
+                >
+                  <Edit3 className="h-4 w-4" />
+                  <span>Edit</span>
+                </Button>
+              </Tooltip>
+            )}
+
+            <MenuRoot>
+              <MenuTrigger asChild>
+                <Button variant="ghost" size="sm" aria-label="More actions" className="px-2.5">
+                  <MoreHorizontal className="h-4 w-4" />
+                </Button>
+              </MenuTrigger>
+              <MenuContent align="start">
+                {detail.state.masterPlanState.exists && (
+                  <MenuItem onSelect={() => setActiveSheet('approve')}>
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>Approve &amp; split…</span>
+                  </MenuItem>
+                )}
+                {detail.state.conflict && (
+                  <MenuItem onSelect={() => setActiveSheet('conflict')} destructive>
+                    <span>Resolve edit conflict…</span>
+                  </MenuItem>
+                )}
+                <MenuItem onSelect={() => startEditingDoc('brief')}>
+                  <Edit3 className="h-3.5 w-3.5" />
+                  <span>Edit task brief</span>
+                </MenuItem>
+                {detail.state.masterPlanState.exists && (
+                  <MenuItem onSelect={() => startEditingDoc('master')}>
+                    <Edit3 className="h-3.5 w-3.5" />
+                    <span>Edit master plan</span>
+                  </MenuItem>
+                )}
+                <MenuItem onSelect={() => updateTaskRoute({ clarify: true }, { replace: false })}>
+                  <span>Open Clarify gate…</span>
+                </MenuItem>
+              </MenuContent>
+            </MenuRoot>
+          </div>
+        </div>
+
+        {/* Horizontal Document Bar */}
+        <DocumentBar
+          catalog={catalog}
+          primaryKey={primaryKey}
+          secondaryKey={secondaryKey}
+          mode={mode}
+          compactViewport={compactViewport}
+          onSelectPrimary={(key) => {
+            if (!confirmLeaveDirtyEditor()) return
+            dispatchEditor({ type: 'DISCARD' })
+            updateTaskRoute({
+              doc: key,
+              mode: mode === 'edit' ? 'read' : mode
+            })
+          }}
+          onSelectSecondary={(key) => updateTaskRoute({ cmp: key })}
+          onSwapPanes={() =>
+            updateTaskRoute({ doc: secondaryKey, cmp: primaryKey })
+          }
+          onSelectMode={(nextMode) => {
+            if (nextMode === mode) return
+            if (mode === 'edit' && !confirmLeaveDirtyEditor()) return
+            if (nextMode === 'edit' && primaryDoc.editableKind) {
+              startEditingDoc(primaryDoc.editableKind)
+            } else {
+              dispatchEditor({ type: 'DISCARD' })
+              updateTaskRoute({ mode: nextMode })
+            }
+          }}
+          onQuickCompare={(preset: QuickComparePreset) => {
+            if (!confirmLeaveDirtyEditor()) return
+            dispatchEditor({ type: 'DISCARD' })
+            updateTaskRoute({
+              doc: preset.leftKey,
+              cmp: preset.rightKey,
+              mode: compactViewport && preset.preferredMode === 'compare' ? 'read' : preset.preferredMode
+            })
+          }}
+          onToggleArchive={handleToggleArchive}
+        />
+
+        {/* Reader / Compare / Diff / Edit / DAG Canvas */}
+        <div className="flex-1 min-h-0 overflow-hidden">
+          <ReaderCanvas
+            detail={detail}
+            primaryDoc={primaryDoc}
+            secondaryDoc={secondaryDoc}
+            mode={mode}
+            diffLayout={diffLayout}
+            compactViewport={compactViewport}
+            jumpRequest={jumpRequest}
+            onHeadingMissing={handleHeadingMissing}
+            onDiffLayoutChange={(next) => updateTaskRoute({ diff: next })}
+            onOpenTaskSpec={(docKey) => updateTaskRoute({ doc: docKey, mode: 'read' })}
+            onToggleArchive={handleToggleArchive}
+            editorSession={editorSession}
+            onChangeDraft={(content) => dispatchEditor({ type: 'CHANGE_DRAFT', content })}
+            onSaveEditor={handleSaveEditor}
+            onCancelEditor={() => {
+              if (!confirmLeaveDirtyEditor()) return
+              dispatchEditor({ type: 'DISCARD' })
+              updateTaskRoute({ mode: 'read' })
+            }}
+            onRebaseEditor={() => {
+              if (!editorSession.kind) return
+              const liveSha =
+                editorSession.kind === 'master'
+                  ? detail.state.masterPlanState.diskSha256
+                  : detail.state.currentBriefSha256
+              const liveContent =
+                editorSession.kind === 'master'
+                  ? (detail.documents.masterPlanMarkdown ?? '')
+                  : detail.documents.briefMarkdown
+              dispatchEditor({
+                type: 'REBASE_ON_DISK',
+                newBaseSha256: liveSha,
+                newBaseContent: liveContent,
+                keepDraft: true
+              })
+            }}
+            onReloadEditorDisk={() => {
+              if (!editorSession.kind) return
+              const liveSha =
+                editorSession.kind === 'master'
+                  ? detail.state.masterPlanState.diskSha256
+                  : detail.state.currentBriefSha256
+              const liveContent =
+                editorSession.kind === 'master'
+                  ? (detail.documents.masterPlanMarkdown ?? '')
+                  : detail.documents.briefMarkdown
+              clearDraftFromStorage(
+                buildDraftStorageKey(route.projectId, route.slug, editorSession.kind)
+              )
+              dispatchEditor({
+                type: 'REBASE_ON_DISK',
+                newBaseSha256: liveSha,
+                newBaseContent: liveContent,
+                keepDraft: false
+              })
+            }}
+          />
+        </div>
+      </div>
+
+      {/* Pinned Inspector (>=1280px) */}
+      {wideViewport && inspectorOpen && (
+        <aside
+          aria-label="Task inspector"
+          className="w-[360px] shrink-0 border-l border-hairline bg-surface overflow-hidden"
+        >
+          {inspectorBody}
+        </aside>
+      )}
+
+      {/* Slide-over Inspector Sheet (<1280px) */}
+      {!wideViewport && (
+        <Sheet
+          open={inspectorOpen}
+          onOpenChange={onInspectorOpenChange}
+          size="sm"
+          title="Inspector"
+        >
+          <div className="-mx-5 -my-4 h-[calc(100vh-5rem)]">{inspectorBody}</div>
+        </Sheet>
+      )}
+
+      {/* Action & Gate Sheets */}
+      <SuggestSheet
+        open={activeSheet === 'suggest'}
+        onOpenChange={(o) => !o && setActiveSheet(null)}
+        slug={route.slug}
+        projectId={route.projectId}
+        config={detail.config}
+        busy={busyAction}
+        onLaunch={(payload) => runAction('suggest', payload, 'Suggestion batch started')}
+      />
+
+      <ReviewSheet
+        open={activeSheet === 'review'}
+        onOpenChange={(o) => !o && setActiveSheet(null)}
+        slug={route.slug}
+        projectId={route.projectId}
+        detail={detail}
+        busy={busyAction}
+        onLaunch={(payload) => runAction('review', payload, 'Review started')}
+      />
+
+      <MasterSheet
+        open={activeSheet === 'master'}
+        onOpenChange={(o) => !o && setActiveSheet(null)}
+        slug={route.slug}
+        projectId={route.projectId}
+        detail={detail}
+        busy={busyAction}
+        onLaunch={(payload) => runAction('master', payload, 'Master synthesis started')}
+      />
+
+      <ApproveSheet
+        open={activeSheet === 'approve'}
+        onOpenChange={(o) => !o && setActiveSheet(null)}
+        slug={route.slug}
+        projectId={route.projectId}
+        detail={detail}
+        busy={busyAction}
+        onApprove={({ split, acknowledgeStaleBrief }) =>
+          runAction(
+            'approve',
+            { split, acknowledgeStaleBrief },
+            split ? 'Master plan approved — splitting into tasks' : 'Master plan approved'
+          )
+        }
+        onSplitOnly={() => runAction('split', undefined, 'Task DAG split started')}
+        onFixTarget={handleFixChecklist}
+      />
+
+      <ConflictSheet
+        open={activeSheet === 'conflict'}
+        onOpenChange={(o) => !o && setActiveSheet(null)}
+        detail={detail}
+        busy={busyAction}
+        onInspectDiff={() =>
+          updateTaskRoute({ doc: 'master', cmp: 'candidate', mode: 'diff' })
+        }
+        onResolve={(strategy: ConflictStrategy) =>
+          runAction(
+            'resolve-conflict',
+            { strategy },
+            strategy === 'merge' ? 'Conflict merge started' : 'Conflict resolved'
+          )
+        }
+      />
+
+      <ClarifySheet
+        open={Boolean(route.clarify)}
+        onOpenChange={(open) => {
+          if (!open) updateTaskRoute({ clarify: undefined }, { replace: true })
+        }}
+        slug={route.slug}
+        projectId={route.projectId}
+        detail={detail}
+        onSubmitted={(continued) => {
+          void onReloadDetail()
+          if (continued) onOpenRunsDock()
+        }}
+      />
+    </div>
+  )
+}

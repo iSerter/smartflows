@@ -173,4 +173,388 @@ describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) 
     expect(elapsedMs).toBeLessThan(500)
     await reader.cancel().catch(() => {})
   })
+
+  it('enforces atomic brief CAS, preview options, non-default error attribution, clarify error broadcast, and default-repo delete guard', async () => {
+    const secondRepo = path.join(tmpDir, 'repo-second')
+    fs.mkdirSync(secondRepo, { recursive: true })
+    execFileSync('git', ['init'], { cwd: secondRepo, stdio: 'ignore' })
+
+    const registry = new CliAgentRegistry({
+      fake: new FakeProvider([]),
+      'claude-code': new FakeProvider([]),
+      antigravity: new FakeProvider([]),
+      codex: new FakeProvider([]),
+      opencode: new FakeProvider([])
+    })
+
+    const handle = await startSmartFlowsServer({
+      defaultRepoRoot: repoRoot,
+      host: '127.0.0.1',
+      port: 0,
+      homeDir,
+      registry
+    })
+
+    try {
+      const base = `http://127.0.0.1:${handle.port}`
+      const authHeaders = {
+        'X-SmartFlows-Token': handle.bootstrapToken,
+        'Content-Type': 'application/json'
+      }
+
+      // Register second repo
+      const projListRes = await fetch(`${base}/api/projects`, { headers: authHeaders })
+      const projList = (await projListRes.json()) as any
+      const defaultProjectId: string = projList.defaultProjectId
+
+      const regRes = await fetch(`${base}/api/projects`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ path: secondRepo, name: 'Second Repo' })
+      })
+      const regJson = (await regRes.json()) as any
+      expect(regRes.status).toBe(200)
+      const secondProjectId: string = regJson.project.id
+
+      // Refuses deleting startup default repo with 409
+      const delDefaultRes = await fetch(`${base}/api/projects/${defaultProjectId}`, {
+        method: 'DELETE',
+        headers: authHeaders
+      })
+      expect(delDefaultRes.status).toBe(409)
+
+      // Create task in default repo and test brief CAS
+      const createRes = await fetch(`${base}/api/tasks`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          projectId: defaultProjectId,
+          slug: '02-cas-brief',
+          briefContent: '# Initial Brief\n'
+        })
+      })
+      expect(createRes.status).toBe(200)
+      const created = (await createRes.json()) as any
+      const initialSha: string = created.state.currentBriefSha256
+      expect(initialSha).toBeTruthy()
+
+      // Stale expectedSha256 -> 409 CAS_CONFLICT with currentSha256
+      const stalePut = await fetch(`${base}/api/tasks/02-cas-brief/brief`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({
+          projectId: defaultProjectId,
+          content: '# Stale Attempt\n',
+          expectedSha256: 'deadbeef0000'
+        })
+      })
+      expect(stalePut.status).toBe(409)
+      const staleJson = (await stalePut.json()) as any
+      expect(staleJson.code).toBe('CAS_CONFLICT')
+      expect(staleJson.currentSha256).toBe(initialSha)
+
+      // Two concurrent PUTs with same base: exactly one succeeds, one 409
+      const [c1, c2] = await Promise.all([
+        fetch(`${base}/api/tasks/02-cas-brief/brief`, {
+          method: 'PUT',
+          headers: authHeaders,
+          body: JSON.stringify({
+            projectId: defaultProjectId,
+            content: '# Winner A\n',
+            expectedSha256: initialSha
+          })
+        }),
+        fetch(`${base}/api/tasks/02-cas-brief/brief`, {
+          method: 'PUT',
+          headers: authHeaders,
+          body: JSON.stringify({
+            projectId: defaultProjectId,
+            content: '# Winner B\n',
+            expectedSha256: initialSha
+          })
+        })
+      ])
+      const statuses = [c1.status, c2.status].sort()
+      expect(statuses).toEqual([200, 409])
+
+      // Omitted expectedSha256 remains backwards compatible -> 200
+      const compatPut = await fetch(`${base}/api/tasks/02-cas-brief/brief`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({
+          projectId: defaultProjectId,
+          content: '# Backwards Compat\n'
+        })
+      })
+      expect(compatPut.status).toBe(200)
+
+      // Preview route: _new sentinel, preset override, skipInitialSynthesis
+      const prevStdRes = await fetch(`${base}/api/tasks/_new/preview`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          projectId: defaultProjectId,
+          action: 'plan',
+          preset: 'plan-standard'
+        })
+      })
+      expect(prevStdRes.status).toBe(200)
+      const prevStd = ((await prevStdRes.json()) as any).preview
+
+      const prevDeepRes = await fetch(`${base}/api/tasks/_new/preview`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          projectId: defaultProjectId,
+          action: 'plan',
+          preset: 'plan-deep'
+        })
+      })
+      expect(prevDeepRes.status).toBe(200)
+      const prevDeep = ((await prevDeepRes.json()) as any).preview
+      expect(prevDeep.totalPlannedRuns).toBeGreaterThan(prevStd.totalPlannedRuns)
+
+      const prevMasterFullRes = await fetch(`${base}/api/tasks/02-cas-brief/preview`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ projectId: defaultProjectId, action: 'master' })
+      })
+      const prevMasterFull = ((await prevMasterFullRes.json()) as any).preview
+
+      const prevMasterSkipRes = await fetch(`${base}/api/tasks/02-cas-brief/preview`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          projectId: defaultProjectId,
+          action: 'master',
+          skipInitialSynthesis: true
+        })
+      })
+      const prevMasterSkip = ((await prevMasterSkipRes.json()) as any).preview
+      expect(prevMasterSkip.totalPlannedRuns).toBe(prevMasterFull.totalPlannedRuns - 2)
+
+      // Open SSE stream to verify non-default project error attribution & clarify failure broadcast
+      const sseRes = await fetch(`${base}/api/events`, {
+        headers: { 'X-SmartFlows-Token': handle.bootstrapToken }
+      })
+      const reader = sseRes.body!.getReader()
+      const decoder = new TextDecoder()
+      const receivedEvents: any[] = []
+      const readUntil = async (predicate: () => boolean, timeoutMs = 4000): Promise<void> => {
+        const deadline = Date.now() + timeoutMs
+        let buf = ''
+        while (!predicate() && Date.now() < deadline) {
+          const chunk = await Promise.race([
+            reader.read(),
+            new Promise<{ done: true; value: undefined }>((r) =>
+              setTimeout(() => r({ done: true, value: undefined }), 500)
+            )
+          ])
+          if (!chunk.value) continue
+          buf += decoder.decode(chunk.value, { stream: true })
+          const parts = buf.split('\n\n')
+          buf = parts.pop() ?? ''
+          for (const frame of parts) {
+            const dataLine = frame
+              .split('\n')
+              .find((l) => l.startsWith('data:'))
+            if (dataLine) {
+              try {
+                receivedEvents.push(JSON.parse(dataLine.slice(5).trim()))
+              } catch {
+                /* ignore */
+              }
+            }
+          }
+        }
+      }
+
+      // Trigger async error on non-default project (missing task slug)
+      const asyncErrRes = await fetch(`${base}/api/tasks/nonexistent-slug/actions/plan`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ projectId: secondProjectId })
+      })
+      expect(asyncErrRes.status).toBe(200)
+      await readUntil(() =>
+        receivedEvents.some(
+          (e) =>
+            e.type === 'task-updated' &&
+            e.badge === 'ERROR' &&
+            e.taskSlug === 'nonexistent-slug' &&
+            e.projectId === secondProjectId
+        )
+      )
+      expect(
+        receivedEvents.some(
+          (e) =>
+            e.type === 'task-updated' &&
+            e.badge === 'ERROR' &&
+            e.taskSlug === 'nonexistent-slug' &&
+            e.projectId === secondProjectId
+        )
+      ).toBe(true)
+
+      // Create task with clarifications in second repo, then fail continuePlan (no fake responses queued -> error)
+      await fetch(`${base}/api/tasks`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          projectId: secondProjectId,
+          slug: '03-clarify-err',
+          briefContent: '# Clarify Test\n'
+        })
+      })
+      const clarTaskDir = path.join(secondRepo, 'tasks', '03-clarify-err')
+      const manifestPath = path.join(clarTaskDir, 'data', 'manifest.json')
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'))
+      const clarArtifact = {
+        version: 1,
+        generatedAt: new Date().toISOString(),
+        agentId: 'claude-opus',
+        briefSha256: manifest.brief.sha256,
+        questions: [
+          {
+            id: 'Q1',
+            question: 'Pick a color?',
+            whyCodeCannotAnswer: 'Preference',
+            options: ['Blue', 'Green'],
+            defaultOption: 'Blue'
+          }
+        ]
+      }
+      fs.writeFileSync(
+        path.join(clarTaskDir, 'data', '00-clarifications.json'),
+        JSON.stringify(clarArtifact, null, 2)
+      )
+      manifest.clarifications = {
+        path: 'data/00-clarifications.json',
+        sha256: 'abc',
+        briefSha256: manifest.brief.sha256
+      }
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
+
+      const clarRes = await fetch(`${base}/api/tasks/03-clarify-err/clarify`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          projectId: secondProjectId,
+          answers: { Q1: 'Blue' },
+          continuePlan: true
+        })
+      })
+      expect(clarRes.status).toBe(200)
+
+      await readUntil(() =>
+        receivedEvents.some(
+          (e) =>
+            e.type === 'task-updated' &&
+            e.badge === 'ERROR' &&
+            e.taskSlug === '03-clarify-err' &&
+            e.projectId === secondProjectId
+        )
+      )
+      expect(
+        receivedEvents.some(
+          (e) =>
+            e.type === 'task-updated' &&
+            e.badge === 'ERROR' &&
+            e.taskSlug === '03-clarify-err' &&
+            e.projectId === secondProjectId
+        )
+      ).toBe(true)
+
+      await reader.cancel().catch(() => {})
+
+      // Delete non-default repo succeeds
+      const delSecondRes = await fetch(`${base}/api/projects/${secondProjectId}`, {
+        method: 'DELETE',
+        headers: authHeaders
+      })
+      expect(delSecondRes.status).toBe(200)
+      const delSecondJson = (await delSecondRes.json()) as any
+      expect(delSecondJson.removed).toBe(true)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('hardens static SPA serving with strict CSP, containment, Cache-Control, MIME types, and 404 on missing assets', async () => {
+    const staticDir = path.join(tmpDir, 'static-web')
+    fs.mkdirSync(path.join(staticDir, 'assets'), { recursive: true })
+    fs.writeFileSync(path.join(staticDir, 'index.html'), '<!doctype html><html><body>SPA</body></html>')
+    fs.writeFileSync(path.join(staticDir, 'theme-boot.js'), '/* theme boot */')
+    fs.writeFileSync(path.join(staticDir, 'assets', 'app-abc123.js'), 'console.log("ok")')
+    fs.writeFileSync(path.join(staticDir, 'assets', 'font.woff2'), Buffer.from('wOF2'))
+    // Sibling file with prefix-colliding directory name to verify path.relative containment
+    const siblingDir = `${staticDir}-secret`
+    fs.mkdirSync(siblingDir, { recursive: true })
+    fs.writeFileSync(path.join(siblingDir, 'leak.txt'), 'TOP_SECRET')
+
+    const { app } = createSmartFlowsApp({
+      defaultRepoRoot: repoRoot,
+      host: '127.0.0.1',
+      port: 4317,
+      homeDir,
+      staticWebDir: staticDir
+    })
+    const hostHdr = { Host: '127.0.0.1:4317' }
+
+    // GET / -> CSP, nosniff, Referrer-Policy, no-cache
+    const rootRes = await app.request('http://127.0.0.1:4317/', { headers: hostHdr })
+    expect(rootRes.status).toBe(200)
+    expect(rootRes.headers.get('content-security-policy')).toContain("script-src 'self'")
+    expect(rootRes.headers.get('content-security-policy')).toContain("img-src 'self' data:")
+    expect(rootRes.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(rootRes.headers.get('referrer-policy')).toBe('no-referrer')
+    expect(rootRes.headers.get('cache-control')).toBe('no-cache')
+
+    // /theme-boot.js -> no-cache + JS MIME
+    const bootRes = await app.request('http://127.0.0.1:4317/theme-boot.js', { headers: hostHdr })
+    expect(bootRes.status).toBe(200)
+    expect(bootRes.headers.get('cache-control')).toBe('no-cache')
+    expect(bootRes.headers.get('content-type')).toContain('application/javascript')
+
+    // Existing /assets/app-abc123.js -> immutable
+    const assetRes = await app.request('http://127.0.0.1:4317/assets/app-abc123.js', {
+      headers: hostHdr
+    })
+    expect(assetRes.status).toBe(200)
+    expect(assetRes.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(assetRes.headers.get('content-type')).toContain('application/javascript')
+
+    // .woff2 MIME type
+    const fontRes = await app.request('http://127.0.0.1:4317/assets/font.woff2', {
+      headers: hostHdr
+    })
+    expect(fontRes.status).toBe(200)
+    expect(fontRes.headers.get('content-type')).toBe('font/woff2')
+
+    // Missing /assets/old.js -> 404 (not index.html!)
+    const missingAsset = await app.request('http://127.0.0.1:4317/assets/old.js', {
+      headers: hostHdr
+    })
+    expect(missingAsset.status).toBe(404)
+
+    // Missing /foo.png -> 404
+    const missingExt = await app.request('http://127.0.0.1:4317/foo.png', { headers: hostHdr })
+    expect(missingExt.status).toBe(404)
+
+    // Extensionless /deep/route -> SPA index.html fallback
+    const spaFallback = await app.request('http://127.0.0.1:4317/deep/route', { headers: hostHdr })
+    expect(spaFallback.status).toBe(200)
+    expect(await spaFallback.text()).toContain('SPA')
+
+    // Path traversal blocked (percent-encoded and sibling prefix)
+    const traversal1 = await app.request('http://127.0.0.1:4317/%2e%2e/static-web-secret/leak.txt', {
+      headers: hostHdr
+    })
+    expect(traversal1.status).toBe(404)
+    expect(await traversal1.text()).not.toContain('TOP_SECRET')
+
+    // /api/* responses carry no SPA CSP
+    const healthRes = await app.request('http://127.0.0.1:4317/api/health', { headers: hostHdr })
+    expect(healthRes.status).toBe(200)
+    expect(healthRes.headers.get('content-security-policy')).toBeNull()
+  })
 })

@@ -1,0 +1,385 @@
+import type { TaskLifecycleBadge } from '../../../src/schemas/wireTypes'
+import type { EvaluatedTaskStateDto } from '../api'
+
+export type SemanticTone = 'neutral' | 'info' | 'attention' | 'danger' | 'success' | 'human'
+
+export type LifecycleStageId = 'brief' | 'clarify' | 'plans' | 'master' | 'approved'
+
+export interface BadgePresentation {
+  label: string
+  tone: SemanticTone
+  icon:
+    | 'file-text'
+    | 'loader'
+    | 'help-circle'
+    | 'alert-triangle'
+    | 'layers'
+    | 'edit-3'
+    | 'check-circle'
+    | 'pen-tool'
+    | 'shield-check'
+    | 'git-branch'
+  stage: LifecycleStageId
+  caption: string
+  needsHumanAttention: boolean
+}
+
+/**
+ * Exhaustive mapping over `TaskLifecycleBadge` (type-imported from `src/schemas/wireTypes.ts`).
+ * Adding a new backend badge breaks TypeScript compile until mapped here.
+ */
+export const TASK_BADGE_PRESENTATION: Record<TaskLifecycleBadge, BadgePresentation> = {
+  NEW: {
+    label: 'Draft',
+    tone: 'neutral',
+    icon: 'file-text',
+    stage: 'brief',
+    caption: 'Brief ready',
+    needsHumanAttention: false
+  },
+  RUNNING: {
+    label: 'Agents working',
+    tone: 'info',
+    icon: 'loader',
+    stage: 'plans',
+    caption: 'Running in background',
+    needsHumanAttention: false
+  },
+  NEEDS_CLARIFICATION: {
+    label: 'Needs your answers',
+    tone: 'attention',
+    icon: 'help-circle',
+    stage: 'clarify',
+    caption: 'Clarify gate paused',
+    needsHumanAttention: true
+  },
+  CONFLICT: {
+    label: 'Edit conflict',
+    tone: 'danger',
+    icon: 'alert-triangle',
+    stage: 'master',
+    caption: 'Manual merge needed',
+    needsHumanAttention: true
+  },
+  WORKBENCH_READY: {
+    label: 'Plans ready',
+    tone: 'attention',
+    icon: 'layers',
+    stage: 'plans',
+    caption: 'Ready to synthesize',
+    needsHumanAttention: true
+  },
+  MASTER_NEEDS_REVISION: {
+    label: 'Needs revision',
+    tone: 'attention',
+    icon: 'edit-3',
+    stage: 'master',
+    caption: 'Open findings remain',
+    needsHumanAttention: true
+  },
+  MASTER_VERIFIED: {
+    label: 'Ready to approve',
+    tone: 'success',
+    icon: 'check-circle',
+    stage: 'master',
+    caption: 'Verified',
+    needsHumanAttention: true
+  },
+  HUMAN_EDITED_DIFF_READY: {
+    label: 'Your edits are ready',
+    tone: 'human',
+    icon: 'pen-tool',
+    stage: 'master',
+    caption: 'Your edits are ready',
+    needsHumanAttention: true
+  },
+  APPROVED: {
+    label: 'Approved',
+    tone: 'success',
+    icon: 'shield-check',
+    stage: 'approved',
+    caption: 'Ready to split',
+    needsHumanAttention: false
+  },
+  SPLIT_COMPLETE: {
+    label: 'Done',
+    tone: 'success',
+    icon: 'git-branch',
+    stage: 'approved',
+    caption: 'Split complete',
+    needsHumanAttention: false
+  }
+}
+
+export function getBadgePresentation(badge: TaskLifecycleBadge): BadgePresentation {
+  return TASK_BADGE_PRESENTATION[badge]
+}
+
+export type NextActionKind =
+  | 'start-planning'
+  | 'watch-live'
+  | 'answer-clarify'
+  | 'resolve-conflict'
+  | 'synthesize-master'
+  | 'revise-master'
+  | 'approve-and-split'
+  | 'review-edits-and-approve'
+  | 'split-into-tasks'
+  | 'view-task-dag'
+
+export interface SecondaryGateChip {
+  id: 'stale-brief' | 'clarify-pending' | 'in-flight' | 'blindness-warning'
+  label: string
+  tone: SemanticTone
+}
+
+export interface NextActionPlan {
+  action: NextActionKind
+  title: string
+  ctaLabel: string
+  reason: string
+  tone: SemanticTone
+  secondaryChips: SecondaryGateChip[]
+}
+
+/**
+ * Deterministic System-1 next action derivation.
+ * Explicit precedence: CONFLICT > NEEDS_CLARIFICATION (unanswered > 0) > RUNNING > badge-specific.
+ */
+export function deriveNextAction(
+  state: EvaluatedTaskStateDto,
+  manifest?: { suggestions?: Array<{ blindnessViolated?: boolean; status?: string }> }
+): NextActionPlan {
+  const secondaryChips: SecondaryGateChip[] = []
+
+  const hasStaleBrief =
+    state.staleArtifactIds.length > 0 || state.requiresStaleBriefAckForApprove
+  if (hasStaleBrief) {
+    secondaryChips.push({
+      id: 'stale-brief',
+      label: 'Brief changed',
+      tone: 'attention'
+    })
+  }
+
+  const hasBlindnessWarning = Boolean(
+    manifest?.suggestions?.some((s) => s.status !== 'inactive' && s.blindnessViolated)
+  )
+  if (hasBlindnessWarning) {
+    secondaryChips.push({
+      id: 'blindness-warning',
+      label: 'Blindness audit warning',
+      tone: 'attention'
+    })
+  }
+
+  // 1. Highest precedence: CONFLICT
+  if (state.conflict || state.badge === 'CONFLICT') {
+    if (state.unansweredClarificationsCount > 0) {
+      secondaryChips.push({
+        id: 'clarify-pending',
+        label: `${state.unansweredClarificationsCount} clarification(s) pending`,
+        tone: 'attention'
+      })
+    }
+    if (state.inFlightRuns.length > 0) {
+      secondaryChips.push({
+        id: 'in-flight',
+        label: `${state.inFlightRuns.length} run(s) active`,
+        tone: 'info'
+      })
+    }
+    return {
+      action: 'resolve-conflict',
+      title: 'Resolve edit conflict on master plan',
+      ctaLabel: 'Resolve conflict',
+      reason:
+        'You edited 02-master-plan.md while an agent was synthesizing. Your file is untouched; compare and pick how to proceed.',
+      tone: 'danger',
+      secondaryChips
+    }
+  }
+
+  // 2. Second precedence: NEEDS_CLARIFICATION (unanswered > 0)
+  if (state.unansweredClarificationsCount > 0 || state.badge === 'NEEDS_CLARIFICATION') {
+    const count = Math.max(1, state.unansweredClarificationsCount)
+    if (state.inFlightRuns.length > 0) {
+      secondaryChips.push({
+        id: 'in-flight',
+        label: `${state.inFlightRuns.length} run(s) active`,
+        tone: 'info'
+      })
+    }
+    return {
+      action: 'answer-clarify',
+      title: `Answer ${count} clarifying ${count === 1 ? 'question' : 'questions'}`,
+      ctaLabel: `Answer ${count} ${count === 1 ? 'question' : 'questions'}`,
+      reason:
+        'Planning paused on product or scope ambiguities that cannot be inferred from repository code alone.',
+      tone: 'attention',
+      secondaryChips
+    }
+  }
+
+  // 3. Third precedence: RUNNING (in-flight runs active)
+  if (state.inFlightRuns.length > 0 || state.badge === 'RUNNING') {
+    const count = Math.max(1, state.inFlightRuns.length)
+    return {
+      action: 'watch-live',
+      title: `${count} agent ${count === 1 ? 'run' : 'runs'} in progress`,
+      ctaLabel: 'Watch live',
+      reason:
+        'Agents are actively streaming output. Open the Runs dock to watch tool calls or cancel an individual run.',
+      tone: 'info',
+      secondaryChips
+    }
+  }
+
+  // 4. Badge-specific branches
+  switch (state.badge) {
+    case 'NEW':
+      return {
+        action: 'start-planning',
+        title: 'Start blind multi-agent planning',
+        ctaLabel: 'Start planning',
+        reason:
+          'Generate repository context, check for ambiguities, and launch independent blind plan suggestions with cross-reviews.',
+        tone: 'neutral',
+        secondaryChips
+      }
+
+    case 'WORKBENCH_READY':
+      return {
+        action: 'synthesize-master',
+        title: 'Synthesize verified Master Plan',
+        ctaLabel: 'Synthesize master plan',
+        reason: `${state.activeSuggestionCount} plan suggestion(s) and ${state.suggestionReviewCount} review(s) are ready to merge into a verified master plan.`,
+        tone: 'attention',
+        secondaryChips
+      }
+
+    case 'MASTER_NEEDS_REVISION': {
+      const violations = state.masterPlanState.ledgerCheck?.violations?.length ?? 0
+      const unverifiedPasses = state.masterPlanState.passStatuses.filter((p) => !p.verified).length
+      const openCount = violations > 0 ? violations : unverifiedPasses
+      return {
+        action: 'revise-master',
+        title:
+          openCount > 0
+            ? `Review ${openCount} open ${openCount === 1 ? 'finding' : 'findings'} & revise master plan`
+            : 'Revise master plan to pass verification',
+        ctaLabel:
+          openCount > 0
+            ? `Review ${openCount} open ${openCount === 1 ? 'finding' : 'findings'} → Revise`
+            : 'Revise master plan',
+        reason:
+          violations > 0
+            ? `${violations} ledger or heading verification issue(s) remain before approval.`
+            : `${unverifiedPasses || 1} review pass(es) still need verification on the latest revision.`,
+        tone: 'attention',
+        secondaryChips
+      }
+    }
+
+    case 'MASTER_VERIFIED':
+      return {
+        action: 'approve-and-split',
+        title: 'Master plan verified and ready to approve',
+        ctaLabel: 'Approve & split',
+        reason: hasStaleBrief
+          ? 'All headings, ledger checks, and review passes are verified. Acknowledge the updated brief to approve and split.'
+          : 'All required headings, adoption ledger checks, and review passes are verified.',
+        tone: 'success',
+        secondaryChips
+      }
+
+    case 'HUMAN_EDITED_DIFF_READY':
+      return {
+        action: 'review-edits-and-approve',
+        title: 'Your edits passed heading & ledger checks',
+        ctaLabel: 'Review edits & approve',
+        reason:
+          'Review your diff since the last verified revision and approve directly without re-running every pass.',
+        tone: 'human',
+        secondaryChips
+      }
+
+    case 'APPROVED':
+      if (state.canSplit) {
+        return {
+          action: 'split-into-tasks',
+          title: 'Master plan approved — decompose into task DAG',
+          ctaLabel: 'Split into tasks',
+          reason:
+            'Generate wave-ordered execution tasks with non-overlapping owned paths and verification commands.',
+          tone: 'success',
+          secondaryChips
+        }
+      }
+      return {
+        action: 'approve-and-split',
+        title: 'Master plan approved',
+        ctaLabel: 'Approve & split',
+        reason: 'Human approval is recorded on the current master plan.',
+        tone: 'success',
+        secondaryChips
+      }
+
+    case 'SPLIT_COMPLETE':
+      return {
+        action: 'view-task-dag',
+        title: 'Approved and split into execution waves',
+        ctaLabel: 'View task DAG',
+        reason: 'Inspect wave ordering, dependencies, and owned paths in the Task DAG view.',
+        tone: 'success',
+        secondaryChips
+      }
+  }
+}
+
+export interface StepperStage {
+  id: LifecycleStageId
+  label: string
+  status: 'done' | 'current' | 'attention' | 'upcoming'
+  caption?: string
+}
+
+const STAGE_ORDER: Array<{ id: LifecycleStageId; label: string }> = [
+  { id: 'brief', label: 'Brief' },
+  { id: 'clarify', label: 'Clarify' },
+  { id: 'plans', label: 'Plans & Reviews' },
+  { id: 'master', label: 'Master Plan' },
+  { id: 'approved', label: 'Approved & Split' }
+]
+
+export function deriveLifecycleStages(state: EvaluatedTaskStateDto): StepperStage[] {
+  const pres = getBadgePresentation(state.badge)
+  const currentIdx = STAGE_ORDER.findIndex((s) => s.id === pres.stage)
+
+  return STAGE_ORDER.map((s, idx) => {
+    if (state.badge === 'SPLIT_COMPLETE') {
+      return {
+        id: s.id,
+        label: s.label,
+        status: 'done',
+        ...(idx === STAGE_ORDER.length - 1 ? { caption: pres.caption } : {})
+      }
+    }
+    if (idx < currentIdx) {
+      return { id: s.id, label: s.label, status: 'done' }
+    }
+    if (idx === currentIdx) {
+      const needsAttention =
+        state.badge === 'CONFLICT' ||
+        state.badge === 'NEEDS_CLARIFICATION' ||
+        state.badge === 'MASTER_NEEDS_REVISION'
+      return {
+        id: s.id,
+        label: s.label,
+        status: needsAttention ? 'attention' : 'current',
+        caption: pres.caption
+      }
+    }
+    return { id: s.id, label: s.label, status: 'upcoming' }
+  })
+}

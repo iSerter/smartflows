@@ -1,0 +1,203 @@
+export interface RawConfigObject {
+  $schema?: string
+  version?: 1
+  tasksDir?: string
+  preset?: string
+  agents?: Record<string, any>
+  fallbacks?: Record<string, string[]>
+  planning?: {
+    clarify?: { enabled: boolean; agent: string }
+    suggestions?: { agents: string[]; blind?: boolean }
+    crossReview?: {
+      reviewsPerSuggestion: number | 'all-peers'
+      policy?: 'different-family' | 'all-peers'
+      rubric?: string
+    }
+    synthesis?: {
+      agent: string
+      decomposerAgent: string
+      allowAutoApproveForSplit?: boolean
+      maxAutoRevisionsPerInvocation?: number
+    }
+    masterReviewPasses?: Array<{
+      id: string
+      rubric: string
+      reviewers: 'different-family' | 'all-peers' | string[]
+      count?: number
+      defaultReviseRounds: number
+    }>
+  }
+  concurrency?: Record<string, number>
+  git?: {
+    autoCommit?: boolean
+    ignoreIntermediateArtifacts?: boolean
+  }
+  safety?: {
+    stepTimeoutMinutes?: number
+    batchPauseAfterMinutes?: number
+    confirmBatchAboveRuns?: number
+    includeWorkingTreeInSnapshots?: boolean
+  }
+  server?: {
+    host?: string
+    port?: number
+    allowedHosts?: string[]
+  }
+  [k: string]: unknown
+}
+
+export interface JsonValidationResult {
+  ok: boolean
+  value?: RawConfigObject
+  error?: string
+  lineNumber?: number
+}
+
+/**
+ * Validates raw JSON text and extracts a 1-based line number when JSON.parse fails.
+ */
+export function validateRawJson(text: string): JsonValidationResult {
+  try {
+    const parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        ok: false,
+        error: 'Configuration must be a JSON object.',
+        lineNumber: 1
+      }
+    }
+    return { ok: true, value: parsed as RawConfigObject }
+  } catch (err: any) {
+    const msg = String(err?.message ?? err)
+    let lineNumber: number | undefined
+    const lineMatch = /line\s+(\d+)/i.exec(msg)
+    if (lineMatch) {
+      lineNumber = Number(lineMatch[1])
+    } else {
+      const posMatch = /position\s+(\d+)/i.exec(msg)
+      if (posMatch) {
+        const pos = Number(posMatch[1])
+        lineNumber = text.slice(0, pos).split('\n').length
+      }
+    }
+    return { ok: false, error: msg, lineNumber }
+  }
+}
+
+/**
+ * Changes ONLY `preset` on the raw config without freezing inherited defaults.
+ */
+export function updateRawPreset(raw: RawConfigObject, preset: string): RawConfigObject {
+  return {
+    ...structuredClone(raw),
+    version: 1,
+    preset
+  }
+}
+
+/**
+ * Removes an overridden top-level slot (or nested planning slot) so it falls back to the preset.
+ */
+export function resetRawSlot(
+  raw: RawConfigObject,
+  slot:
+    | 'agents'
+    | 'fallbacks'
+    | 'concurrency'
+    | 'git'
+    | 'safety'
+    | 'planning.clarify'
+    | 'planning.suggestions'
+    | 'planning.crossReview'
+    | 'planning.synthesis'
+    | 'planning.masterReviewPasses'
+): RawConfigObject {
+  const next = structuredClone(raw)
+  if (slot.startsWith('planning.')) {
+    const key = slot.slice('planning.'.length) as keyof NonNullable<RawConfigObject['planning']>
+    if (next.planning) {
+      delete next.planning[key]
+      if (Object.keys(next.planning).length === 0) {
+        delete next.planning
+      }
+    }
+  } else {
+    delete next[slot]
+  }
+  return next
+}
+
+/**
+ * Computes effective view from raw + preset template for display/placeholders,
+ * mirroring server `resolveEffectiveConfig` slot override semantics.
+ */
+export function computePreviewEffective(
+  raw: RawConfigObject,
+  presets: Record<string, any>
+): any {
+  const presetName = raw.preset ?? 'plan-standard'
+  const preset = structuredClone(presets[presetName] ?? presets['plan-standard'] ?? {})
+  return {
+    ...preset,
+    version: 1,
+    preset: presetName,
+    tasksDir: raw.tasksDir ?? preset.tasksDir,
+    agents: raw.agents ? structuredClone(raw.agents) : preset.agents ?? {},
+    fallbacks: raw.fallbacks ? structuredClone(raw.fallbacks) : preset.fallbacks ?? {},
+    planning: {
+      clarify: raw.planning?.clarify ?? preset.planning?.clarify,
+      suggestions: raw.planning?.suggestions ?? preset.planning?.suggestions,
+      crossReview: raw.planning?.crossReview ?? preset.planning?.crossReview,
+      synthesis: raw.planning?.synthesis ?? preset.planning?.synthesis,
+      masterReviewPasses:
+        raw.planning?.masterReviewPasses ?? preset.planning?.masterReviewPasses ?? []
+    },
+    concurrency: { ...(preset.concurrency ?? {}), ...(raw.concurrency ?? {}) },
+    git: { ...(preset.git ?? {}), ...(raw.git ?? {}) },
+    safety: { ...(preset.safety ?? {}), ...(raw.safety ?? {}) },
+    server: { ...(preset.server ?? {}), ...(raw.server ?? {}) }
+  }
+}
+
+/**
+ * Mirrors server `validateAgentReferences` plus fallback references so the UI can block
+ * agent removal and tell the user every slot referencing that agent.
+ */
+export function findAgentReferences(agentId: string, effectiveConfig: any): string[] {
+  const refs: string[] = []
+  const planning = effectiveConfig?.planning
+  if (planning?.clarify?.enabled && planning.clarify.agent === agentId) {
+    refs.push('planning.clarify.agent')
+  }
+  if (Array.isArray(planning?.suggestions?.agents) && planning.suggestions.agents.includes(agentId)) {
+    refs.push('planning.suggestions.agents')
+  }
+  if (planning?.synthesis?.agent === agentId) {
+    refs.push('planning.synthesis.agent')
+  }
+  if (planning?.synthesis?.decomposerAgent === agentId) {
+    refs.push('planning.synthesis.decomposerAgent')
+  }
+  for (const pass of planning?.masterReviewPasses ?? []) {
+    if (Array.isArray(pass.reviewers) && pass.reviewers.includes(agentId)) {
+      refs.push(`planning.masterReviewPasses[${pass.id}].reviewers`)
+    }
+  }
+  const fallbacks: Record<string, string[]> = effectiveConfig?.fallbacks ?? {}
+  for (const [owner, chain] of Object.entries(fallbacks)) {
+    if (owner !== agentId && Array.isArray(chain) && chain.includes(agentId)) {
+      refs.push(`fallbacks.${owner}`)
+    }
+  }
+  return refs
+}
+
+export function reorderArray<T>(list: T[], fromIdx: number, toIdx: number): T[] {
+  if (fromIdx < 0 || toIdx < 0 || fromIdx >= list.length || toIdx >= list.length) {
+    return list
+  }
+  const copy = [...list]
+  const [item] = copy.splice(fromIdx, 1)
+  copy.splice(toIdx, 0, item!)
+  return copy
+}

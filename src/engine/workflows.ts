@@ -136,6 +136,17 @@ export type SmartFlowsLiveEvent =
       reason: string
     }
 
+export class CasConflictError extends Error {
+  readonly code = 'CAS_CONFLICT' as const
+  readonly currentSha256: string | null
+
+  constructor(message: string, currentSha256: string | null) {
+    super(message)
+    this.name = 'CasConflictError'
+    this.currentSha256 = currentSha256
+  }
+}
+
 export interface SmartFlowsEngineOptions {
   repoRoot: string
   registry?: CliAgentRegistry
@@ -412,15 +423,28 @@ export class SmartFlowsEngine {
 
   /**
    * Updates `00-task-brief.md` (recording new `brief.sha256` so `evaluateTaskState`
-   * flags older artifacts `staleBrief: true`).
+   * flags older artifacts `staleBrief: true`). Supports optional CAS `expectedSha256`
+   * checked atomically inside `withTaskLock`.
    */
-  async updateBrief(slug: string, newBriefMarkdown: string): Promise<{ briefSha256: string }> {
+  async updateBrief(
+    slug: string,
+    newBriefMarkdown: string,
+    opts?: { expectedSha256?: string }
+  ): Promise<{ briefSha256: string }> {
     const config = this.getConfig()
     const cleanSlug = sanitizeSlug(slug)
     const taskDir = this.getTaskDir(cleanSlug, config)
     return withTaskLock(taskDir, () => {
       const manifest = loadManifest(taskDir)
-      writeTextAtomic(path.join(taskDir, manifest.brief.path), newBriefMarkdown)
+      const briefAbs = path.join(taskDir, manifest.brief.path)
+      const diskSha = sha256FileIfExists(briefAbs)
+      if (opts?.expectedSha256 && diskSha && diskSha !== opts.expectedSha256) {
+        throw new CasConflictError(
+          `CAS conflict: ${manifest.brief.path} changed on disk (expected ${opts.expectedSha256.slice(0, 8)}, found ${diskSha.slice(0, 8)}). Reload before saving.`,
+          diskSha
+        )
+      }
+      writeTextAtomic(briefAbs, newBriefMarkdown)
       const sha = sha256Text(newBriefMarkdown)
       manifest.brief.sha256 = sha
       saveManifestUnsafe(taskDir, manifest)
@@ -445,8 +469,9 @@ export class SmartFlowsEngine {
       const masterAbs = path.join(taskDir, '02-master-plan.md')
       const diskSha = sha256FileIfExists(masterAbs)
       if (params.expectedSha256 && diskSha && diskSha !== params.expectedSha256) {
-        throw new Error(
-          `CAS conflict: 02-master-plan.md changed on disk (expected ${params.expectedSha256.slice(0, 8)}, found ${diskSha.slice(0, 8)}). Reload before saving.`
+        throw new CasConflictError(
+          `CAS conflict: 02-master-plan.md changed on disk (expected ${params.expectedSha256.slice(0, 8)}, found ${diskSha.slice(0, 8)}). Reload before saving.`,
+          diskSha
         )
       }
       writeTextAtomic(masterAbs, params.content)
