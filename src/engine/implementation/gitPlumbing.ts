@@ -170,6 +170,12 @@ export function splitNul(buf: Buffer): string[] {
 
 const TRAILER_LINE = /^\s*SmartFlows-(?:Task|Build|Spec)\s*:.*$/gim
 
+/** Built into git itself, so they need not exist in the object store. */
+const EMPTY_TREES = {
+  sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
+  sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321'
+}
+
 export class HardenedGit {
   private filterOverrides: string[] = []
   private emptyTree = ''
@@ -182,12 +188,17 @@ export class HardenedGit {
   ) {}
 
   static async open(repoRoot: string): Promise<HardenedGit> {
-    const probe = async (...args: string[]) =>
-      (await spawnGit(['rev-parse', ...args], { cwd: repoRoot })).stdout.toString('utf-8').trim()
-    const gitDir = await probe('--path-format=absolute', '--git-common-dir')
-    const format = await probe('--show-object-format')
-    const git = new HardenedGit(repoRoot, gitDir, format === 'sha256' ? 'sha256' : 'sha1')
-    git.emptyTree = (await git.text(['hash-object', '-t', 'tree', '--stdin'])).trim()
+    const { stdout: probe } = await spawnGit(
+      ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-object-format'],
+      { cwd: repoRoot }
+    )
+    // Split from the end, because a path may contain a line break.
+    const [, gitDir, format] = /^([\s\S]*)\n(\w+)\n$/.exec(probe.toString('utf-8')) ?? []
+    if (!gitDir || (format !== 'sha1' && format !== 'sha256')) {
+      throw new Error(`Cannot read the git repository at ${repoRoot}`)
+    }
+    const git = new HardenedGit(repoRoot, gitDir, format)
+    git.emptyTree = EMPTY_TREES[format]
     // `info/attributes` can still name a configured filter, so switch each one off.
     const { stdout } = await git.run(
       ['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'],

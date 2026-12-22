@@ -8,6 +8,8 @@ import {
   type CliEvent
 } from '@iserter/cli-agents'
 import type { HumanNote } from '../schemas/artifacts'
+import { checkoutTreeInto, createOwnedDir } from './implementation/buildTrees'
+import { HardenedGit } from './implementation/gitPlumbing'
 import { getDirtyWorkingTreePaths } from './inventory'
 import { renderScopedNotesForRunMarkdown } from './renderers'
 import { computeRepoId, getSmartFlowsHomeDir, writeTextAtomic } from './utils'
@@ -18,6 +20,19 @@ export interface SnapshotOwnerFile {
   pid: number
   processStartTime: string
   createdAt: string
+}
+
+/** Plan against a commit that contains built code instead of the primary checkout. */
+export interface SnapshotSource {
+  /** Integration tip to materialize. */
+  commit: string
+  /** The run's base commit, which supplies every protected path. */
+  restoreFrom: string
+  /**
+   * Exact matcher for protected paths, including any tracked hooks directory. It should
+   * ignore case, because `claude.md` is `CLAUDE.md` on a default macOS checkout.
+   */
+  matches: (filePath: string) => boolean
 }
 
 export interface CreateScrubbedSnapshotOptions {
@@ -39,9 +54,12 @@ export interface CreateScrubbedSnapshotOptions {
   inputNoteIds?: string[]
   /** Work root override for tests (defaults to `~/.smartflows/work`). */
   workRootDir?: string
+  /** When set, `includeWorkingTree` is ignored and the call returns a promise. */
+  source?: SnapshotSource
 }
 
 export interface ScrubbedSnapshotHandle {
+  /** Name of the snapshot directory. With `source` it gets a random suffix. */
   runId: string
   snapshotDir: string
   snapshotTaskDir: string
@@ -67,10 +85,81 @@ function hasGitHead(repoRoot: string): boolean {
  * `~/.smartflows/work/<repoId>/<runId>/`, optionally overlays dirty working-tree
  * edits outside `<tasksDir>`, completely deletes `<snapshot>/<tasksDir>/`, and
  * stages ONLY the authorized inputs + scoped `notes-for-run.md` (§3.2).
+ *
+ * With `source`, the snapshot is a plain directory made from that commit through
+ * hardened git, so nothing a builder committed can run on the host or steer the planner.
  */
 export function createScrubbedSnapshot(
+  opts: CreateScrubbedSnapshotOptions & { source?: undefined }
+): ScrubbedSnapshotHandle
+export function createScrubbedSnapshot(
+  opts: CreateScrubbedSnapshotOptions & { source: SnapshotSource }
+): Promise<ScrubbedSnapshotHandle>
+export function createScrubbedSnapshot(
   opts: CreateScrubbedSnapshotOptions
-): ScrubbedSnapshotHandle {
+): ScrubbedSnapshotHandle | Promise<ScrubbedSnapshotHandle>
+export function createScrubbedSnapshot(
+  opts: CreateScrubbedSnapshotOptions
+): ScrubbedSnapshotHandle | Promise<ScrubbedSnapshotHandle> {
+  return opts.source ? createSnapshotFromSource(opts, opts.source) : createSnapshotFromHead(opts)
+}
+
+async function createSnapshotFromSource(
+  opts: CreateScrubbedSnapshotOptions,
+  source: SnapshotSource
+): Promise<ScrubbedSnapshotHandle> {
+  const git = await HardenedGit.open(opts.repoRoot)
+  const treeOf = async (rev: string, role: string): Promise<string> => {
+    const commit = await git.resolveCommit(rev)
+    if (!commit) {
+      throw new Error(`Cannot create planning snapshot: ${role} commit '${rev}' does not exist`)
+    }
+    return git.treeOf(commit)
+  }
+  const sourceTree = await treeOf(source.commit, 'source')
+  const baseTree = await treeOf(source.restoreFrom, 'restore')
+  const restored = await git.restorePaths(sourceTree, baseTree, source.matches)
+  const treeSha = await git.computeCodeTreeSha(restored, opts.tasksDir)
+
+  const owned = createOwnedDir({
+    repoRoot: opts.repoRoot,
+    label: opts.runId ?? 'snapshot',
+    workRootDir: opts.workRootDir
+  })
+  try {
+    await checkoutTreeInto(git, treeSha, owned.dir)
+    removeNonDirectoryParents(owned.dir, opts.tasksDir)
+    return {
+      runId: owned.id,
+      snapshotDir: owned.dir,
+      snapshotTaskDir: stageTaskArtifacts(opts, owned.dir),
+      dirtyPathsApplied: [],
+      cleanup: () => owned.cleanup()
+    }
+  } catch (err) {
+    owned.cleanup()
+    throw err
+  }
+}
+
+/**
+ * Removes a committed file or symlink sitting where a parent of `relDir` belongs, so that
+ * staging cannot write through it. Checked on disk because the file system may ignore case.
+ */
+function removeNonDirectoryParents(rootDir: string, relDir: string): void {
+  let current = rootDir
+  for (const segment of relDir.split('/').filter((s) => s && s !== '.')) {
+    current = path.join(current, segment)
+    const st = fs.lstatSync(current, { throwIfNoEntry: false })
+    if (!st) return
+    if (!st.isDirectory()) {
+      fs.unlinkSync(current)
+      return
+    }
+  }
+}
+
+function createSnapshotFromHead(opts: CreateScrubbedSnapshotOptions): ScrubbedSnapshotHandle {
   const runId = opts.runId ?? `${Date.now()}-${randomUUID().slice(0, 8)}`
   const repoId = computeRepoId(opts.repoRoot)
   const workBase = opts.workRootDir ?? path.join(getSmartFlowsHomeDir(), 'work')
@@ -136,41 +225,7 @@ export function createScrubbedSnapshot(
     }
   }
 
-  // CRITICAL (§3.2 item 3): Delete the entire `<snapshot>/<tasksDir>/` directory
-  // so no committed earlier rounds or sibling tasks ever leak into `--blind` runs!
-  const snapshotTasksRoot = path.join(snapshotDir, opts.tasksDir)
-  fs.rmSync(snapshotTasksRoot, { recursive: true, force: true })
-
-  // Stage ONLY authorized task artifacts into `<snapshot>/<tasksDir>/<slug>/`
-  const sourceTaskDir = path.join(opts.repoRoot, opts.tasksDir, opts.slug)
-  const snapshotTaskDir = path.join(snapshotTasksRoot, opts.slug)
-  fs.mkdirSync(snapshotTaskDir, { recursive: true, mode: 0o700 })
-
-  for (const rel of opts.authorizedTaskRelativePaths) {
-    const cleanRel = rel.replace(/^\/+/, '')
-    if (cleanRel.split('/').includes('..')) continue
-    const src = path.join(sourceTaskDir, cleanRel)
-    if (!fs.existsSync(src)) continue
-    const dst = path.join(snapshotTaskDir, cleanRel)
-    fs.mkdirSync(path.dirname(dst), { recursive: true })
-    fs.cpSync(src, dst, { recursive: true, force: true })
-  }
-
-  // Always copy deterministic extracted `.smartflows/assets/` if present so planners can view video frames
-  const sourceAssets = path.join(sourceTaskDir, '.smartflows', 'assets')
-  if (fs.existsSync(sourceAssets)) {
-    const dstAssets = path.join(snapshotTaskDir, '.smartflows', 'assets')
-    fs.mkdirSync(path.dirname(dstAssets), { recursive: true })
-    fs.cpSync(sourceAssets, dstAssets, { recursive: true, force: true })
-  }
-
-  // Render scoped `notes-for-run.md` containing ONLY `inputNoteIds` (never full `00-notes.md`)
-  if (opts.allNotes && opts.inputNoteIds && opts.inputNoteIds.length > 0) {
-    const scopedMd = renderScopedNotesForRunMarkdown(opts.allNotes, opts.inputNoteIds)
-    if (scopedMd.trim()) {
-      writeTextAtomic(path.join(snapshotTaskDir, 'notes-for-run.md'), scopedMd)
-    }
-  }
+  const snapshotTaskDir = stageTaskArtifacts(opts, snapshotDir)
 
   let cleaned = false
   const cleanup = (): void => {
@@ -212,6 +267,47 @@ export function createScrubbedSnapshot(
     dirtyPathsApplied,
     cleanup
   }
+}
+
+/** Replaces `<snapshot>/<tasksDir>/` with only the authorized inputs of this task. */
+function stageTaskArtifacts(opts: CreateScrubbedSnapshotOptions, snapshotDir: string): string {
+  // CRITICAL (§3.2 item 3): Delete the entire `<snapshot>/<tasksDir>/` directory
+  // so no committed earlier rounds or sibling tasks ever leak into `--blind` runs!
+  const snapshotTasksRoot = path.join(snapshotDir, opts.tasksDir)
+  fs.rmSync(snapshotTasksRoot, { recursive: true, force: true })
+
+  // Stage ONLY authorized task artifacts into `<snapshot>/<tasksDir>/<slug>/`
+  const sourceTaskDir = path.join(opts.repoRoot, opts.tasksDir, opts.slug)
+  const snapshotTaskDir = path.join(snapshotTasksRoot, opts.slug)
+  fs.mkdirSync(snapshotTaskDir, { recursive: true, mode: 0o700 })
+
+  for (const rel of opts.authorizedTaskRelativePaths) {
+    const cleanRel = rel.replace(/^\/+/, '')
+    if (cleanRel.split('/').includes('..')) continue
+    const src = path.join(sourceTaskDir, cleanRel)
+    if (!fs.existsSync(src)) continue
+    const dst = path.join(snapshotTaskDir, cleanRel)
+    fs.mkdirSync(path.dirname(dst), { recursive: true })
+    fs.cpSync(src, dst, { recursive: true, force: true })
+  }
+
+  // Always copy deterministic extracted `.smartflows/assets/` if present so planners can view video frames
+  const sourceAssets = path.join(sourceTaskDir, '.smartflows', 'assets')
+  if (fs.existsSync(sourceAssets)) {
+    const dstAssets = path.join(snapshotTaskDir, '.smartflows', 'assets')
+    fs.mkdirSync(path.dirname(dstAssets), { recursive: true })
+    fs.cpSync(sourceAssets, dstAssets, { recursive: true, force: true })
+  }
+
+  // Render scoped `notes-for-run.md` containing ONLY `inputNoteIds` (never full `00-notes.md`)
+  if (opts.allNotes && opts.inputNoteIds && opts.inputNoteIds.length > 0) {
+    const scopedMd = renderScopedNotesForRunMarkdown(opts.allNotes, opts.inputNoteIds)
+    if (scopedMd.trim()) {
+      writeTextAtomic(path.join(snapshotTaskDir, 'notes-for-run.md'), scopedMd)
+    }
+  }
+
+  return snapshotTaskDir
 }
 
 function copyDirectoryFiltered(srcDir: string, dstDir: string, skipTopNames: Set<string>): void {

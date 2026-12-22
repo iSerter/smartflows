@@ -11,10 +11,11 @@ Probed on darwin/arm64. "Unverified" means the probe has not run, not that it fa
 | mode: 'write' works with structured output | antigravity | unverified | Needs --live because it spends subscription quota | The builder writes its report to a dedicated output mount |
 | mode: 'write' works with structured output | codex | unverified | Needs --live because it spends subscription quota | The builder writes its report to a dedicated output mount |
 | mode: 'write' works with structured output | opencode | unverified | Needs --live because it spends subscription quota | The builder writes its report to a dedicated output mount |
-| The CLI sends its traffic through HTTPS_PROXY | claude-code | unverified | Needs the sandbox image | Mark the provider unavailable for building |
+| The CLI sends its traffic through HTTPS_PROXY | claude-code | confirmed | Offline container, made-up login, refusing proxy. Requests seen: CONNECT api.anthropic.com:443 | - |
 | The CLI sends its traffic through HTTPS_PROXY | antigravity | unverified | Needs the sandbox image | Mark the provider unavailable for building |
-| The CLI sends its traffic through HTTPS_PROXY | codex | unverified | Needs the sandbox image | Mark the provider unavailable for building |
-| The CLI sends its traffic through HTTPS_PROXY | opencode | unverified | Needs the sandbox image | Mark the provider unavailable for building |
+| The CLI sends its traffic through HTTPS_PROXY | codex | confirmed | Offline container, made-up login, refusing proxy. Requests seen: CONNECT chatgpt.com:443 | - |
+| The CLI sends its traffic through HTTPS_PROXY | opencode | confirmed | Offline container, made-up login, refusing proxy. Requests seen: CONNECT models.opencode.ai:443, CONNECT opencode.ai:443 | - |
+| Codex can run commands in its own read-only sandbox inside the container | - | failed | `codex sandbox` failed: bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces. On e.g. debian this can be enabled with 'sysctl kernel.unprivileged_userns_clo | Mark Codex unavailable for sandboxed reviews |
 | The CLI logs in from staged credentials | claude-code | unverified | Needs a real login inside the sandbox; run pnpm smoke:sandbox | Mark the provider unavailable for building if its login fails in the guest |
 | The CLI logs in from staged credentials | antigravity | unverified | Needs a real login inside the sandbox; run pnpm smoke:sandbox | Mark the provider unavailable for building if its login fails in the guest |
 | The CLI logs in from staged credentials | codex | unverified | Needs a real login inside the sandbox; run pnpm smoke:sandbox | Mark the provider unavailable for building if its login fails in the guest |

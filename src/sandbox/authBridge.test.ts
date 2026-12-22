@@ -272,7 +272,7 @@ it('keeps Antigravity and the fake provider out of the sandbox', async () => {
 it('limits vendor hosts and leaves out token refresh endpoints', () => {
   expect(allowedHosts('claude-code', 'opus')).toEqual(['api.anthropic.com'])
   expect(allowedHosts('codex', '')).toEqual(['chatgpt.com'])
-  expect(allowedHosts('opencode', 'opencode/x-free')).toEqual(['opencode.ai', 'models.dev'])
+  expect(allowedHosts('opencode', 'opencode/x-free')).toEqual(['opencode.ai', 'models.opencode.ai'])
   expect(allowedHosts('opencode', 'groq/x')).toEqual([])
 })
 

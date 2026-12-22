@@ -67,8 +67,8 @@ export function filterGuestEnv(
  */
 const CLAUDE_HOSTS = ['api.anthropic.com']
 const CHATGPT_HOSTS = ['chatgpt.com']
-/** OpenCode reads its model catalogue from models.dev. */
-const OPENCODE_CATALOG_HOST = 'models.dev'
+/** OpenCode 2 reads its model catalogue from here, as the offline Docker probe showed. */
+const OPENCODE_CATALOG_HOST = 'models.opencode.ai'
 const OPENCODE_HOSTS: Readonly<Record<string, readonly string[]>> = {
   opencode: ['opencode.ai'],
   'opencode-go': ['opencode.ai'],

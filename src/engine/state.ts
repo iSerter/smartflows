@@ -25,7 +25,8 @@ import {
   type ActiveRequiredFinding,
   type LedgerVerificationResult
 } from './ledgerVerifier'
-import type { TaskLifecycleBadge } from '../schemas/wireTypes'
+import type { ImplementationStateWire, TaskLifecycleBadge } from '../schemas/wireTypes'
+import type { ImplementationState } from './implementation/contracts'
 import { computeUnifiedDiff, readJsonIfExists, sha256FileIfExists } from './utils'
 
 export type { TaskLifecycleBadge }
@@ -70,9 +71,17 @@ export interface EvaluatedTaskState {
   canApproveDirectly: boolean
   requiresStaleBriefAckForApprove: boolean
   canSplit: boolean
+  /** Only set when an implementation state was supplied, like `canImplement`. */
+  implementation?: ImplementationStateWire
+  /**
+   * Whether `implement` may start on this plan. `APPROVED_AUTO` never qualifies. Says
+   * nothing about remaining work or a command that is already running.
+   */
+  canImplement?: boolean
   /** Next deterministic step for `smartflows run <slug>` (or `pause` at human gate). */
   nextRunStep:
     | { action: 'plan_batch' }
+    | { action: 'implement' }
     | { action: 'pause'; reason: string }
     | { action: 'done'; reason: string }
 }
@@ -84,8 +93,10 @@ export function evaluateTaskState(params: {
   taskDir: string
   manifest: TaskManifest
   config: EffectiveSmartFlowsConfig
+  /** Evaluated against the master plan on disk and live leases only. */
+  implementation?: ImplementationState
 }): EvaluatedTaskState {
-  const { taskDir, manifest, config } = params
+  const { taskDir, manifest, config, implementation } = params
   const briefAbs = path.join(taskDir, manifest.brief.path)
   const currentBriefSha256 = sha256FileIfExists(briefAbs)
   const effectiveBriefSha = currentBriefSha256 ?? manifest.brief.sha256
@@ -233,20 +244,33 @@ export function evaluateTaskState(params: {
       manifest.taskGraph.approvedMasterSha256 === diskMasterSha256
   )
 
+  const openEscalations = implementation?.openEscalations ?? []
+  // `implementation.running` already accounts for live `implement` leases, so any entry
+  // still listed while it is false belongs to a dead process.
+  const otherRunsInFlight = implementation
+    ? inFlightRuns.some((r) => r.command !== 'implement')
+    : inFlightRuns.length > 0
+
   // Determine badge
   let badge: TaskLifecycleBadge
-  if (inFlightRuns.length > 0 && !manifest.resolution) {
+  if (implementation?.running && !manifest.resolution) {
+    badge = 'IMPLEMENTING'
+  } else if (otherRunsInFlight && !manifest.resolution) {
     badge = 'RUNNING'
   } else if (manifest.resolution) {
     badge = manifest.resolution.status
   } else if (manifest.conflict) {
     badge = 'CONFLICT'
-  } else if (inFlightRuns.length > 0) {
-    badge = 'RUNNING'
   } else if (unansweredClarificationsCount > 0) {
     badge = 'NEEDS_CLARIFICATION'
+  } else if (openEscalations.length > 0) {
+    badge = 'PLAN_INVALIDATED'
   } else if (isSplitCurrent && isApprovedOnCurrentDisk) {
-    badge = 'SPLIT_COMPLETE'
+    badge = implementation?.readyToMerge
+      ? 'READY_TO_MERGE'
+      : implementation?.started
+        ? 'IMPLEMENTATION_PAUSED'
+        : 'SPLIT_COMPLETE'
   } else if (isApprovedOnCurrentDisk) {
     badge = 'APPROVED'
   } else if (diskMasterSha256 && humanEditedOnDisk && headingsCheck?.ok && ledgerCheck?.ok) {
@@ -280,6 +304,15 @@ export function evaluateTaskState(params: {
       (isHumanApproved || config.planning.synthesis.allowAutoApproveForSplit)
   )
 
+  const canImplement = Boolean(
+    config.implementation.enabled &&
+      !manifest.resolution &&
+      !manifest.conflict &&
+      isSplitCurrent &&
+      isHumanApproved &&
+      openEscalations.length === 0
+  )
+
   // Stateless convergence step for `smartflows run <slug>`
   let nextRunStep: EvaluatedTaskState['nextRunStep']
   if (manifest.resolution?.status === 'COMPLETED') {
@@ -296,8 +329,21 @@ export function evaluateTaskState(params: {
       action: 'pause',
       reason: `Paused at Clarify Gate (${unansweredClarificationsCount} unanswered question(s)).`
     }
+  } else if (openEscalations.length > 0) {
+    const raised = openEscalations.map((e) => `${e.id} (${e.scopeId})`).join(', ')
+    nextRunStep = {
+      action: 'pause',
+      reason: `Plan invalidated by ${raised}; revise the master plan or dismiss the escalation.`
+    }
   } else if (activeSuggestions.length === 0) {
     nextRunStep = { action: 'plan_batch' }
+  } else if (
+    implementation &&
+    config.implementation.enabled &&
+    isSplitCurrent &&
+    isApprovedOnCurrentDisk
+  ) {
+    nextRunStep = nextImplementationStep(implementation, canImplement)
   } else if (isSplitCurrent && isApprovedOnCurrentDisk) {
     nextRunStep = { action: 'done', reason: 'Master plan approved and decomposed into task DAG.' }
   } else {
@@ -339,8 +385,32 @@ export function evaluateTaskState(params: {
     canApproveDirectly,
     requiresStaleBriefAckForApprove,
     canSplit,
+    ...(implementation ? { implementation, canImplement } : {}),
     nextRunStep
   }
+}
+
+/** Step after an approved, current split, once conflicts and escalations are ruled out. */
+function nextImplementationStep(
+  implementation: ImplementationState,
+  canImplement: boolean
+): EvaluatedTaskState['nextRunStep'] {
+  if (implementation.running) {
+    return { action: 'pause', reason: 'An implementation run is already in progress.' }
+  }
+  if (implementation.readyToMerge) {
+    return { action: 'done', reason: 'Implementation verified and ready to merge.' }
+  }
+  if (!canImplement) {
+    return {
+      action: 'pause',
+      reason: 'Implementation needs a human approval; this plan was approved automatically.'
+    }
+  }
+  const { pause } = implementation
+  // A crashed run left nothing for a human to decide, so it simply continues.
+  if (!pause || pause.reason === 'interrupted') return { action: 'implement' }
+  return { action: 'pause', reason: `Implementation paused (${pause.reason}): ${pause.message}` }
 }
 
 function findLatestAgentMasterSha(manifest: TaskManifest): string | null {

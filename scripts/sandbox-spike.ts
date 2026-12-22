@@ -2,6 +2,7 @@
  * Slice 0 spike: tests the external assumptions behind the sandboxed factory.
  *
  *   tsx scripts/sandbox-spike.ts                 free probes, updates the report
+ *   tsx scripts/sandbox-spike.ts --docker        also probes the sandbox image, offline
  *   tsx scripts/sandbox-spike.ts --live          also spends subscription quota
  *   tsx scripts/sandbox-spike.ts --check-report  validates the report, runs nothing
  *
@@ -83,7 +84,14 @@ const DEFINITIONS: Definition[] = [
     assumption: 'The CLI sends its traffic through HTTPS_PROXY',
     perProvider: true,
     fallback: 'Mark the provider unavailable for building',
-    pending: 'Needs the sandbox image'
+    pending: 'Needs --docker and the sandbox image'
+  },
+  {
+    id: 'codex-review-sandbox',
+    assumption: 'Codex can run commands in its own read-only sandbox inside the container',
+    perProvider: false,
+    fallback: 'Mark Codex unavailable for sandboxed reviews',
+    pending: 'Needs --docker and the sandbox image'
   },
   {
     id: 'staged-credentials',
@@ -263,6 +271,141 @@ async function probeWrite(id: (typeof PROVIDERS)[number]): Promise<Outcome | nul
   })
 }
 
+const IMAGE = 'smartflows-sandbox:1'
+const GUEST_RUNNER = path.resolve(DOCS, '../../dist/sandbox/guest-runner.mjs')
+
+/**
+ * Runs inside the container: a proxy on loopback that refuses and lists every request,
+ * then the real guest runner with a made-up login.
+ */
+const PROXY_PROBE = `
+import { spawn } from 'node:child_process'
+import net from 'node:net'
+const request = JSON.parse(process.env.PROBE_REQUEST)
+const seen = new Set()
+const server = net.createServer((socket) => {
+  socket.on('error', () => {})
+  socket.once('data', (d) => {
+    const [method, target] = d.toString('latin1').split(' ')
+    seen.add(method + ' ' + target)
+    socket.end('HTTP/1.1 403 Forbidden\\r\\nContent-Length: 0\\r\\n\\r\\n')
+  })
+})
+server.listen(3128, '127.0.0.1', () => {
+  const child = spawn('node', ['/runner.mjs'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  let out = ''
+  child.stdout.on('data', (d) => (out += d))
+  child.on('close', () => {
+    const last = JSON.parse(out.trim().split('\\n').at(-1) || '{}')
+    const error = last.result?.run?.error ?? last.message
+    console.log(JSON.stringify({ seen: [...seen], error }))
+    process.exit(0)
+  })
+  child.stdin.end(JSON.stringify(request))
+})
+`
+
+const dockerRun = (args: string[]) =>
+  run(
+    'docker',
+    ['run', '--rm', '--network=none', '--cap-drop=ALL', '--security-opt=no-new-privileges', ...args],
+    { timeout: 90_000 }
+  )
+
+const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64')
+
+/** Shaped like real logins, so the CLIs get as far as their first request. */
+function fakeLogin(id: (typeof PROVIDERS)[number]) {
+  const claims = {
+    exp: Math.floor(Date.now() / 1000) + 86_400,
+    email: 'probe@localhost',
+    'https://api.openai.com/auth': { chatgpt_account_id: 'probe', chatgpt_plan_type: 'plus' }
+  }
+  const part = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url')
+  const jwt = `${part({ alg: 'none' })}.${part(claims)}.x`
+  const none = { files: [], env: {} }
+  return {
+    'claude-code': {
+      model: 'sonnet',
+      host: 'api.anthropic.com',
+      credentials: { files: [], env: { CLAUDE_CODE_OAUTH_TOKEN: `sk-ant-oat01-${'x'.repeat(80)}` } }
+    },
+    codex: {
+      model: undefined,
+      host: 'chatgpt.com',
+      credentials: {
+        env: {},
+        files: [
+          {
+            path: '.codex/auth.json',
+            contentBase64: b64({
+              OPENAI_API_KEY: null,
+              tokens: { id_token: jwt, access_token: jwt, refresh_token: '', account_id: 'probe' },
+              last_refresh: new Date().toISOString()
+            })
+          }
+        ]
+      }
+    },
+    opencode: { model: 'opencode/big-pickle', host: 'opencode.ai', credentials: none },
+    antigravity: { model: undefined, host: 'googleapis.com', credentials: none }
+  }[id]
+}
+
+/** Offline: the container has no network, so nothing can leave it and no quota is used. */
+async function probeProxy(id: (typeof PROVIDERS)[number]): Promise<Outcome | null> {
+  const { model, host, credentials } = fakeLogin(id)
+  const request = {
+    op: 'agent',
+    protocol: 1,
+    workspace: '/work',
+    repository: null,
+    proxyUrl: 'http://sf:probe@127.0.0.1:3128',
+    credentials,
+    agent: {
+      provider: id,
+      prompt: 'Reply with the word ready.',
+      ...(model ? { model } : {}),
+      mode: 'write',
+      guestIsBoundary: true,
+      timeoutMs: 40_000
+    }
+  }
+  const { stdout } = await dockerRun([
+    '--tmpfs=/work:exec,mode=1777',
+    '--tmpfs=/home/builder:exec,mode=1777',
+    `--volume=${GUEST_RUNNER}:/runner.mjs:ro`,
+    '--env', `PROBE_REQUEST=${JSON.stringify(request)}`,
+    '--entrypoint=node',
+    IMAGE,
+    '--input-type=module', '--eval', PROXY_PROBE
+  ])
+  const { seen, error } = JSON.parse(stdout.trim().split('\n').at(-1)!) as {
+    seen: string[]
+    error?: { code: string; message: string } | string
+  }
+  if (process.env.SPIKE_DEBUG) console.log(id, seen, error)
+  const reached = seen.some((s) => new RegExp(`^CONNECT (?:[\\w-]+\\.)*${host}:443$`).test(s))
+  // Without a login the CLI may stop before its first request, which proves nothing.
+  if (!reached && seen.length === 0 && id === 'antigravity') return null
+  return {
+    ok: reached,
+    evidence: `Offline container, made-up login, refusing proxy. Requests seen: ${seen.join(', ') || 'none'}`
+  }
+}
+
+async function probeCodexSandbox(): Promise<Outcome> {
+  const version = (await dockerRun(['--entrypoint=codex', IMAGE, '--version'])).stdout.trim()
+  const toolVersions = { codex: version }
+  try {
+    await dockerRun(['--entrypoint=codex', IMAGE, 'sandbox', '--', 'true'])
+    return { ok: true, evidence: '`codex sandbox -- true` worked in the container', toolVersions }
+  } catch (err) {
+    const why = String((err as { stderr?: string }).stderr ?? err).trim().split('\n')[0]!
+    return { ok: false, evidence: `\`codex sandbox\` failed: ${why.slice(0, 200)}`, toolVersions }
+  }
+}
+
 function renderMarkdown(report: Report): string {
   const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ')
   const lines = [
@@ -292,14 +435,22 @@ async function main(): Promise<void> {
     if (d.id === 'registry-overrides') return probeRegistry()
     if (d.id === 'git-plumbing') return probeGit()
     if (d.id === 'tart') return probeTart()
+    if (d.id === 'codex-review-sandbox' && args.has('--docker')) return probeCodexSandbox()
     if (d.id === 'write-structured-output' && p && args.has('--live')) return probeWrite(p)
     return null
   }
 
   const rows: Row[] = []
+  // Offline containers do not disturb each other; quota-spending probes run one by one.
+  const proxies = args.has('--docker')
+    ? new Map(await Promise.all(PROVIDERS.map(async (p) => [p, await probeProxy(p)] as const)))
+    : null
   for (const d of DEFINITIONS) {
     for (const provider of d.perProvider ? PROVIDERS : [undefined]) {
-      const outcome = await probe(d, provider)
+      const outcome =
+        d.id === 'https-proxy' && provider
+          ? (proxies?.get(provider) ?? null)
+          : await probe(d, provider)
       const base = {
         id: d.id,
         assumption: d.assumption,

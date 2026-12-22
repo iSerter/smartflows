@@ -242,11 +242,16 @@ function auditStatus(
 
 // ── Pause ──────────────────────────────────────────────────────────────
 
-function runPauses(records: ImplementationRecords): ImplementationPauseWire[] {
+function runPauses(
+  records: ImplementationRecords,
+  hasOpenEscalation: boolean
+): ImplementationPauseWire[] {
   const run = records.run.at(-1)
   if (!run) return []
   const runPath = recordRelPath('run', run)
   const end = records['run-end'].findLast((e) => e.runId === run.id)
+  // A human answered by revising the plan or dismissing the escalation, so work continues.
+  if (end?.outcome === 'escalated' && !hasOpenEscalation) return []
   if (!end) {
     return [
       pauseOf({
@@ -391,7 +396,7 @@ export function evaluateImplementationState(
     // It could be an open escalation, so a human has to look at it first.
     !records.corrupt.some((c) => c.kind === 'escalation')
 
-  const pauses = running || readyToMerge ? [] : runPauses(records)
+  const pauses = running || readyToMerge ? [] : runPauses(records, openEscalations.length > 0)
 
   // Tasks
   const openWave = waves.find((w) => w.status !== 'passed')

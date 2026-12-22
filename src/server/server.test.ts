@@ -340,17 +340,20 @@ describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) 
       const reader = sseRes.body!.getReader()
       const decoder = new TextDecoder()
       const receivedEvents: any[] = []
+      let pendingRead: ReturnType<typeof reader.read> | null = null
       const readUntil = async (predicate: () => boolean, timeoutMs = 4000): Promise<void> => {
         const deadline = Date.now() + timeoutMs
         let buf = ''
         while (!predicate() && Date.now() < deadline) {
+          // A read that is still waiting gets the next event, so it must not be dropped.
+          pendingRead ??= reader.read()
           const chunk = await Promise.race([
-            reader.read(),
-            new Promise<{ done: true; value: undefined }>((r) =>
-              setTimeout(() => r({ done: true, value: undefined }), 500)
-            )
+            pendingRead,
+            new Promise<null>((r) => setTimeout(() => r(null), 500))
           ])
-          if (!chunk.value) continue
+          if (!chunk) continue
+          pendingRead = null
+          if (!chunk.value) break
           buf += decoder.decode(chunk.value, { stream: true })
           const parts = buf.split('\n\n')
           buf = parts.pop() ?? ''

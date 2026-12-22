@@ -12,7 +12,7 @@
       "evidence": "RunQueue called the override for claude-code:write, antigravity:write, codex:write, opencode:write",
       "toolVersions": {},
       "fallback": "Small additive cli-agents release",
-      "probedAt": "2026-12-22T07:05:16.445Z"
+      "probedAt": "2026-12-22T07:43:11.994Z"
     },
     {
       "id": "write-structured-output",
@@ -58,11 +58,11 @@
       "id": "https-proxy",
       "assumption": "The CLI sends its traffic through HTTPS_PROXY",
       "provider": "claude-code",
-      "status": "unverified",
-      "evidence": "Needs the sandbox image",
+      "status": "confirmed",
+      "evidence": "Offline container, made-up login, refusing proxy. Requests seen: CONNECT api.anthropic.com:443",
       "toolVersions": {},
       "fallback": "Mark the provider unavailable for building",
-      "probedAt": null
+      "probedAt": "2026-12-22T07:43:11.994Z"
     },
     {
       "id": "https-proxy",
@@ -78,21 +78,32 @@
       "id": "https-proxy",
       "assumption": "The CLI sends its traffic through HTTPS_PROXY",
       "provider": "codex",
-      "status": "unverified",
-      "evidence": "Needs the sandbox image",
+      "status": "confirmed",
+      "evidence": "Offline container, made-up login, refusing proxy. Requests seen: CONNECT chatgpt.com:443",
       "toolVersions": {},
       "fallback": "Mark the provider unavailable for building",
-      "probedAt": null
+      "probedAt": "2026-12-22T07:43:11.994Z"
     },
     {
       "id": "https-proxy",
       "assumption": "The CLI sends its traffic through HTTPS_PROXY",
       "provider": "opencode",
-      "status": "unverified",
-      "evidence": "Needs the sandbox image",
+      "status": "confirmed",
+      "evidence": "Offline container, made-up login, refusing proxy. Requests seen: CONNECT models.opencode.ai:443, CONNECT opencode.ai:443",
       "toolVersions": {},
       "fallback": "Mark the provider unavailable for building",
-      "probedAt": null
+      "probedAt": "2026-12-22T07:43:11.994Z"
+    },
+    {
+      "id": "codex-review-sandbox",
+      "assumption": "Codex can run commands in its own read-only sandbox inside the container",
+      "status": "failed",
+      "evidence": "`codex sandbox` failed: bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces. On e.g. debian this can be enabled with 'sysctl kernel.unprivileged_userns_clo",
+      "toolVersions": {
+        "codex": "codex-cli 0.179.0"
+      },
+      "fallback": "Mark Codex unavailable for sandboxed reviews",
+      "probedAt": "2026-12-22T07:43:16.753Z"
     },
     {
       "id": "staged-credentials",
@@ -152,7 +163,7 @@
         "git": "git version 2.54.0 (Apple Git-157)"
       },
       "fallback": "Doctor enforces a minimum git version (2.41)",
-      "probedAt": "2026-12-22T07:05:16.586Z"
+      "probedAt": "2026-12-22T07:43:17.306Z"
     }
   ]
 }
