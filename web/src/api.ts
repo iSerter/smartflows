@@ -74,7 +74,7 @@ export interface EvaluatedTaskStateDto {
   canApproveDirectly: boolean
   requiresStaleBriefAckForApprove: boolean
   canSplit: boolean
-  /** True when `implementation.enabled` is set for the project. */
+  /** Implementation is enabled, a human approved the plan, and its task graph is current. */
   canImplement?: boolean
   /** Sent when implementation is enabled or implementation records exist. */
   implementation?: ImplementationStateWire
@@ -179,11 +179,26 @@ export interface CodeLedgerEntryDto {
   anchor?: CodeAnchorDto
 }
 
+export interface OpenCodeFindingDto {
+  id: string
+  sourceId: string
+  scopeId: string
+  severity: string
+  title: string
+  evidence: string
+  suggestedFix?: string
+  anchor?: CodeAnchorDto
+}
+
 export interface ImplementationDetailDto {
   /** Null until implementation records exist. */
   state: ImplementationStateWire | null
   records: ImplementationRecordSummaryDto[]
   ledgerEntries: CodeLedgerEntryDto[]
+  /** Blocking review findings that nobody has answered yet. */
+  openFindings: OpenCodeFindingDto[]
+  /** Findings that point at a file or line the reviewed code does not have. */
+  unresolvedAnchorFindingIds: string[]
   openEscalations: ImplementationEscalationWire[]
 }
 

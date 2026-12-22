@@ -91,6 +91,18 @@ SmartFlows can watch a GitHub repository for allowlisted issue triggers, run bli
 
 ---
 
+## Implementation
+
+If `implementation.enabled` is `true`, you can build an approved issue task with the [implementation factory](./implementation-factory.md). **No GitHub event can start a build.** Only the CLI or the Workbench can.
+
+- The landed commits go to the task's own branch, so they appear in its pull request. The pull request stays a draft until you change it.
+- The status comment is updated after each wave, and when the build pauses, the plan is invalidated or the branch is ready to merge. Only the last three also post a ping.
+- Updates come from `smartflows serve`. If you build from the CLI without a server, the server catches up at its next sync.
+- After code has landed, repository hooks such as `pre-push` run in the sandbox. A hook that needs a network pauses the push. Add its hosts to `implementation.sandbox.hookAllowedHosts`.
+- SmartFlows never merges, never force-pushes and never pushes to the base branch.
+
+---
+
 ## Multi-Host Usage: Built-In Poller vs. RelayRunner
 
 Choose **either** the built-in poller **or** RelayRunner dispatch per repository:

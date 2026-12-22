@@ -1,7 +1,8 @@
-import { ArrowUpRight, Search } from 'lucide-react'
-import React, { useMemo, useState } from 'react'
-import type { FullTaskDetail } from '../../../api'
+import { ArrowUpRight, FileCode2, Search } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { fetchImplementation, type FullTaskDetail, type ImplementationDetailDto } from '../../../api'
 import {
+  buildCodeFindings,
   buildCombinedFindings,
   filterFindings,
   summarizeFindings,
@@ -11,21 +12,55 @@ import { Button, SegmentedControl, StatusPill, Tooltip } from '../../../ui'
 
 export function FindingsTab({
   detail,
-  onJumpToMasterHeading
+  slug,
+  projectId,
+  initialSearch,
+  onJumpToMasterHeading,
+  onOpenCode
 }: {
   detail: FullTaskDetail
+  slug: string
+  projectId: string
+  /** A task ID, when opened from its card. */
+  initialSearch: string
   onJumpToMasterHeading: (heading: string) => void
+  onOpenCode: (target: { taskId: string; file: string; label: string }) => void
 }) {
   const [filterRes, setFilterRes] = useState<FindingResolutionFilter>('all')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(initialSearch)
+  useEffect(() => setSearch(initialSearch), [initialSearch])
+
+  const built = Boolean(detail.state.implementation?.started)
+  const [implementation, setImplementation] = useState<ImplementationDetailDto | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  // `detail` is replaced on every live update, which also reloads the findings.
+  useEffect(() => {
+    if (!built) {
+      setImplementation(null)
+      return
+    }
+    const ac = new AbortController()
+    fetchImplementation(slug, projectId, ac.signal).then(
+      (res) => {
+        if (ac.signal.aborted) return
+        setImplementation(res)
+        setLoadError(null)
+      },
+      (err) => !ac.signal.aborted && setLoadError(err?.message ?? String(err))
+    )
+    return () => ac.abort()
+  }, [built, slug, projectId, detail])
+  const taskIds = new Set(detail.state.implementation?.tasks.map((t) => t.taskId))
 
   const allItems = useMemo(
-    () =>
-      buildCombinedFindings({
+    () => [
+      ...(implementation ? buildCodeFindings(implementation) : []),
+      ...buildCombinedFindings({
         activeRequiredFindings: detail.state.activeRequiredFindings ?? [],
         ledgerEntries: detail.records.ledger?.entries ?? []
-      }),
-    [detail.state.activeRequiredFindings, detail.records.ledger]
+      })
+    ],
+    [implementation, detail.state.activeRequiredFindings, detail.records.ledger]
   )
 
   const summary = useMemo(() => summarizeFindings(allItems), [allItems])
@@ -60,6 +95,12 @@ export function FindingsTab({
         </div>
       </div>
 
+      {loadError && (
+        <p role="alert" className="rounded-xl bg-danger-bg p-3 text-xs text-danger-fg">
+          Could not load the code review findings: {loadError}
+        </p>
+      )}
+
       {/* Filter & Search */}
       <div className="space-y-2">
         <SegmentedControl<FindingResolutionFilter>
@@ -74,7 +115,10 @@ export function FindingsTab({
             { value: 'open', label: `Open (${summary.openCount})` },
             { value: 'adopted', label: 'Adopted' },
             { value: 'rejected', label: 'Rej.' },
-            { value: 'superseded_by_human_note', label: 'Note' }
+            { value: 'superseded_by_human_note', label: 'Note' },
+            ...(built || summary.planInvalidatedCount > 0
+              ? [{ value: 'plan_invalidated' as const, label: 'Plan' }]
+              : [])
           ]}
         />
 
@@ -84,7 +128,7 @@ export function FindingsTab({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by ID, title, or heading…"
+            placeholder={built ? 'Filter by ID, task, title or file…' : 'Filter by ID, title, or heading…'}
             className="h-9 w-full rounded-xl border border-hairline bg-canvas pl-9 pr-3 text-[13px] text-fg focus:border-accent focus:outline-none"
           />
         </div>
@@ -101,7 +145,7 @@ export function FindingsTab({
         <div className="space-y-2.5">
           {filtered.map((item) => (
             <div
-              key={item.id}
+              key={`${item.sourceId}/${item.id}`}
               className="rounded-2xl border border-hairline bg-canvas p-3.5 space-y-2 text-[13px]"
             >
               <div className="flex flex-wrap items-center gap-1.5">
@@ -115,7 +159,9 @@ export function FindingsTab({
                   label={
                     item.resolution === 'superseded_by_human_note'
                       ? 'Superseded'
-                      : item.resolution
+                      : item.resolution === 'plan_invalidated'
+                        ? 'Plan needs changes'
+                        : item.resolution.replaceAll('_', ' ')
                   }
                   tone={item.resolutionTone}
                 />
@@ -124,9 +170,38 @@ export function FindingsTab({
               <div className="font-medium text-fg leading-snug">{item.title}</div>
 
               {item.summary && (
-                <p className="text-xs text-fg-secondary leading-relaxed">
+                <p className="text-xs text-fg-secondary leading-relaxed whitespace-pre-wrap break-words">
                   {item.summary}
                 </p>
+              )}
+
+              {item.codeAnchor && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {item.scopeId && taskIds.has(item.scopeId) && !item.anchorUnresolved ? (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="-ml-2 h-auto min-h-8 text-accent-link"
+                      onClick={() =>
+                        onOpenCode({
+                          taskId: item.scopeId!,
+                          file: item.codeAnchor!.file,
+                          label: item.codeAnchor!.label
+                        })
+                      }
+                    >
+                      <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+                      <span className="whitespace-normal break-all text-left font-mono">
+                        {item.codeAnchor.label}
+                      </span>
+                    </Button>
+                  ) : (
+                    <code className="break-all text-fg-secondary">{item.codeAnchor.label}</code>
+                  )}
+                  {item.anchorUnresolved && (
+                    <StatusPill label="Location not found" tone="attention" />
+                  )}
+                </div>
               )}
 
               {item.targetHeading && (

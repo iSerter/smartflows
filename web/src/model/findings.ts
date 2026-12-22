@@ -1,3 +1,4 @@
+import type { ImplementationDetailDto } from '../api'
 import type { SemanticTone } from './taskPresentation'
 
 export type FindingResolutionFilter =
@@ -37,6 +38,10 @@ export interface CombinedFindingItem {
   summary?: string
   noteId?: string
   codeAnchor?: CodeAnchor
+  /** Task or wave that a code finding belongs to. */
+  scopeId?: string
+  /** The reviewer named a file or line that the code does not have. */
+  anchorUnresolved?: boolean
 }
 
 export interface FindingsSummary {
@@ -166,6 +171,44 @@ export function buildCombinedFindings(params: {
   return [...fromRequired, ...carried]
 }
 
+/** Findings of the code reviews, open ones first. Their IDs already name the scope. */
+export function buildCodeFindings(
+  detail: Pick<
+    ImplementationDetailDto,
+    'openFindings' | 'ledgerEntries' | 'unresolvedAnchorFindingIds'
+  >
+): CombinedFindingItem[] {
+  const unresolved = new Set(detail.unresolvedAnchorFindingIds)
+  const open: CombinedFindingItem[] = detail.openFindings.map((f) => {
+    const codeAnchor = toCodeAnchor(f.anchor)
+    return {
+      id: f.id,
+      sourceId: f.sourceId,
+      kind: 'code',
+      severity: f.severity,
+      title: f.title,
+      resolution: 'open',
+      resolutionTone: resolutionToTone('open'),
+      summary: [f.evidence, f.suggestedFix && `Suggested fix: ${f.suggestedFix}`].filter(Boolean).join('\n\n'),
+      ...(codeAnchor ? { codeAnchor } : {})
+    }
+  })
+  const openIds = new Set(open.map((f) => f.id))
+  const answered = buildCombinedFindings({
+    activeRequiredFindings: [],
+    ledgerEntries: detail.ledgerEntries.filter((e) => !openIds.has(e.findingId))
+  })
+  const scopes = new Map([
+    ...detail.ledgerEntries.map((e) => [e.findingId, e.scopeId] as const),
+    ...detail.openFindings.map((f) => [f.id, f.scopeId] as const)
+  ])
+  return [...open, ...answered].map((item) => ({
+    ...item,
+    ...(scopes.get(item.id) ? { scopeId: scopes.get(item.id) } : {}),
+    ...(unresolved.has(item.id) ? { anchorUnresolved: true } : {})
+  }))
+}
+
 export function filterFindings(
   items: CombinedFindingItem[],
   filterRes: FindingResolutionFilter,
@@ -175,7 +218,7 @@ export function filterFindings(
   return items.filter((item) => {
     if (filterRes !== 'all' && findingBucket(item.resolution) !== filterRes) return false
     if (needle) {
-      const hay = `${item.id} ${item.sourceId} ${item.title} ${item.targetHeading ?? ''} ${item.codeAnchor?.label ?? ''} ${item.summary ?? ''}`.toLowerCase()
+      const hay = `${item.id} ${item.scopeId ?? ''} ${item.sourceId} ${item.title} ${item.targetHeading ?? ''} ${item.codeAnchor?.label ?? ''} ${item.summary ?? ''}`.toLowerCase()
       if (!hay.includes(needle)) return false
     }
     return true

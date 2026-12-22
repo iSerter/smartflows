@@ -10,7 +10,7 @@ import {
 import React from 'react'
 import type { TaskSummaryItem } from '../api'
 import { cn } from '../lib/cn'
-import { getBadgePresentation } from '../model/taskPresentation'
+import { getBadgePresentation, isRunningBadge } from '../model/taskPresentation'
 import { Button, Tooltip } from '../ui'
 
 export function Sidebar({
@@ -37,11 +37,11 @@ export function Sidebar({
   onOpenRegister: () => void
 }) {
   const needsYou = tasks.filter((t) => getBadgePresentation(t.state.badge).needsHumanAttention)
-  const running = tasks.filter((t) => t.state.badge === 'RUNNING')
+  const running = tasks.filter((t) => isRunningBadge(t.state.badge))
   const doneAndDraft = tasks.filter(
     (t) =>
       !getBadgePresentation(t.state.badge).needsHumanAttention &&
-      t.state.badge !== 'RUNNING'
+      !isRunningBadge(t.state.badge)
   )
 
   const renderTaskItem = (item: TaskSummaryItem) => {

@@ -3,7 +3,7 @@ import React from 'react'
 import type { ProjectEntry, TaskSummaryItem } from '../api'
 import { cn } from '../lib/cn'
 import type { ThemePreference } from '../lib/theme'
-import { getBadgePresentation } from '../model/taskPresentation'
+import { getBadgePresentation, isRunningBadge } from '../model/taskPresentation'
 import { selectRunsForView, useLiveEvents } from '../state/liveEvents'
 import { Button, StatusPill, ThemeSwitcher, Tooltip } from '../ui'
 import { RepoSwitcher } from './RepoSwitcher'
@@ -109,7 +109,7 @@ export function TopBar({
               <StatusPill
                 label={taskPres.label}
                 tone={taskPres.tone}
-                pulse={activeTask.state.badge === 'RUNNING'}
+                pulse={isRunningBadge(activeTask.state.badge)}
                 className="hidden sm:inline-flex"
               />
             </div>

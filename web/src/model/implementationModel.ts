@@ -245,6 +245,8 @@ function toCard(
     status: {
       id: task.status,
       ...TASK_STATUS[task.status],
+      // The records only show a build once its first attempt has ended.
+      ...(task.status === 'ready' && running ? { label: 'Waiting or building' } : {}),
       ...(task.status === 'paused' && task.pause
         ? { label: PAUSE_REASON_PRESENTATION[task.pause.reason].label }
         : {})

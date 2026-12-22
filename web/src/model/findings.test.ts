@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildCodeFindings,
   buildCombinedFindings,
   filterFindings,
   findingBucket,
@@ -126,5 +127,33 @@ describe('findings model', () => {
     expect(filterFindings([anchored!, cited!], 'all', 'src/a.ts:12')).toHaveLength(1)
     expect(toCodeAnchor({ file: 'x.ts', startLine: 3 })?.label).toBe('x.ts:3')
     expect(toCodeAnchor({ kind: 'plan_section' })).toBeUndefined()
+  })
+})
+
+describe('buildCodeFindings', () => {
+  it('puts open findings first, and never shows a reopened one as answered', () => {
+    const answered = {
+      sourceId: 'review-01', kind: 'code', title: 'Old', resolution: 'fixed', scopeId: 'T01',
+      anchor: { file: 'src/a.ts', startLine: 4 }
+    }
+    const items = buildCodeFindings({
+      openFindings: [
+        {
+          id: 'T01-F2', sourceId: 'review-02', scopeId: 'T01', severity: 'MAJOR', title: 'Again',
+          evidence: 'Still broken.', suggestedFix: 'Fix it.', anchor: { file: 'src/gone.ts' }
+        }
+      ],
+      ledgerEntries: [
+        { ...answered, findingId: 'T01-F1' },
+        { ...answered, findingId: 'T01-F2' }
+      ],
+      unresolvedAnchorFindingIds: ['T01-F2']
+    })
+    expect(items).toMatchObject([
+      { id: 'T01-F2', resolution: 'open', anchorUnresolved: true, codeAnchor: { label: 'src/gone.ts' } },
+      { id: 'T01-F1', resolution: 'fixed', scopeId: 'T01', codeAnchor: { label: 'src/a.ts:4' } }
+    ])
+    expect(items[0]!.summary).toContain('Suggested fix: Fix it.')
+    expect(filterFindings(items, 'open', 't01')).toHaveLength(1)
   })
 })

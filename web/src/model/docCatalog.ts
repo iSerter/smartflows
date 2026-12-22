@@ -94,8 +94,8 @@ export function buildDocCatalog(detail: FullTaskDetail): DocCatalog {
     const dagItem: DocCatalogItem = {
       key: 'dag',
       group: 'core',
-      shortLabel: 'Task DAG',
-      label: 'Task DAG',
+      shortLabel: detail.state.implementation ? 'Wave Board' : 'Task DAG',
+      label: detail.state.implementation ? 'Wave Board' : 'Task DAG',
       subtitle: `${detail.records.taskGraph.tasks?.length ?? 0} tasks`,
       content: '',
       isDag: true

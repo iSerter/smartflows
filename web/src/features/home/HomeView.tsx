@@ -26,8 +26,10 @@ import {
 import {
   deriveNextAction,
   getBadgePresentation,
+  isRunningBadge,
   originPill
 } from '../../model/taskPresentation'
+import { EscalationBanner } from '../workbench/EscalationBanner'
 import {
   Button,
   EmptyState,
@@ -273,6 +275,16 @@ export function HomeView({
         )}
       </section>
 
+      {tasks.map((item) => (
+        <EscalationBanner
+          key={item.slug}
+          taskSlug={item.slug}
+          escalations={item.state.implementation?.openEscalations ?? []}
+          reviseLabel="Open to revise"
+          onRevise={() => onOpenTask(item.slug)}
+        />
+      ))}
+
       {/* Empty state */}
       {tasks.length === 0 ? (
         <EmptyState
@@ -372,7 +384,7 @@ export function HomeView({
                         <StatusPill
                           label={pres.label}
                           tone={pres.tone}
-                          pulse={item.state.badge === 'RUNNING'}
+                          pulse={isRunningBadge(item.state.badge)}
                         />
                         {renderOriginPills(item)}
                         {item.state.hasStaleArtifacts && (

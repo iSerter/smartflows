@@ -9,7 +9,7 @@ import { Button, Switch } from '../../ui'
 import { DiffView } from './DiffView'
 import { MarkdownEditor } from './MarkdownEditor'
 import { MarkdownReader, type HeadingJumpRequest } from './MarkdownReader'
-import { TaskDagView } from './TaskDagView'
+import { TaskDagView, type BoardHandlers } from './TaskDagView'
 
 export function ReaderCanvas({
   detail,
@@ -28,7 +28,8 @@ export function ReaderCanvas({
   onSaveEditor,
   onCancelEditor,
   onRebaseEditor,
-  onReloadEditorDisk
+  onReloadEditorDisk,
+  boardHandlers
 }: {
   detail: FullTaskDetail
   primaryDoc: DocCatalogItem
@@ -47,6 +48,7 @@ export function ReaderCanvas({
   onCancelEditor: () => void
   onRebaseEditor: () => void
   onReloadEditorDisk: () => void
+  boardHandlers: BoardHandlers
 }) {
   const [syncHeadings, setSyncHeadings] = useState(false)
   const [syncedRightJump, setSyncedRightJump] = useState<HeadingJumpRequest | null>(null)
@@ -68,6 +70,8 @@ export function ReaderCanvas({
         taskGraph={detail.records.taskGraph}
         splitTaskPaths={detail.documents.splitTasks.map((s) => s.path)}
         onOpenTaskSpec={onOpenTaskSpec}
+        state={detail.state}
+        handlers={boardHandlers}
       />
     )
   }

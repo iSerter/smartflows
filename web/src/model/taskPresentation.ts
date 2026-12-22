@@ -168,6 +168,11 @@ export function getBadgePresentation(badge: TaskLifecycleBadge): BadgePresentati
   return TASK_BADGE_PRESENTATION[badge]
 }
 
+/** Work goes on by itself, whether agents plan or build. */
+export function isRunningBadge(badge: TaskLifecycleBadge): boolean {
+  return badge === 'RUNNING' || badge === 'IMPLEMENTING'
+}
+
 export type NextActionKind =
   | 'start-planning'
   | 'watch-live'
@@ -306,8 +311,8 @@ export const PAUSE_REASON_PRESENTATION: Record<PauseReasonWire, PauseReasonPrese
     action: 'resume-implementation'
   },
   stopped: {
-    label: 'Stopped by you',
-    title: 'You stopped the build',
+    label: 'Stopped',
+    title: 'The build was stopped',
     guidance: 'Finished work is saved. Resume to continue where it stopped.',
     ctaLabel: 'Resume build',
     action: 'resume-implementation'

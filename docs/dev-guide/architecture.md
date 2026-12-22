@@ -84,15 +84,20 @@ smartflows/
 │   │   ├── taskGraph.ts               # Acyclic DAG check, Wave-0 contracts, ownedPaths serializer
 │   │   ├── gitPolicy.ts               # git.autoCommit & git.ignoreIntermediateArtifacts
 │   │   ├── configLoader.ts            # Config persistence, `doctor` health, batch cost preview
-│   │   └── workflows.ts               # SmartFlowsEngine orchestrating all task lifecycle commands
+│   │   ├── workflows.ts               # SmartFlowsEngine orchestrating all task lifecycle commands
+│   │   └── implementation/            # Phase 3: git plumbing, gates, landing, scheduler, records
+│   ├── sandbox/                       # Docker and Tart drivers, egress proxy, logins, guest runner
 │   ├── cli/
 │   │   ├── bin.ts                     # Commander CLI, --detach worker spawn, exit-42 gates, trigger
+│   │   ├── implementCommands.ts       # implement, check, stop and the human decisions
+│   │   ├── sandboxCommands.ts         # sandbox build and prune
 │   │   ├── serverClient.ts            # Single-runner HTTP delegation & postToServer helper
 │   │   └── installer.ts               # `smartflows install` & `smartflows init`
 │   ├── github/                        # Opt-in M4B automation (disabled by default: github.enabled=false)
 │   └── server/
 │       ├── security.ts                # 0600 server.token, HMAC cookie (Secure over HTTPS), Host & Origin guards
 │       ├── projectsRegistry.ts        # Multi-repo switcher persistence (~/.smartflows/projects.json)
+│       ├── implementationRoutes.ts    # Build actions, records and diffs
 │       ├── githubRoutes.ts            # /api/alerts, /api/github/status, /api/github/trigger & task sync
 │       └── app.ts                     # Hono REST routes, SSE hub, static dist/web SPA serving
 └── web/src/                           # React 19 + Vite 6 + Tailwind v4 SPA (5 focused views)
@@ -111,7 +116,7 @@ smartflows/
    - Long-form documents (`00-task-brief.md`, `01-plan-suggestion-XX.md`, `02-master-plan.md`) are stored natively as `.md`—never escaped inside 20KB JSON string fields (which degrades prose quality, breaks `opencode` extraction, and prevents direct IDE editing).
    - Machine-counted records (`manifest.json`, `00-context.json`, `00-clarifications.json`, `00-notes.json`, `*-review-*.json`, `02-ledger.json`, `02-decisions.json`, `03-task-graph.json`) live in Zod-validated `data/*.json`, from which human-readable `.md` views are deterministically rendered.
 3. **Read-Only Planning & Reviews:**
-   - Every Phase 1 step (clarify, suggest, cross-review, master synthesis, master review, task split) executes strictly with `mode: 'read-only'`—write, shell, web-exfiltration (`WebFetch`/`webfetch`), and untrusted MCP servers are disabled at the CLI layer. Only the SmartFlows engine writes files into `tasks/<slug>/`.
+   - Every planning step (clarify, suggest, cross-review, master synthesis, master review, task split) executes strictly with `mode: 'read-only'`—write, shell, web-exfiltration (`WebFetch`/`webfetch`), and untrusted MCP servers are disabled at the CLI layer. Only the SmartFlows engine writes files into `tasks/<slug>/`.
 4. **Zero Mutable Stage Cursor:**
    - `data/manifest.json` stores artifact hashes and provenance—never a linear `currentStep` pointer. Readiness is computed purely by `evaluateTaskState(taskDir, manifest, config)` so unbounded human Workbench actions and direct IDE `.md` edits never desynchronize state.
 
@@ -230,6 +235,31 @@ sequenceDiagram
 
 ---
 
+### 4.6 Implementation Factory (`implementation/` and `src/sandbox/`, Experimental)
+
+The workflow is in the [Implementation Factory](./implementation-factory.md) guide, and the trust model in [Sandboxing](./sandboxing.md). These rules hold everywhere:
+
+1. **The host never runs builder code.** Builders, setup, checks, repository hooks and reviews run in sandboxes. On the host, SmartFlows only handles git objects, with hooks, filters and attributes of the built tree switched off (`gitPlumbing.ts`).
+2. **State is computed, not stored.** Write-once JSON records and git facts go into the pure function `evaluateImplementationState`. A crash leaves nothing to repair by hand.
+3. **Every gate is tied to a tree SHA.** A pass is never carried over to different code. A review survives a rebase only if the patch is the same.
+4. **Landed tasks are frozen.** `amendSplit.ts` puts them back unchanged when a plan is split again.
+5. **The primary checkout is not touched**, except for `tasks/<slug>/`. Branches advance by compare-and-swap.
+
+| Module | Role |
+|---|---|
+| `service.ts` | Behind the thin methods of `SmartFlowsEngine` |
+| `scheduler.ts`, `waveGate.ts` | Order of tasks and waves |
+| `taskRunner.ts` | One task: build, audit, hooks, checks, review, repair |
+| `builder.ts`, `codeReview.ts`, `checks.ts`, `setup.ts`, `hooks.ts` | The single phases |
+| `landing.ts`, `integrationBranch.ts` | Rebase, commit, compare-and-swap, crash recovery |
+| `records.ts`, `state.ts` | Records and the state computed from them |
+| `sandbox/registry.ts`, `sandbox/drivers/` | Sandbox sessions, ownership and cleanup |
+| `sandbox/authBridge.ts`, `sandbox/egressProxy.ts` | Logins and allowed hosts |
+
+**Lock order:** the landing lock first, then `task.lock`.
+
+---
+
 ## 5. Layer 3: `smartflows serve` Security & Web UI (`src/server/` & `web/`)
 
 - **Localhost CSRF & DNS-Rebinding Defense (`security.ts`):**
@@ -260,6 +290,7 @@ tasks/<slug>/
 ├── 02-ledger.md                            # Rendered 100% adoption/rejection ledger & decisions
 ├── 02-master-plan-review-01..MM.md         # Rendered Master Plan pass reviews
 ├── tasks/NN-<task-slug>.md                 # Rendered Task DAG wave specs (post-APPROVE & split)
+├── 04-implementation.md                    # Rendered build summary (Phase 3)
 ├── data/                                   # Committed canonical JSON records (2-space pretty JSON)
 │   ├── manifest.json
 │   ├── 00-context.json
@@ -270,7 +301,8 @@ tasks/<slug>/
 │   ├── 02-decisions.json
 │   ├── 02-master-plan-history/v01..vNN.md
 │   ├── 02-master-plan-review-YY.json
-│   └── 03-task-graph.json
+│   ├── 03-task-graph.json
+│   └── 04-implementation/                  # Write-once build records (Phase 3)
 └── .smartflows/                            # Gitignored task-local runtime directory
     ├── task.lock
     ├── runtime.json
@@ -286,9 +318,9 @@ tasks/<slug>/
 └── work/<repoId>/<runId>/                  # Mode 0700 scrubbed detached worktree snapshots
 ```
 
-### 6.2 Built-In Extension Seams for Phase 2 & Phase 3
+### 6.2 Extension Seams Used by Phase 2 & Phase 3
 
-Four Phase 1 contracts are already polymorphic so Phase 2 (Always-On Dev Server & GitHub Intake) and Phase 3 (Sandboxed Worktree Implementation) layer on without schema migrations:
+Four Phase 1 contracts were designed to be polymorphic, so Phase 2 (Always-On Dev Server & GitHub Intake) and Phase 3 (Sandboxed Implementation) could build on them without schema migrations:
 1. **`Finding.anchor` Discriminated Union (`findings.ts`):** Already supports `{ kind: "plan_section", targetId, heading? }` (Phase 1) and `{ kind: "code_location", file, startLine?, endLine? }` (Phase 3).
 2. **Target-Agnostic `LedgerVerifier` (`ledgerVerifier.ts`):** Already validates both Phase 1 plan resolutions (`adopted | rejected | superseded_by_human_note`) and Phase 3 code-review resolutions (`fixed | rejected_false_positive | plan_invalidated` with `citedFile`/`citedTest`).
 3. **Uniform `ReviewPassConfig` (`config.ts`):** Shared across `planning.masterReviewPasses[]` today and `implementation.codeReviewPasses[]` / `integrationReviewPasses[]` in Phase 3.

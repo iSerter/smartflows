@@ -99,4 +99,12 @@ describe('buildDocCatalog', () => {
     expect(presetIds).toContain('current-vs-verified')
     expect(presetIds).toContain('latest-vs-prev')
   })
+
+  it('calls the task view a Wave Board once the task can be built', () => {
+    const detail = makeDetail()
+    const label = () => buildDocCatalog(detail).byKey.get('dag')!.label
+    expect(label()).toBe('Task DAG')
+    detail.state.implementation = {} as NonNullable<typeof detail.state.implementation>
+    expect(label()).toBe('Wave Board')
+  })
 })

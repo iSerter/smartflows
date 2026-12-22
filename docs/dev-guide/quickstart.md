@@ -153,6 +153,18 @@ This emits:
 - `tasks/01-realtime-sync/data/03-task-graph.json` (validated acyclic DAG with Wave-0 shared contracts and automatic wave serialization of any tasks with overlapping `ownedPaths`)
 - `tasks/01-realtime-sync/tasks/01-*.md`, `02-*.md`, ...
 
+### Step 6: Build It in Sandboxes (Optional, Experimental)
+
+With `implementation.enabled: true`, SmartFlows can also build the approved tasks. It needs Docker or Tart, and a second agent family for the reviews. The result is the branch `smartflows/01-realtime-sync`. Your checkout does not change, and you do the merge.
+
+```bash
+smartflows doctor                        # shows what the sandbox still needs
+smartflows sandbox build                 # once
+smartflows implement 01-realtime-sync    # shows the number of agent runs first
+```
+
+Read [Implementation Factory](./implementation-factory.md) and [Sandboxing](./sandboxing.md) before your first build. On macOS, Claude Code needs a one-time token for this.
+
 ---
 
 ## 5. Using the Web UI (`smartflows serve`)
@@ -199,6 +211,11 @@ smartflows status 01-realtime-sync --json
 ### Built-In Presets
 - **`plan-standard` (default):** 2 blind planners (`claude-opus`, `agy-gemini`), 1 cross-family review per plan, 1 `sufficiency` Master review pass.
 - **`plan-deep`:** 3 blind planners (`claude-opus`, `agy-gemini`, `opencode`), `"all-peers"` cross-reviews, and 2 ordered Master review passes (`sufficiency` $\rightarrow$ `security`).
+
+- **`full-factory`:** the planning of `plan-deep`, plus sandboxed builds with a code review and a security review per task.
+- **`quick-build`:** 2 planners without a clarify step, plus sandboxed builds with one code review per task and an integration review of the last wave.
+
+> With `full-factory` and `quick-build`, `smartflows run` can continue into builds after a human approved the plan and confirmed the batch.
 
 ### Slot Override Rule
 Any top-level slot specified under `planning` in `smartflows.json` (`clarify`, `suggestions`, `crossReview`, `synthesis`, `masterReviewPasses`) **replaces that preset slot as a whole**—arrays are never implicitly merged:
@@ -251,7 +268,13 @@ Any top-level slot specified under `planning` in `smartflows.json` (`clarify`, `
 | `smartflows split <slug>` | Decompose `APPROVED` Master Plan into `data/03-task-graph.json` and `tasks/NN-*.md`. |
 | `smartflows archive-suggestion <slug> <SXX> [--restore]` | Toggle a suggestion `inactive` / `active`. |
 | `smartflows resolve-conflict <slug> --strategy <mode>` | Resolve a CAS edit conflict (`keep-human` \| `accept-candidate` \| `merge`). |
-| `smartflows run <slug> [--detach]` | Drive statelessly until the next human gate (exits `42` when paused, `0` when split). |
+| `smartflows run <slug> [--detach]` | Drive statelessly until the next human gate (exits `42` when paused, `0` when split). Continues into `implement` when implementation is enabled. |
+| `smartflows implement <slug> [--wave n] [--task T03] [--resume] [--fresh]` | *Experimental.* Build the approved task graph in sandboxes (exits `42` when paused, `0` when ready to merge). |
+| `smartflows check <slug> [--task T03]` | Run the checks on built work, without AI (exits `1` when they fail). |
+| `smartflows stop <slug>` | Stop a build after its current step. |
+| `smartflows ack-protected-paths <slug>`, `ack-baseline <slug>` | Human decisions: accept changes to protected files, or checks that failed before the build. |
+| `smartflows master <slug> --from-escalation`, `dismiss-escalation <slug> <E01>` | Human decisions: revise a plan that turned out wrong, or keep it. |
+| `smartflows sandbox build`, `sandbox prune` | Build the sandbox image, or remove leftovers and unused caches. |
 | `smartflows status [slug] [--json]` | Inspect computed artifact-hash readiness state for one or all tasks. |
 | `smartflows wait <slug> --until-pause` | Wait for detached/in-flight runs on `<slug>` to settle. |
 | `smartflows serve [--host 127.0.0.1] [--port 4317]` | Start localhost HTTP + SSE server and 5-screen React Planning Workbench UI. |

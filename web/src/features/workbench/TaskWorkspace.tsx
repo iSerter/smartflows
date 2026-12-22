@@ -46,6 +46,7 @@ import {
   writeDraftToStorage,
   type EditableDocKind
 } from '../../model/editorSession'
+import type { BoardAction } from '../../model/implementationModel'
 import type { NextActionKind } from '../../model/taskPresentation'
 import {
   Button,
@@ -60,11 +61,15 @@ import {
 } from '../../ui'
 import { ClarifySheet } from '../clarify/ClarifySheet'
 import { DocumentBar } from './DocumentBar'
+import { EscalationBanner } from './EscalationBanner'
 import { LifecycleStepper } from './LifecycleStepper'
 import type { HeadingJumpRequest } from './MarkdownReader'
 import { NextActionCard } from './NextActionCard'
 import { ProvenancePopover } from './ProvenancePopover'
 import { ReaderCanvas } from './ReaderCanvas'
+import { AcknowledgeSheet, type Acknowledgement } from './sheets/AcknowledgeSheet'
+import { ImplementSheet, type ImplementScope } from './sheets/ImplementSheet'
+import { TaskDiffSheet, type DiffTarget } from './sheets/TaskDiffSheet'
 import { FindingsTab } from './inspector/FindingsTab'
 import { InfoTab } from './inspector/InfoTab'
 import { NotesTab } from './inspector/NotesTab'
@@ -106,6 +111,12 @@ export function TaskWorkspace({
     null | 'suggest' | 'review' | 'master' | 'approve' | 'conflict'
   >(null)
   const [busyAction, setBusyAction] = useState(false)
+  const [buildScope, setBuildScope] = useState<ImplementScope | null>(null)
+  const [diffTarget, setDiffTarget] = useState<DiffTarget | null>(null)
+  const [acknowledging, setAcknowledging] = useState<
+    { kind: 'protected-paths'; taskId: string } | { kind: 'baseline' } | null
+  >(null)
+  const [findingsScope, setFindingsScope] = useState('')
   const [jumpRequest, setJumpRequest] = useState<HeadingJumpRequest | null>(null)
   const jumpNonceRef = useRef(0)
 
@@ -126,6 +137,10 @@ export function TaskWorkspace({
   // Reset editor when switching task slug or project
   useEffect(() => {
     dispatchEditor({ type: 'DISCARD' })
+    setBuildScope(null)
+    setDiffTarget(null)
+    setAcknowledging(null)
+    setFindingsScope('')
   }, [route.projectId, route.slug])
 
   const catalog = useMemo(() => (detail ? buildDocCatalog(detail) : null), [detail])
@@ -319,6 +334,8 @@ export function TaskWorkspace({
           payload
         })
         setActiveSheet(null)
+        setBuildScope(null)
+        setAcknowledging(null)
         await onReloadDetail()
         if (res?.queued) {
           pushToast({
@@ -433,8 +450,96 @@ export function TaskWorkspace({
     [focusHeading]
   )
 
+  const implementation = detail?.state.implementation
+  const openFindings = (scope: string) => {
+    setFindingsScope(scope)
+    updateTaskRoute({ inspector: 'findings' })
+    onInspectorOpenChange(true)
+  }
+  const openBoard = (patch: Partial<TaskRoute> = {}) => {
+    if (!confirmLeaveDirtyEditor()) return
+    dispatchEditor({ type: 'DISCARD' })
+    updateTaskRoute({ doc: 'dag', mode: 'read', ...patch })
+  }
+  const openDoctor = () =>
+    navigate({ kind: 'settings', projectId: route.projectId, tab: 'doctor' })
+
+  const handleBoardAction = (action: BoardAction, taskId?: string) => {
+    switch (action.id) {
+      case 'run-task':
+      case 'run-wave':
+      case 'rebuild-fresh':
+        setBuildScope((action.request?.payload ?? {}) as ImplementScope)
+        break
+      case 'rerun-checks': {
+        const unsafe = detail?.config?.implementation?.sandbox?.backend === 'unsafe-local'
+        if (
+          unsafe &&
+          !window.confirm(`Run the code of ${taskId} on this machine without a sandbox?`)
+        ) {
+          break
+        }
+        void runAction(
+          'check',
+          { ...action.request?.payload, ...(unsafe ? { sandbox: 'unsafe-local' } : {}) },
+          `Checks of ${taskId} started`
+        )
+        break
+      }
+      case 'view-diff':
+        if (taskId) setDiffTarget({ taskId })
+        break
+      case 'view-findings':
+        openFindings(taskId ?? '')
+        break
+      case 'ack-protected-paths':
+        if (taskId) setAcknowledging({ kind: 'protected-paths', taskId })
+        break
+      case 'ack-baseline':
+        setAcknowledging({ kind: 'baseline' })
+        break
+      case 'revise-master':
+        setActiveSheet('master')
+        break
+      case 'open-doctor':
+        openDoctor()
+        break
+      case 'watch-live':
+        onOpenRunsDock()
+        break
+    }
+  }
+
   const handleNextAction = (kind: NextActionKind) => {
     switch (kind) {
+      case 'start-implementation':
+      case 'resume-implementation':
+        setBuildScope({})
+        break
+      case 'resolve-implementation':
+        if (implementation?.pause?.reason === 'review-blocked') {
+          setFindingsScope(implementation.pause.scopeId ?? '')
+          onInspectorOpenChange(true)
+          openBoard({ inspector: 'findings' })
+        } else openBoard()
+        break
+      case 'view-merge-instructions':
+        openBoard()
+        break
+      case 'ack-protected-paths': {
+        const taskId =
+          implementation?.tasks.find((t) => t.taskId === implementation.pause?.scopeId)?.taskId ??
+          implementation?.tasks.find((t) => t.unacknowledgedProtectedPaths.length > 0)?.taskId
+        if (taskId) setAcknowledging({ kind: 'protected-paths', taskId })
+        else openBoard()
+        break
+      }
+      case 'ack-baseline':
+        setAcknowledging({ kind: 'baseline' })
+        break
+      case 'open-doctor':
+        openDoctor()
+        break
       case 'start-planning':
         void runAction('plan', undefined, 'Planning batch started')
         break
@@ -546,6 +651,24 @@ export function TaskWorkspace({
     )
   }
 
+  // Read from the live state, so the sheet always lists what the server would accept.
+  const waitingPaths =
+    acknowledging?.kind === 'protected-paths'
+      ? (implementation?.tasks.find((t) => t.taskId === acknowledging.taskId)
+          ?.unacknowledgedProtectedPaths ?? [])
+      : []
+  const acknowledgement: Acknowledgement | null =
+    acknowledging?.kind === 'protected-paths' && waitingPaths.length > 0
+      ? { ...acknowledging, paths: waitingPaths }
+      : acknowledging?.kind === 'baseline' && implementation?.pause?.reason === 'baseline-red'
+        ? {
+            kind: 'baseline',
+            message: implementation.pause.message,
+            evidencePaths: implementation.pause.evidencePaths
+          }
+        : null
+  const escalations = implementation?.openEscalations ?? []
+
   const primaryDoc = catalog.byKey.get(primaryKey) ?? catalog.items[0]!
   const secondaryDoc = catalog.byKey.get(secondaryKey) ?? catalog.items[0]!
 
@@ -593,6 +716,10 @@ export function TaskWorkspace({
         {inspectorTab === 'findings' && (
           <FindingsTab
             detail={detail}
+            slug={route.slug}
+            projectId={route.projectId}
+            initialSearch={findingsScope}
+            onOpenCode={setDiffTarget}
             onJumpToMasterHeading={(h) => focusHeading(h, true)}
           />
         )}
@@ -636,6 +763,23 @@ export function TaskWorkspace({
             busy={busyAction}
             onTriggerNextAction={handleNextAction}
           />
+
+          {escalations.length > 0 && (
+            <div className="max-h-72 overflow-y-auto">
+              <EscalationBanner
+                escalations={escalations}
+                busy={busyAction}
+                onRevise={() => setActiveSheet('master')}
+                onDismiss={(escalationId, rationale) =>
+                  void runAction(
+                    'dismiss-escalation',
+                    { escalationId, rationale },
+                    `Dismissed ${escalationId}`
+                  )
+                }
+              />
+            </div>
+          )}
 
           {/* Secondary Action Bar (unbounded actions always 1 click away) */}
           <div className="flex flex-wrap items-center gap-2">
@@ -820,6 +964,13 @@ export function TaskWorkspace({
             onDiffLayoutChange={(next) => updateTaskRoute({ diff: next })}
             onOpenTaskSpec={(docKey) => updateTaskRoute({ doc: docKey, mode: 'read' })}
             onToggleArchive={handleToggleArchive}
+            boardHandlers={{
+              busy: busyAction,
+              onAction: handleBoardAction,
+              onStart: () => setBuildScope({}),
+              onStop: () =>
+                void runAction('stop-implementation', undefined, 'Stopping the build')
+            }}
             editorSession={editorSession}
             onChangeDraft={(content) => dispatchEditor({ type: 'CHANGE_DRAFT', content })}
             onSaveEditor={handleSaveEditor}
@@ -919,7 +1070,19 @@ export function TaskWorkspace({
         projectId={route.projectId}
         detail={detail}
         busy={busyAction}
-        onLaunch={(payload) => runAction('master', payload, 'Master synthesis started')}
+        onLaunch={(payload) =>
+          runAction(
+            'master',
+            {
+              ...payload,
+              // Review passes alone do not write a new plan, so they have no use for it.
+              ...(escalations.length > 0 && !payload.skipInitialSynthesis
+                ? { fromEscalation: true }
+                : {})
+            },
+            'Master synthesis started'
+          )
+        }
       />
 
       <ApproveSheet
@@ -955,6 +1118,42 @@ export function TaskWorkspace({
             strategy === 'merge' ? 'Conflict merge started' : 'Conflict resolved'
           )
         }
+      />
+
+      <ImplementSheet
+        scope={buildScope}
+        onClose={() => setBuildScope(null)}
+        slug={route.slug}
+        projectId={route.projectId}
+        detail={detail}
+        busy={busyAction}
+        onLaunch={(payload) => runAction('implement', payload, 'Build started')}
+      />
+
+      <AcknowledgeSheet
+        request={acknowledgement}
+        onClose={() => setAcknowledging(null)}
+        busy={busyAction}
+        onViewDiff={(taskId) => {
+          setAcknowledging(null)
+          setDiffTarget({ taskId })
+        }}
+        onAccept={(request) =>
+          request.kind === 'baseline'
+            ? runAction('ack-baseline', undefined, 'Failing baseline accepted')
+            : runAction(
+                'ack-protected-paths',
+                { taskId: request.taskId, paths: request.paths },
+                `Protected files of ${request.taskId} accepted`
+              )
+        }
+      />
+
+      <TaskDiffSheet
+        target={diffTarget}
+        onClose={() => setDiffTarget(null)}
+        slug={route.slug}
+        projectId={route.projectId}
       />
 
       <ClarifySheet
