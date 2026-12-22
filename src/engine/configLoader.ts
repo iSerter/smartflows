@@ -906,17 +906,23 @@ function previewImplement(
     const mayBeOpen =
       w <= lastSelectedWave && !graph.tasks.some((t) => t.wave > w && landed.has(t.id))
     if (!finishesNow && !mayBeOpen) continue
-    if (impl.integration.reviewWaves === 'final' && w !== waves.at(-1)) continue
+    const passes =
+      impl.integration.reviewWaves === 'every' || w === waves.at(-1)
+        ? impl.integrationReviewPasses
+        : []
 
     const fixer = builderFor(`W${w}`, w)
     const authors = [...new Set([fixer, ...tasks.map((t) => builderFor(t.id, w))])]
-    for (const pass of impl.integrationReviewPasses) {
+    for (const pass of passes) {
       for (const reviewer of reviewersFor(pass, authors)) {
         count(reviewer, finishesNow ? 1 : 0, 1 + pass.defaultReviseRounds)
       }
     }
-    const fixes = reviseRounds(impl.integrationReviewPasses)
-    if (fixes > 0) count(fixer, 0, fixes + impl.builder.autoRepairRounds)
+    // Red wave checks need a fix as well, paid from the wave's repair rounds.
+    const revisions = reviseRounds(passes)
+    if (revisions > 0 || impl.checks.length > 0) {
+      count(fixer, 0, revisions + impl.builder.autoRepairRounds)
+    }
   }
 
   notes.push(

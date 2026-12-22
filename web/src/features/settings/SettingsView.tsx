@@ -20,6 +20,7 @@ import { Button, StatusPill, pushToast } from '../../ui'
 import { AgentsTab } from './AgentsTab'
 import { DoctorTab } from './DoctorTab'
 import { GitHubTab } from './GitHubTab'
+import { ImplementationTab } from './ImplementationTab'
 import { JsonTab } from './JsonTab'
 import { PassesTab } from './PassesTab'
 import { PlanningTab } from './PlanningTab'
@@ -30,10 +31,31 @@ const TABS: Array<{ id: SettingsTabId; label: string }> = [
   { id: 'agents', label: 'Agents & Fallbacks' },
   { id: 'planning', label: 'Planning' },
   { id: 'passes', label: 'Review Passes' },
+  { id: 'implementation', label: 'Implementation' },
   { id: 'safety', label: 'Concurrency & Safety' },
   { id: 'github', label: 'GitHub' },
   { id: 'json', label: 'Raw JSON' }
 ]
+
+/**
+ * The server reports schema errors as the JSON text of a Zod error and unknown agents as a
+ * sentence. Both name the field, so they can be shown next to it.
+ */
+export function parseConfigIssues(message: string): ConfigValidationIssue[] {
+  const reference = /^Config error: (\S+) (references unknown agent .*)$/s.exec(message)
+  if (reference) return [{ path: reference[1]!, message: `This ${reference[2]!}` }]
+  try {
+    const parsed: unknown = JSON.parse(message)
+    if (!Array.isArray(parsed)) return []
+    return parsed.flatMap((i) =>
+      Array.isArray(i?.path) && typeof i.message === 'string'
+        ? [{ path: i.path.join('.'), message: i.message }]
+        : []
+    )
+  } catch {
+    return []
+  }
+}
 
 export function SettingsView({
   projectId,
@@ -174,10 +196,19 @@ export function SettingsView({
         tone: 'success'
       })
     } catch (err: any) {
+      const message: string = err?.message ?? String(err)
       if (err instanceof ConfigValidationError) {
         setServerIssues(err.issues)
+        setServerError(message)
+      } else {
+        const issues = parseConfigIssues(message)
+        setServerIssues(issues)
+        setServerError(
+          issues.length > 0
+            ? `The configuration was not saved.\n${issues.map((i) => `${i.path || 'smartflows.json'}: ${i.message}`).join('\n')}`
+            : message
+        )
       }
-      setServerError(err?.message ?? String(err))
     } finally {
       setSaving(false)
     }
@@ -235,7 +266,10 @@ export function SettingsView({
       </div>
 
       {serverError && (
-        <div className="rounded-xl border border-danger-border/40 bg-danger-bg px-4 py-3 text-xs text-danger-fg whitespace-pre-wrap">
+        <div
+          role="alert"
+          className="rounded-xl border border-danger-border/40 bg-danger-bg px-4 py-3 text-xs text-danger-fg whitespace-pre-wrap"
+        >
           {serverError}
         </div>
       )}
@@ -300,6 +334,16 @@ export function SettingsView({
             onChangeRaw={handleVisualChange}
           />
         )}
+        {activeTab === 'implementation' && (
+          <ImplementationTab
+            raw={rawDraft}
+            effective={effectivePreview}
+            serverIssues={serverIssues}
+            onChangeRaw={handleVisualChange}
+            onOpenDoctor={() => handleTabSwitch('doctor')}
+            onOpenJson={() => handleTabSwitch('json')}
+          />
+        )}
         {activeTab === 'safety' && (
           <SafetyTab
             raw={rawDraft}
@@ -312,7 +356,7 @@ export function SettingsView({
             projectId={projectId}
             raw={rawDraft}
             effective={effectivePreview}
-            serverIssues={serverIssues}
+            serverIssues={serverIssues.filter((i) => i.path.startsWith('github'))}
             doctor={doctor}
             onChangeRaw={handleVisualChange}
           />
@@ -325,6 +369,7 @@ export function SettingsView({
             onChangeText={(txt) => {
               setRawJsonText(txt)
               setServerError(null)
+              setServerIssues([])
               const check = validateRawJson(txt)
               if (check.ok && check.value) {
                 setRawDraft(check.value)

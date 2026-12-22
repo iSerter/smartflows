@@ -70,6 +70,8 @@ export interface TaskRunRequest {
   builderOverride?: string
   /** Only for a wave fix: what the wave gate found. */
   fix?: { feedback: string; openFindings: CodeFinding[]; passId?: string }
+  /** Shared by several requests, such as the fixes of one wave. Default: a new budget. */
+  repairs?: { used: number }
   /** Asked between steps. A reason ends the run there and keeps the last checkpoint. */
   shouldStop: () => StopReason | null
 }
@@ -170,7 +172,7 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
   const commands = combineCheckCommands(config.implementation.checks, item.verifyCommands)
 
   // Budgets of this invocation.
-  let repairsUsed = 0
+  const repairs = req.repairs ?? { used: 0 }
   const roundsUsed = new Map<string, number>()
   let lastFingerprint: string | null = null
   let ledgerRetried = false
@@ -224,10 +226,10 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
     if (fingerprint === lastFingerprint) {
       return pause(failure, [c.path], 'The last repair ended with the same failure, so repairs stopped.')
     }
-    if (repairsUsed >= autoRepairRounds) {
+    if (repairs.used >= autoRepairRounds) {
       return pause(failure, [c.path], `All ${autoRepairRounds} repair round(s) are used.`)
     }
-    repairsUsed += 1
+    repairs.used += 1
     lastFingerprint = fingerprint
     return buildFrom(c.build, { cause: cause ?? REPAIR_CAUSE[failure.reason] ?? 'resume', feedback })
   }
@@ -236,8 +238,8 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
   const chargePass = (passId: string | undefined): boolean => {
     const pass = passes.find((p) => p.id === passId)
     if (!pass) {
-      if (repairsUsed >= autoRepairRounds) return false
-      repairsUsed += 1
+      if (repairs.used >= autoRepairRounds) return false
+      repairs.used += 1
       return true
     }
     const used = roundsUsed.get(pass.id) ?? 0

@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  Box,
   Copy,
   GitBranch,
   RefreshCw,
@@ -13,12 +14,413 @@ import type { DoctorAlert } from '../../../../src/schemas/wireTypes'
 import { cn } from '../../lib/cn'
 import { familyColorClass } from '../../lib/format'
 import { alertPresentation, sortAlerts } from '../../model/alertsModel'
-import { Button, StatusPill, pushToast } from '../../ui'
+import type { SemanticTone } from '../../model/taskPresentation'
+import { Button, CopyButton, StatusPill, pushToast } from '../../ui'
 
 function isExpiringSoon(iso: string | undefined): boolean {
   if (!iso) return false
   const ms = Date.parse(iso)
   return Number.isFinite(ms) && ms - Date.now() < 7 * 24 * 3600 * 1000
+}
+
+type BackendId = 'docker' | 'tart' | 'fake' | 'unsafe-local' | 'bwrap' | 'relayrunner'
+
+/**
+ * Same shape as `SandboxDoctorSection` in `src/engine/configLoader.ts`, which cannot be
+ * imported here because it pulls Node types into the web build. A test keeps them equal.
+ */
+export interface SandboxReport {
+  enabled: boolean
+  configuredBackend: string
+  selected: BackendId | null
+  detail?: string
+  remediation?: string
+  tried: BackendId[]
+  backends: Array<{
+    driverId: BackendId
+    status: 'ready' | 'unavailable' | 'timed-out' | 'skipped'
+    image: 'present' | 'missing' | 'unknown'
+    detail?: string
+    remediation?: string
+    version?: string
+  }>
+  git: { ok: boolean; version: string | null; minimum: string }
+  logins: Array<{
+    provider: string
+    model?: string
+    agentIds: string[]
+    available: boolean
+    unverified?: boolean
+    detail?: string
+    remediation?: string
+  }>
+  disk: { dependencyCacheBytes: number | null; buildTreeBytes: number | null }
+  reaped: string[]
+  teardownFailures: Array<{ driverId: BackendId | null; message: string }>
+  unreadableOwnerRecords: string[]
+}
+
+const BACKEND_LABELS: Record<BackendId, string> = {
+  docker: 'Docker',
+  tart: 'Tart',
+  fake: 'Fake (tests only)',
+  'unsafe-local': 'unsafe-local (no sandbox)',
+  bwrap: 'Bubblewrap',
+  relayrunner: 'RelayRunner'
+}
+
+const PROVIDER_LABELS: Record<string, string> = {
+  'claude-code': 'Claude Code',
+  antigravity: 'Antigravity',
+  codex: 'Codex',
+  opencode: 'OpenCode'
+}
+
+const COMMAND_RE = /^(smartflows|docker|tart|claude|codex|opencode|pnpm) /
+
+function formatBytes(bytes: number | null): string {
+  if (bytes === null) return 'Could not be measured'
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = bytes / 1024
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`
+}
+
+/** Shows a fix as reported by the engine, whose commands are in backticks. */
+function Fix({ label = 'Fix', text }: { label?: string; text: string }) {
+  const parts = text.split('`')
+  const command = parts.find((part, i) => i % 2 === 1 && COMMAND_RE.test(part))
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p className="min-w-0 break-words text-fg">
+        <span className="font-semibold">{label}:</span>{' '}
+        {parts.map((part, i) =>
+          i % 2 === 1 ? (
+            <code key={i} className="rounded bg-surface-subtle px-1.5 py-0.5 text-[11px]">
+              {part}
+            </code>
+          ) : (
+            part
+          )
+        )}
+      </p>
+      {command && <CopyButton value={command} label="Copy command" />}
+    </div>
+  )
+}
+
+function backendStatus(
+  backend: SandboxReport['backends'][number],
+  isProblem: boolean
+): { label: string; tone: SemanticTone } {
+  if (backend.status === 'skipped') return { label: 'Unknown: not checked', tone: 'neutral' }
+  if (backend.status === 'timed-out') return { label: 'Unknown: check timed out', tone: 'neutral' }
+  if (backend.driverId === 'unsafe-local') {
+    return backend.status === 'ready'
+      ? { label: 'Allowed: no protection', tone: 'danger' }
+      : { label: 'Turned off', tone: 'neutral' }
+  }
+  if (backend.status === 'ready') return { label: 'Ready', tone: 'success' }
+  if (backend.driverId === 'bwrap' || backend.driverId === 'relayrunner') {
+    return { label: 'Not available in this version', tone: 'neutral' }
+  }
+  return {
+    label: backend.image === 'missing' ? 'Image missing' : 'Not ready',
+    tone: isProblem ? 'attention' : 'neutral'
+  }
+}
+
+function sandboxSummary(s: SandboxReport): { label: string; tone: SemanticTone; text: string } {
+  if (!s.enabled) {
+    return {
+      label: 'Implementation is off',
+      tone: 'neutral',
+      text: 'You need a sandbox only if you turn on implementation, so nothing here needs fixing now.'
+    }
+  }
+  const unknown = s.tried
+    .filter((id) =>
+      s.backends.some(
+        (b) => b.driverId === id && (b.status === 'skipped' || b.status === 'timed-out')
+      )
+    )
+    .map((id) => BACKEND_LABELS[id])
+  if (s.selected) {
+    const name = BACKEND_LABELS[s.selected]
+    return {
+      label: `Would use ${name}`,
+      tone: s.selected === 'unsafe-local' ? 'danger' : 'success',
+      text:
+        unknown.length > 0
+          ? `A run would use ${name} now. The state of ${unknown.join(' and ')} is unknown, and a run may prefer it.`
+          : `A run would use ${name} now.`
+    }
+  }
+  if (unknown.length > 0) {
+    return {
+      label: 'Unknown',
+      tone: 'neutral',
+      text: `The state of ${unknown.join(' and ')} is unknown, so Doctor cannot tell whether a run would start.`
+    }
+  }
+  return {
+    label: 'No sandbox ready',
+    tone: 'attention',
+    text: 'A run would pause, because no sandbox backend is ready.'
+  }
+}
+
+function loginStatus(login: SandboxReport['logins'][number]): {
+  label: string
+  tone: SemanticTone
+} {
+  if (login.available) {
+    return login.unverified
+      ? { label: 'Unverified', tone: 'attention' }
+      : { label: 'Available', tone: 'success' }
+  }
+  return login.provider === 'antigravity'
+    ? { label: 'Not available in the sandbox yet', tone: 'neutral' }
+    : { label: 'No usable login', tone: 'attention' }
+}
+
+const SANDBOX_CARD = 'rounded-xl border border-hairline bg-canvas p-3 space-y-1.5'
+
+export function SandboxSection({ sandbox }: { sandbox: SandboxReport | undefined }) {
+  if (!sandbox) {
+    return (
+      <section
+        aria-label="Implementation sandbox"
+        className="rounded-2xl border border-hairline bg-surface p-4 space-y-1 text-xs"
+      >
+        <h3 className="text-sm font-semibold text-fg">Implementation sandbox</h3>
+        <p className="text-fg-secondary">
+          This report has no sandbox information, because an older version of SmartFlows made it.
+          Restart the SmartFlows server, then select Re-probe.
+        </p>
+      </section>
+    )
+  }
+
+  const summary = sandboxSummary(sandbox)
+  // The engine repeats the reasons of the backends it tried, which have their own cards.
+  const explainedByBackend = sandbox.backends.some(
+    (b) => sandbox.tried.includes(b.driverId) && b.status !== 'ready'
+  )
+  return (
+    <section
+      aria-label="Implementation sandbox"
+      className="rounded-2xl border border-hairline bg-surface p-4 space-y-4 text-xs"
+    >
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-fg">
+            <Box className="h-4 w-4 text-fg-muted" aria-hidden="true" />
+            <span>Implementation sandbox</span>
+            <StatusPill label="Experimental" tone="attention" />
+          </h3>
+          <StatusPill label={summary.label} tone={summary.tone} />
+        </div>
+        <p className="text-fg-secondary">
+          {summary.text} Configured backend: <code>{sandbox.configuredBackend}</code>.
+        </p>
+        {sandbox.enabled && !sandbox.selected && !explainedByBackend && (
+          <>
+            {sandbox.detail && <p className="text-fg-secondary">{sandbox.detail}</p>}
+            {sandbox.remediation && <Fix text={sandbox.remediation} />}
+          </>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <h4 className="font-semibold text-fg">Backends</h4>
+        <ul className="grid gap-2 md:grid-cols-2">
+          {sandbox.backends.map((b) => {
+            const isProblem =
+              sandbox.enabled &&
+              !sandbox.selected &&
+              b.status === 'unavailable' &&
+              sandbox.tried.includes(b.driverId)
+            const status = backendStatus(b, isProblem)
+            const usable = b.driverId === 'docker' || b.driverId === 'tart'
+            return (
+              <li
+                key={b.driverId}
+                className={cn(
+                  SANDBOX_CARD,
+                  status.tone === 'danger' && 'border-danger-border bg-danger-bg'
+                )}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-fg">
+                    {BACKEND_LABELS[b.driverId] ?? b.driverId}
+                    {b.version && <span className="text-fg-muted"> {b.version}</span>}
+                  </span>
+                  <StatusPill label={status.label} tone={status.tone} />
+                </div>
+                {usable && (
+                  <p className="text-fg-secondary">
+                    Image:{' '}
+                    {b.image === 'present' ? 'ready' : b.image === 'missing' ? 'missing' : 'unknown'}
+                  </p>
+                )}
+                {b.detail && <p className="break-words text-fg-secondary">{b.detail}</p>}
+                {b.remediation && (usable || isProblem) && (
+                  <Fix label={isProblem ? 'Fix' : 'To use it'} text={b.remediation} />
+                )}
+                {b.driverId === 'unsafe-local' && b.status === 'ready' && (
+                  <Fix text="Turn off unsafe-local in the Implementation settings." />
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      </div>
+
+      <div className="space-y-2">
+        <h4 className="font-semibold text-fg">Logins for building</h4>
+        {sandbox.logins.length === 0 ? (
+          <p className="text-fg-secondary">
+            {sandbox.enabled
+              ? 'No agents are configured.'
+              : 'Not checked while implementation is off.'}
+          </p>
+        ) : (
+          <ul className="grid gap-2 md:grid-cols-2">
+            {sandbox.logins.map((l) => {
+              const status = loginStatus(l)
+              return (
+                <li key={`${l.provider} ${l.model ?? ''}`} className={SANDBOX_CARD}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-fg">
+                      {PROVIDER_LABELS[l.provider] ?? l.provider}
+                    </span>
+                    <StatusPill label={status.label} tone={status.tone} />
+                  </div>
+                  <p className="break-words text-fg-secondary">
+                    Used by {l.agentIds.join(', ')}
+                    {l.model && (
+                      <>
+                        {' '}
+                        with <code>{l.model}</code>
+                      </>
+                    )}
+                  </p>
+                  {l.available && l.unverified && (
+                    <p className="text-fg-secondary">
+                      A login was found, but nobody has confirmed yet that it works inside a sandbox.
+                    </p>
+                  )}
+                  {l.provider === 'codex' && (
+                    <p className="text-fg-secondary">
+                      Codex can build, but cannot review in the sandbox.
+                    </p>
+                  )}
+                  {l.detail && <p className="break-words text-fg-secondary">{l.detail}</p>}
+                  {!l.available && l.remediation && <Fix text={l.remediation} />}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+
+      <div className="grid gap-2 md:grid-cols-2">
+        <div className={SANDBOX_CARD}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="font-semibold text-fg">Git version</h4>
+            <StatusPill
+              label={sandbox.git.ok ? 'OK' : sandbox.git.version ? 'Too old' : 'Unknown'}
+              tone={sandbox.git.ok ? 'success' : sandbox.enabled ? 'attention' : 'neutral'}
+            />
+          </div>
+          <p className="text-fg-secondary">
+            {sandbox.git.version
+              ? `Git ${sandbox.git.version} is installed. `
+              : 'The git version could not be read. '}
+            Implementation needs {sandbox.git.minimum} or later.
+          </p>
+          {!sandbox.git.ok && (
+            <Fix
+              label={sandbox.enabled ? 'Fix' : 'To use it'}
+              text={`Install git ${sandbox.git.minimum} or later.`}
+            />
+          )}
+        </div>
+
+        <div className={SANDBOX_CARD}>
+          <h4 className="font-semibold text-fg">Disk usage, all repositories</h4>
+          <dl className="space-y-1 text-fg-secondary">
+            <div className="flex justify-between gap-2">
+              <dt>Dependency caches</dt>
+              <dd className="tabular-nums text-fg">
+                {formatBytes(sandbox.disk.dependencyCacheBytes)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt>Build trees and planning snapshots</dt>
+              <dd className="tabular-nums text-fg">{formatBytes(sandbox.disk.buildTreeBytes)}</dd>
+            </div>
+          </dl>
+          {(sandbox.disk.dependencyCacheBytes ?? 0) > 0 && (
+            <Fix label="To free space" text="Run `smartflows sandbox prune`." />
+          )}
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <h4 className="font-semibold text-fg">Leftover sandboxes</h4>
+        {sandbox.reaped.length === 0 ? (
+          <p className="text-fg-secondary">This check removed nothing.</p>
+        ) : (
+          <div className="text-fg-secondary">
+            <p>This check removed what stopped runs had left behind:</p>
+            <ul className="list-disc pl-5">
+              {sandbox.reaped.map((name) => (
+                <li key={name}>
+                  <code className="break-all">{name}</code>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {sandbox.teardownFailures.length > 0 && (
+          <div className="space-y-1 rounded-xl border border-attention-border/40 bg-attention-bg p-3 text-attention-fg">
+            <p className="font-semibold">Some leftovers could not be removed</p>
+            <ul className="list-disc pl-5">
+              {sandbox.teardownFailures.map((f, i) => (
+                <li key={i} className="break-words">
+                  {f.driverId && `${BACKEND_LABELS[f.driverId] ?? f.driverId}: `}
+                  {f.message}
+                </li>
+              ))}
+            </ul>
+            <Fix text="Select Re-probe to try again." />
+          </div>
+        )}
+        {sandbox.unreadableOwnerRecords.length > 0 && (
+          <div className="space-y-1 rounded-xl border border-attention-border/40 bg-attention-bg p-3 text-attention-fg">
+            <p className="font-semibold">
+              These records cannot be read, so SmartFlows does not remove what they describe
+            </p>
+            <ul className="list-disc pl-5">
+              {sandbox.unreadableOwnerRecords.map((file) => (
+                <li key={file}>
+                  <code className="break-all">{file}</code>
+                </li>
+              ))}
+            </ul>
+            <Fix text="When no run is active, remove any leftover sandbox yourself, then delete these files." />
+          </div>
+        )}
+      </div>
+    </section>
+  )
 }
 
 export function DoctorTab({
@@ -273,6 +675,8 @@ export function DoctorTab({
               </div>
             )}
           </div>
+
+          {doctor && <SandboxSection sandbox={doctor.sandbox} />}
 
           {structuredAlerts.length > 0 && (
             <div className="rounded-2xl border border-hairline bg-surface p-4 space-y-2.5 text-xs">

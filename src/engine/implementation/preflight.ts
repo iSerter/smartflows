@@ -1,0 +1,274 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import type { CliProviderId, DetectionResult } from '@iserter/cli-agents'
+import type { SandboxRegistry } from '../../sandbox/registry'
+import type { SandboxSelection } from '../../sandbox/select'
+import {
+  TaskGraphArtifactSchema,
+  type TaskGraphArtifact,
+  type TaskNode
+} from '../../schemas/artifacts'
+import type { EffectiveSmartFlowsConfig, SandboxBackend } from '../../schemas/config'
+import { loadManifest } from '../locks'
+import {
+  AgentUnavailableError,
+  resolveCallableAgentId,
+  selectPassReviewers
+} from '../pairing'
+import { readJsonFile, sha256FileIfExists } from '../utils'
+import { runBaselineChecks } from './checks'
+import type { CheckRunner, GateFailure, GateOutcome, RunContext } from './contracts'
+import { matchPathGlob } from './diffAudit'
+import { checkGitVersion, splitNul, type GitVersionCheck, type HardenedGit } from './gitPlumbing'
+import { computeGateConfigHash } from './hashing'
+import { recordRelPath, type ImplementationRecords } from './records'
+
+/** The request makes no sense right now. Nothing was changed, and no run was recorded. */
+export class ImplementRefusedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ImplementRefusedError'
+  }
+}
+
+type Detections = Partial<Record<CliProviderId, DetectionResult>>
+
+export interface ApprovedGraph {
+  graph: TaskGraphArtifact
+  graphSha256: string
+  masterSha256: string
+  configHash: string
+}
+
+/** The approved, current task graph. Throws `ImplementRefusedError` with the way forward. */
+export function requireApprovedGraph(
+  taskDir: string,
+  config: EffectiveSmartFlowsConfig
+): ApprovedGraph {
+  if (!config.implementation.enabled) {
+    throw new ImplementRefusedError(
+      'Implementation is disabled. Set `implementation.enabled` to true in smartflows.json.'
+    )
+  }
+  const { slug, approval, masterPlan, taskGraph, resolution } = loadManifest(taskDir)
+  if (resolution) throw new ImplementRefusedError(`Task '${slug}' is closed. Reopen it first.`)
+  const masterSha256 = masterPlan && sha256FileIfExists(path.join(taskDir, masterPlan.path))
+  if (!masterSha256) throw new ImplementRefusedError(`Task '${slug}' has no master plan yet.`)
+  if (approval?.status === 'APPROVED_AUTO') {
+    throw new ImplementRefusedError(
+      `The plan of '${slug}' was approved by the machine only. A human has to approve it: smartflows approve ${slug}`
+    )
+  }
+  if (approval?.status !== 'APPROVED' || approval.approvedSha256 !== masterSha256) {
+    throw new ImplementRefusedError(
+      `The current master plan of '${slug}' is not approved. Review it, then run: smartflows approve ${slug}`
+    )
+  }
+  const graphPath = taskGraph && path.join(taskDir, taskGraph.path)
+  const graphSha256 = graphPath && sha256FileIfExists(graphPath)
+  if (
+    !graphSha256 ||
+    graphSha256 !== taskGraph?.sha256 ||
+    taskGraph.approvedMasterSha256 !== masterSha256
+  ) {
+    throw new ImplementRefusedError(
+      `Task '${slug}' has no task graph for the approved plan. Run: smartflows split ${slug}`
+    )
+  }
+  return {
+    graph: readJsonFile(graphPath!, TaskGraphArtifactSchema),
+    graphSha256,
+    masterSha256,
+    configHash: computeGateConfigHash(config.implementation)
+  }
+}
+
+export interface PreflightInput {
+  git: HardenedGit
+  config: EffectiveSmartFlowsConfig
+  graph: TaskGraphArtifact
+  /** Work of this run. Only these need a builder and reviewers. */
+  tasks: TaskNode[]
+  sandbox: Pick<SandboxRegistry, 'select'>
+  /** The explicit `--sandbox` flag. */
+  sandboxOverride?: SandboxBackend
+  builderOverride?: string
+  /** `detectAll` of the sandboxed registries. */
+  detect: { build: () => Promise<Detections>; review: () => Promise<Detections> }
+  /** Commit whose files the builders will see. */
+  tipSha: string
+  gitVersionProbe?: () => Promise<GitVersionCheck>
+}
+
+const failure = (reason: GateFailure['reason'], message: string): GateFailure => ({
+  ok: false,
+  reason,
+  message,
+  evidencePaths: [],
+  repairable: false
+})
+
+/** Checks everything a run needs, so that it does not fail after the first paid build. */
+export async function runPreflight(
+  input: PreflightInput
+): Promise<GateOutcome<{ selection: Extract<SandboxSelection, { ok: true }>; warnings: string[] }>> {
+  const version = await (input.gitVersionProbe ?? checkGitVersion)()
+  if (!version.ok) {
+    throw new ImplementRefusedError(
+      `Implementation needs git ${version.minimum} or later. ${version.version ? `Git ${version.version} is installed.` : 'The git version could not be read.'}`
+    )
+  }
+  const { config, tasks } = input
+  const selection = await input.sandbox.select({
+    config: config.implementation.sandbox,
+    override: input.sandboxOverride
+  })
+  if (!selection.ok) {
+    return failure('sandbox-unavailable', `${selection.detail} ${selection.remediation}`)
+  }
+  if (tasks.length > 0) {
+    const [build, review] = await Promise.all([input.detect.build(), input.detect.review()])
+    const missing = findMissingAgent(input, build, review)
+    if (missing) return failure('agent-unavailable', missing)
+  }
+  return {
+    ok: true,
+    selection,
+    warnings: [...selection.warnings, ...(await collectRepositoryWarnings(input))]
+  }
+}
+
+function findMissingAgent(
+  input: PreflightInput,
+  build: Detections,
+  review: Detections
+): string | null {
+  const { config } = input
+  const { builder, codeReviewPasses } = config.implementation
+  try {
+    const builders = new Set(
+      input.tasks.map((t) => {
+        const requestedAgentId =
+          input.builderOverride ??
+          builder.perTask[t.id] ??
+          builder.perWave[String(t.wave)] ??
+          builder.agent
+        return resolveCallableAgentId({ requestedAgentId, config, detections: build }).agentId
+      })
+    )
+    for (const authorAgentId of builders) {
+      for (const pass of codeReviewPasses) {
+        selectPassReviewers({
+          pass,
+          authorAgentId,
+          authorFamily: config.agents[authorAgentId]!.family,
+          config,
+          detections: review,
+          context: { subject: 'code', authorRole: 'builder' }
+        })
+      }
+    }
+    return null
+  } catch (err) {
+    if (err instanceof AgentUnavailableError) return err.message
+    throw err
+  }
+}
+
+async function collectRepositoryWarnings(input: PreflightInput): Promise<string[]> {
+  const { git, tasks } = input
+  const warnings: string[] = []
+  const files = await git.listTree(await git.treeOf(input.tipSha))
+  if ([...files.values()].some((e) => e.type === 'commit')) {
+    warnings.push('This repository has submodules. Builders will see them as empty directories.')
+  }
+  for (const [file, entry] of files) {
+    if (path.posix.basename(file) !== '.gitattributes' || entry.type !== 'blob') continue
+    if (/\bfilter=lfs\b/.test((await git.readBlob(entry.sha)).toString('utf-8'))) {
+      warnings.push('This repository uses Git LFS. Builders will see pointer files instead of the content.')
+      break
+    }
+  }
+
+  // A linked worktree has its own index and HEAD.
+  const dotGit = path.join(git.repoRoot, '.git')
+  const gitDir = fs.statSync(dotGit).isDirectory()
+    ? dotGit
+    : path.resolve(git.repoRoot, /^gitdir: (.+)$/m.exec(fs.readFileSync(dotGit, 'utf-8'))![1]!)
+  const status = await git.run(
+    ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all'],
+    { workTree: git.repoRoot, gitDir, indexFile: path.join(gitDir, 'index') }
+  )
+  const owned = tasks.flatMap((t) => t.ownedPaths)
+  const dirty = splitNul(status.stdout)
+    .map((line) => line.slice(3))
+    .filter((p) => owned.some((pattern) => matchesQuietly(pattern, p)))
+  if (dirty.length > 0) {
+    const more = dirty.length > 5 ? ` and ${dirty.length - 5} more` : ''
+    warnings.push(
+      `Uncommitted changes are not part of the build, but this task owns these paths: ${dirty.slice(0, 5).join(', ')}${more}`
+    )
+  }
+  return warnings
+}
+
+function matchesQuietly(pattern: string, file: string): boolean {
+  try {
+    return matchPathGlob(pattern, file)
+  } catch {
+    return false
+  }
+}
+
+// ── Baseline ───────────────────────────────────────────────────────────
+
+/**
+ * Runs the configured checks once on the tree the first builders start from. A failure
+ * there is nobody's fault but the repository's, so only a human can wave it through.
+ */
+export async function checkBaseline(params: {
+  ctx: RunContext
+  config: EffectiveSmartFlowsConfig
+  records: Pick<ImplementationRecords, 'check' | 'decision'>
+  checks: CheckRunner
+  treeSha: string
+  codeTreeSha: string
+}): Promise<GateOutcome> {
+  const { ctx, records, codeTreeSha } = params
+  const commands = params.config.implementation.checks
+  if (commands.length === 0) return { ok: true }
+  if (records.decision.some((d) => d.kind === 'ack-baseline' && d.codeTreeSha === codeTreeSha)) {
+    return { ok: true }
+  }
+  // The task graph has no influence on these commands, so an amended one changes nothing.
+  const known = records.check.findLast(
+    (c) =>
+      c.scopeId === 'baseline' && c.codeTreeSha === codeTreeSha && c.configHash === ctx.configHash
+  )
+  if (known?.passed) return { ok: true }
+  const outcome = await runBaselineChecks(params.checks, {
+    ctx,
+    treeSha: params.treeSha,
+    codeTreeSha,
+    commands,
+    signal: ctx.signal
+  })
+  if (outcome.ok || outcome.reason !== 'baseline-red') return outcome
+  return {
+    ...outcome,
+    message: `${outcome.message} Commit a fix to branch '${ctx.branch}', or acknowledge the failure to continue anyway.`
+  }
+}
+
+/** Evidence for `ack-baseline`: the newest failed baseline check, or null. */
+export function findRedBaseline(
+  records: Pick<ImplementationRecords, 'check' | 'decision'>
+): { codeTreeSha: string; checkPath: string } | null {
+  const last = records.check.findLast((c) => c.scopeId === 'baseline')
+  if (!last || last.passed) return null
+  const acknowledged = records.decision.some(
+    (d) => d.kind === 'ack-baseline' && d.codeTreeSha === last.codeTreeSha
+  )
+  if (acknowledged) return null
+  return { codeTreeSha: last.codeTreeSha, checkPath: recordRelPath('check', last) }
+}

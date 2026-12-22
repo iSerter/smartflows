@@ -1,5 +1,6 @@
 import { expect, vi } from 'vitest'
-import type { ReviewPassConfig } from '../../../schemas/config'
+import type { TaskGraphArtifact } from '../../../schemas/artifacts'
+import type { RawImplementationConfig, ReviewPassConfig } from '../../../schemas/config'
 import type {
   BuildRecord,
   BuilderReport,
@@ -16,11 +17,14 @@ import type {
   GateFailure,
   HookRunner,
   ReviewInvoker,
+  ReviewRequest,
+  RunContext,
   WorkItem
 } from '../contracts'
-import { computeTaskSpecSha256 } from '../hashing'
+import { computeGateConfigHash, computeTaskSpecSha256 } from '../hashing'
 import { createLander } from '../landing'
 import { loadImplementationRecords, writeImplementationRecord } from '../records'
+import { createLandingQueue } from '../scheduler'
 import type { DependencySetup } from '../setup'
 import { createTaskRunner, type TaskRunRequest } from '../taskRunner'
 import { GRAPH, sh, startRun, taskDir } from './landingFixture'
@@ -80,12 +84,17 @@ export async function setupRunner(
     hooks?: Array<Record<string, string> | GateFailure | null>
     lockfile?: Array<Record<string, string> | GateFailure | null>
     autoRepairRounds?: number
+    implementation?: RawImplementationConfig
+    /** Used instead of the lists above when one run has several tasks. */
+    stepFor?: (req: BuildRequest) => Step | Promise<Step>
+    verdictFor?: (req: ReviewRequest) => Verdict
+    checkFor?: (input: Parameters<CheckRunner['run']>[0]) => true | GateFailure
+    graph?: TaskGraphArtifact
   } = {}
 ) {
   const run = await startRun()
   const { git, target } = run
   const controller = new AbortController()
-  const ctx = { ...run.ctx, signal: controller.signal }
   const steps = [...(over.steps ?? [])]
   const verdicts = [...(over.verdicts ?? [])]
   const checkResults = [...(over.checks ?? [])]
@@ -96,8 +105,17 @@ export async function setupRunner(
   const requests: BuildRequest[] = []
   const config = resolveEffectiveConfig({
     version: 1,
-    implementation: { builder: { autoRepairRounds: over.autoRepairRounds ?? 2 } }
+    implementation: {
+      ...over.implementation,
+      builder: { autoRepairRounds: over.autoRepairRounds ?? 2 }
+    }
   })
+  const ctx: RunContext = {
+    ...run.ctx,
+    ...(over.graph ? { graph: over.graph } : {}),
+    configHash: computeGateConfigHash(config.implementation),
+    signal: controller.signal
+  }
 
   const edit = async (treeSha: string, files: Record<string, string | null>): Promise<string> => {
     const edits: Array<[string, { mode: string; type: 'blob'; sha: string } | null]> = []
@@ -116,7 +134,7 @@ export async function setupRunner(
     async build(req) {
       requests.push(req)
       log.push(`build:${req.cause}`)
-      const step = steps.shift()
+      const step = over.stepFor ? await over.stepFor(req) : steps.shift()
       if (!step) throw new Error(`No scripted build is left for ${req.cause}`)
       step.before?.()
       if (step.fail) return step.fail
@@ -180,7 +198,7 @@ export async function setupRunner(
   const checks: CheckRunner = {
     async run(input) {
       log.push('checks')
-      const next = checkResults.shift() ?? true
+      const next = over.checkFor?.(input) ?? checkResults.shift() ?? true
       const { record, path } = await writeImplementationRecord(taskDir, 'check', {
         scopeId: input.scopeId,
         kind: input.kind,
@@ -201,19 +219,19 @@ export async function setupRunner(
         : { ...next, evidencePaths: [path] }
     }
   }
-  const reviewed: Parameters<ReviewInvoker['review']>[0][] = []
+  const reviewed: ReviewRequest[] = []
   const reviewer: ReviewInvoker = {
     async review(req) {
       reviewed.push(req)
       log.push(`review:${req.pass.id}`)
-      const verdict = verdicts.shift() ?? 'approve'
+      const verdict = over.verdictFor?.(req) ?? verdicts.shift() ?? 'approve'
       if (typeof verdict !== 'string') return { ...verdict, records: [], openFindings: [] }
       const approved = verdict === 'approve'
       const { record, path } = await writeImplementationRecord(taskDir, 'review', {
         scopeId: req.item.scopeId,
-        kind: 'code',
+        kind: req.kind,
         runId: ctx.runId,
-        buildId: req.buildId,
+        ...(req.buildId ? { buildId: req.buildId } : {}),
         passId: req.pass.id,
         rubric: req.pass.rubric,
         reviewerAgentId: 'codex',
@@ -229,7 +247,7 @@ export async function setupRunner(
           ? []
           : [
               {
-                id: `F-${req.buildId}`,
+                id: `F-${req.buildId ?? req.item.scopeId}`,
                 category: 'c',
                 severity: verdict as CodeFinding['severity'],
                 title: 'Bug',
@@ -259,7 +277,7 @@ export async function setupRunner(
     hooks,
     checks,
     reviewer,
-    lander: createLander(run.landerOptions)
+    lander: createLandingQueue(createLander(run.landerOptions))
   })
   const node = GRAPH.tasks[0]!
   const item: WorkItem = {
@@ -276,7 +294,11 @@ export async function setupRunner(
   let stop: StopReason | null = null
   return {
     ...run,
+    config,
     ctx,
+    runner,
+    checks,
+    reviewer,
     item,
     log,
     requests,
