@@ -12,10 +12,19 @@ import {
 import { GhCliTransport } from '../github/ghTransport'
 import { resolveRepoCoords } from '../github/repoCoords'
 import type { GhAuthStatus } from '../github/types'
+import { allowedHosts, createCredentialBridge } from '../sandbox/authBridge'
+import { createDefaultSandboxRegistry } from '../sandbox/createRegistry'
+import { runProcess } from '../sandbox/process'
+import type { SandboxRegistry } from '../sandbox/registry'
+import { selectSandbox } from '../sandbox/select'
+import type { CredentialBridge, SandboxDriverId, SandboxReadiness } from '../sandbox/types'
+import type { TaskGraphArtifact } from '../schemas/artifacts'
 import {
   RawSmartFlowsConfigSchema,
   type EffectiveSmartFlowsConfig,
-  type RawSmartFlowsConfig
+  type RawSmartFlowsConfig,
+  type ReviewPassConfig,
+  type SandboxBackend
 } from '../schemas/config'
 import {
   validateGithubSafety,
@@ -23,12 +32,20 @@ import {
 } from '../schemas/githubSafety'
 import { resolveEffectiveConfig } from '../schemas/presets'
 import type { DoctorAlert } from '../schemas/wireTypes'
-import { collectAuthAlerts } from './alerts'
+import { collectAuthAlerts, requiredAgentIds } from './alerts'
 import { checkCodexAuthFilePerms, probeHeadless, type HeadlessProbeResult } from './headless'
-import { isAgentCallable } from './pairing'
+import { checkGitVersion, type GitVersionCheck } from './implementation/gitPlumbing'
+import { listDependencyCaches } from './implementation/setup'
+import {
+  AgentUnavailableError,
+  isAgentCallable,
+  NoReviewerAvailableError,
+  resolveCallableAgentId,
+  selectPassReviewers
+} from './pairing'
 import { pruneOrphanedSnapshots } from './snapshots'
 import { validateIndex } from './taskWorktrees'
-import { computeRepoId, writeJsonAtomic } from './utils'
+import { computeRepoId, getSmartFlowsHomeDir, writeJsonAtomic } from './utils'
 
 export const CONFIG_FILENAME = 'smartflows.json'
 
@@ -137,6 +154,57 @@ export interface GithubDoctorSection {
   pollerHostMatch: boolean
 }
 
+export interface SandboxBackendDoctorEntry extends SandboxReadiness {
+  driverId: SandboxDriverId
+  /** `skipped` and `timed-out` mean that nothing is known, not that the backend is broken. */
+  status: 'ready' | 'unavailable' | 'timed-out' | 'skipped'
+  image: 'present' | 'missing' | 'unknown'
+}
+
+export interface BuilderLoginDoctorEntry {
+  provider: CliProviderId
+  /** Only for OpenCode, whose login belongs to the provider in the model name. */
+  model?: string
+  agentIds: string[]
+  available: boolean
+  /** The login exists, but its use in a sandbox was never confirmed on a real host. */
+  unverified?: boolean
+  detail?: string
+  remediation?: string
+}
+
+/** What can be learned without changing anything. */
+export interface SandboxReadinessSection {
+  /** `implementation.enabled`. */
+  enabled: boolean
+  configuredBackend: SandboxBackend
+  /** Backend a run would use now, as far as the probes could tell. */
+  selected: SandboxDriverId | null
+  /** Why nothing was selected, and the fix. */
+  detail?: string
+  remediation?: string
+  /** Backends considered for the selection, in order of preference. */
+  tried: SandboxDriverId[]
+  backends: SandboxBackendDoctorEntry[]
+  git: GitVersionCheck
+  /** Empty while implementation is disabled, because then no login file is read. */
+  logins: BuilderLoginDoctorEntry[]
+}
+
+export interface SandboxDoctorSection extends SandboxReadinessSection {
+  /** Bytes for all repositories, or null when they could not be measured. */
+  disk: {
+    dependencyCacheBytes: number | null
+    /** Includes planning snapshots, which share the directory. */
+    buildTreeBytes: number | null
+  }
+  /** Names of removed resources whose owner was dead. */
+  reaped: string[]
+  teardownFailures: { driverId: SandboxDriverId | null; message: string }[]
+  /** Owner files that could not be parsed, and are never reaped. */
+  unreadableOwnerRecords: string[]
+}
+
 export interface DoctorReport {
   checkedAt: string
   repoRoot: string
@@ -154,6 +222,8 @@ export interface DoctorReport {
   }
   github: GithubDoctorSection
   headless: HeadlessProbeResult
+  /** Absent in reports of older versions. */
+  sandbox?: SandboxDoctorSection
   alerts: DoctorAlert[]
   prunedOrphanSnapshots: string[]
   warnings: string[]
@@ -264,11 +334,223 @@ async function probeGithubDoctorSection(params: {
   }
 }
 
+const PROBE_TIMEOUT_MS = 10_000
+/** The Tart probe clones and boots a VM. */
+const TART_PROBE_TIMEOUT_MS = 60_000
+const REAP_TIMEOUT_MS = 60_000
+const DISK_TIMEOUT_MS = 10_000
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/** Stops waiting, not the work itself. */
+async function withDeadline<T>(work: Promise<T>, ms: number, onTimeout: () => T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(onTimeout()), ms)
+      })
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Test seams shared by `runDoctor` and `collectAlertsForProject`. */
+export interface SandboxProbeOptions {
+  /** Pass the long-lived registry of a server, whose Tart driver remembers a good probe. */
+  sandboxRegistry?: SandboxRegistry
+  credentialBridge?: CredentialBridge
+  gitVersionProbe?: () => Promise<GitVersionCheck>
+  sandboxProbeTimeoutMs?: number
+  platform?: NodeJS.Platform
+}
+
+async function probeBackend(
+  registry: SandboxRegistry,
+  driverId: SandboxDriverId,
+  opts: { allowUnsafeLocal: boolean; skipTart: string | null; timeoutMs?: number }
+): Promise<SandboxBackendDoctorEntry> {
+  const unknown = (status: 'skipped' | 'timed-out', detail: string): SandboxBackendDoctorEntry => ({
+    driverId,
+    status,
+    image: 'unknown',
+    available: false,
+    detail
+  })
+  if (driverId === 'tart' && opts.skipTart) return unknown('skipped', opts.skipTart)
+  if (driverId === 'unsafe-local' && !opts.allowUnsafeLocal) {
+    return {
+      ...unknown('skipped', 'Turned off. It would run builder code directly on this machine.'),
+      status: 'unavailable'
+    }
+  }
+  const timeoutMs =
+    opts.timeoutMs ?? (driverId === 'tart' ? TART_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS)
+  return withDeadline(
+    registry.probe(driverId).then((readiness): SandboxBackendDoctorEntry => ({
+      ...readiness,
+      driverId,
+      status: readiness.available ? 'ready' : 'unavailable',
+      image: readiness.imageDigest
+        ? 'present'
+        : /\bimage '[^']*' is missing/.test(readiness.detail ?? '')
+          ? 'missing'
+          : 'unknown'
+    })),
+    timeoutMs,
+    // A Tart probe goes on and removes its VM. If this process ends first, the owner
+    // record lets the next doctor remove it.
+    () => unknown('timed-out', `The probe did not finish within ${timeoutMs / 1000} s.`)
+  )
+}
+
+async function probeBuilderLogins(
+  config: EffectiveSmartFlowsConfig,
+  bridge: CredentialBridge
+): Promise<BuilderLoginDoctorEntry[]> {
+  const groups = new Map<string, { provider: CliProviderId; model: string; agentIds: string[] }>()
+  for (const [agentId, { provider, model }] of Object.entries(config.agents)) {
+    const key = provider === 'opencode' ? `${provider} ${model}` : provider
+    const group = groups.get(key)
+    if (group) group.agentIds.push(agentId)
+    else groups.set(key, { provider, model, agentIds: [agentId] })
+  }
+  return Promise.all(
+    [...groups.values()].map(async ({ provider, model, agentIds }) => {
+      const login = await bridge.stage({
+        provider,
+        model,
+        stepTimeoutMs: Math.round(config.safety.stepTimeoutMinutes * 60_000)
+      })
+      return {
+        provider,
+        ...(provider === 'opencode' ? { model } : {}),
+        agentIds,
+        // Named one by one, so that the staged payload can never slip into a report.
+        ...(login.available
+          ? { available: true, ...(login.unverified ? { unverified: true } : {}) }
+          : { available: false, detail: login.detail, remediation: login.remediation })
+      }
+    })
+  )
+}
+
+async function collectSandboxReadiness(
+  config: EffectiveSmartFlowsConfig,
+  registry: SandboxRegistry,
+  opts: SandboxProbeOptions & { readOnly: boolean }
+): Promise<SandboxReadinessSection> {
+  const { enabled, sandbox } = config.implementation
+  const skipTart = opts.readOnly
+    ? 'Not checked here, because the check boots a VM. Run `smartflows doctor`.'
+    : enabled
+      ? null
+      : 'Not checked while implementation is disabled, because the check boots a VM.'
+  const [backends, git, logins] = await Promise.all([
+    Promise.all(
+      registry.driverIds.map((id) =>
+        probeBackend(registry, id, {
+          allowUnsafeLocal: sandbox.allowUnsafeLocal,
+          skipTart,
+          timeoutMs: opts.sandboxProbeTimeoutMs
+        })
+      )
+    ),
+    (opts.gitVersionProbe ?? checkGitVersion)(),
+    enabled ? probeBuilderLogins(config, opts.credentialBridge ?? createCredentialBridge()) : []
+  ])
+
+  const tried: SandboxDriverId[] = []
+  const selection = await selectSandbox({
+    config: sandbox,
+    platform: opts.platform ?? process.platform,
+    // Reuses the results above, so no backend is probed twice.
+    probe: async (id) => {
+      tried.push(id)
+      return (
+        backends.find((b) => b.driverId === id) ?? {
+          available: false,
+          detail: `The '${id}' backend is not registered.`
+        }
+      )
+    }
+  })
+  return {
+    enabled,
+    configuredBackend: sandbox.backend,
+    selected: selection.ok ? selection.driverId : null,
+    ...(selection.ok ? {} : { detail: selection.detail, remediation: selection.remediation }),
+    tried,
+    backends,
+    git,
+    logins
+  }
+}
+
+async function reapSandboxes(
+  registry: SandboxRegistry
+): Promise<Pick<SandboxDoctorSection, 'reaped' | 'teardownFailures' | 'unreadableOwnerRecords'>> {
+  const failed = (message: string) => ({
+    reaped: [],
+    teardownFailures: [{ driverId: null, message }],
+    unreadableOwnerRecords: []
+  })
+  return withDeadline(
+    registry.reapOrphans().then(
+      (report) => ({
+        reaped: report.reaped,
+        teardownFailures: report.failures.map((f) => ({
+          driverId: f.driverId,
+          message: f.error.message
+        })),
+        unreadableOwnerRecords: report.unreadable
+      }),
+      (err: unknown) => failed(`Leftover sandboxes could not be listed: ${errorText(err)}`)
+    ),
+    REAP_TIMEOUT_MS,
+    () => failed(`Removing leftover sandboxes takes longer than ${REAP_TIMEOUT_MS / 1000} s.`)
+  )
+}
+
+async function measureSandboxDisk(params: {
+  homeDir?: string
+  workRootDir?: string
+}): Promise<SandboxDoctorSection['disk']> {
+  const homeDir = params.homeDir ?? getSmartFlowsHomeDir()
+  let dependencyCacheBytes: number | null = null
+  try {
+    dependencyCacheBytes = listDependencyCaches(
+      path.join(homeDir, 'cache', 'dependencies')
+    ).reduce((sum, entry) => sum + entry.sizeBytes, 0)
+  } catch {
+    /* reported as unknown */
+  }
+
+  const workDir = params.workRootDir ?? path.join(homeDir, 'work')
+  let buildTreeBytes: number | null = fs.existsSync(workDir) ? null : 0
+  if (buildTreeBytes === null) {
+    try {
+      // A tree with installed dependencies is too large to walk on the event loop. `du`
+      // fails when a running build deletes a file, but still prints the total.
+      const { status, stdout } = await runProcess(['du', '-sk', workDir], {
+        timeoutMs: DISK_TIMEOUT_MS
+      })
+      const total = /^(\d+)\s/.exec(stdout)?.[1]
+      if (status === 'exited' && total) buildTreeBytes = Number(total) * 1024
+    } catch {
+      /* reported as unknown */
+    }
+  }
+  return { dependencyCacheBytes, buildTreeBytes }
+}
+
 /**
  * Lightweight alert collector used by `GET /api/alerts`: runs non-forced detection
- * and performs NO snapshot pruning.
+ * and performs NO snapshot pruning. It never reaps sandboxes and never boots a VM.
  */
-export async function collectAlertsForProject(params: {
+export async function collectAlertsForProject(params: SandboxProbeOptions & {
   repoRoot: string
   registry?: CliAgentRegistry
   homeDir?: string
@@ -304,9 +586,22 @@ export async function collectAlertsForProject(params: {
     }
   }
 
+  const sandbox = config.implementation.enabled
+    ? await collectSandboxReadiness(
+        config,
+        params.sandboxRegistry ??
+          createDefaultSandboxRegistry({
+            config: config.implementation.sandbox,
+            homeDir: params.homeDir
+          }),
+        { ...params, readOnly: true }
+      )
+    : undefined
+
   return collectAuthAlerts({
     config,
     agents,
+    sandbox,
     ghAuth,
     ghInstalled: Boolean(ghBin),
     headless,
@@ -324,9 +619,10 @@ export async function collectAlertsForProject(params: {
  * - Live `agy usage --json` quota readout when Antigravity is signed in;
  * - `ffmpeg` / `ffprobe` / `git` / `gh` binary checks;
  * - GitHub CLI + headless/systemd readiness probes + structured `alerts[]`;
- * - Orphaned external worktree/snapshot pruning (including indexed task worktrees).
+ * - Orphaned external worktree/snapshot pruning (including indexed task worktrees);
+ * - Sandbox readiness, and removal of sandboxes whose owner is dead.
  */
-export async function runDoctor(params: {
+export async function runDoctor(params: SandboxProbeOptions & {
   repoRoot: string
   registry?: CliAgentRegistry
   workRootDir?: string
@@ -388,9 +684,24 @@ export async function runDoctor(params: {
     ghAuthProbe: params.ghAuthProbe
   })
 
+  const sandboxRegistry =
+    params.sandboxRegistry ??
+    createDefaultSandboxRegistry({
+      config: config.implementation.sandbox,
+      homeDir: params.homeDir
+    })
+  const [readiness, reapReport, disk] = await Promise.all([
+    collectSandboxReadiness(config, sandboxRegistry, { ...params, readOnly: false }),
+    reapSandboxes(sandboxRegistry),
+    measureSandboxDisk(params)
+  ])
+  const sandbox: SandboxDoctorSection = { ...readiness, disk, ...reapReport }
+  warnings.push(...sandbox.teardownFailures.map((f) => f.message))
+
   const alerts = collectAuthAlerts({
     config,
     agents,
+    sandbox,
     ghAuth: github.auth,
     ghInstalled: github.installed,
     headless,
@@ -406,13 +717,9 @@ export async function runDoctor(params: {
     }
   }
 
-  // Healthy if every default planner & synthesizer is either callable or has a callable fallback
-  const requiredRoleIds = new Set([
-    ...config.planning.suggestions.agents,
-    config.planning.synthesis.agent,
-    ...(config.planning.clarify.enabled ? [config.planning.clarify.agent] : [])
-  ])
-  const overallHealthy = [...requiredRoleIds].every((id) => {
+  // Healthy if every required agent is either callable or has a callable fallback. Sandbox
+  // problems only raise alerts.
+  const overallHealthy = [...requiredAgentIds(config)].every((id) => {
     const entry = agents.find((a) => a.agentId === id)
     return Boolean(entry && (entry.callable || entry.fallbackAgentId))
   })
@@ -434,6 +741,7 @@ export async function runDoctor(params: {
     },
     github,
     headless,
+    sandbox,
     alerts,
     prunedOrphanSnapshots: removedDirs,
     warnings
@@ -441,13 +749,181 @@ export async function runDoctor(params: {
 }
 
 export interface BatchCostPreview {
-  action: 'plan' | 'suggest' | 'review' | 'master' | 'split'
+  action: 'plan' | 'suggest' | 'review' | 'master' | 'split' | 'implement' | 'check'
+  /** For `implement` this is the worst case, as are `byAgent` and `byProvider`. */
   totalPlannedRuns: number
+  /** Only for `implement`: every step passes the first time. */
+  minRuns?: number
+  /** Only for `implement`: every repair and revision round is used. */
+  maxRuns?: number
   requiresConfirmation: boolean
   confirmThreshold: number
   byAgent: Record<string, number>
   byProvider: Partial<Record<CliProviderId, number>>
   notes: string[]
+}
+
+/** Providers that a sandbox can never run in a phase, whatever this machine has installed. */
+function sandboxDetections(
+  phase: 'build' | 'review'
+): Partial<Record<CliProviderId, DetectionResult>> {
+  const missing: DetectionResult = { installed: true, authStatus: 'missing' }
+  return {
+    ...(allowedHosts('antigravity', '').length === 0 ? { antigravity: missing } : {}),
+    // Same rule as `CANNOT_REVIEW` in `sandboxedProvider.ts`.
+    ...(phase === 'review' ? { codex: missing } : {})
+  }
+}
+
+interface ImplementPreviewInput {
+  config: EffectiveSmartFlowsConfig
+  graph?: Pick<TaskGraphArtifact, 'tasks'>
+  landedTaskIds?: string[]
+  wave?: number
+  taskId?: string
+  builder?: string
+}
+
+/** Counts runs in the order of the pipeline: tasks, then the gate of each finished wave. */
+function previewImplement(
+  params: ImplementPreviewInput,
+  addRun: (agentId: string, count: number) => void,
+  notes: string[]
+): { minRuns: number; maxRuns: number } {
+  const { config, graph, wave, taskId } = params
+  const impl = config.implementation
+  if (!graph) {
+    throw new Error('An implement preview needs the task graph. Run `smartflows split` first.')
+  }
+  const selectedTask = graph.tasks.find((t) => t.id === taskId)
+  if (taskId !== undefined && !selectedTask) throw new Error(`Unknown task '${taskId}'`)
+  if (wave !== undefined && !graph.tasks.some((t) => t.wave === wave)) {
+    throw new Error(`The task graph has no wave ${wave}`)
+  }
+
+  const landed = new Set(params.landedTaskIds)
+  const remaining = graph.tasks.filter(
+    (t) =>
+      !landed.has(t.id) &&
+      (wave === undefined || t.wave === wave) &&
+      (taskId === undefined || t.id === taskId)
+  )
+  const remainingIds = new Set(remaining.map((t) => t.id))
+  let minRuns = 0
+  let maxRuns = 0
+  const count = (agentId: string, min: number, max: number): void => {
+    minRuns += min
+    maxRuns += max
+    if (max > 0) addRun(agentId, max)
+  }
+  const note = (text: string): void => {
+    if (!notes.includes(text)) notes.push(text)
+  }
+
+  /** Same precedence as the builder invoker, whose scope for wave fixes is `W<N>`. */
+  const builderFor = (scopeId: string, scopeWave: number): string => {
+    const requestedAgentId =
+      params.builder ??
+      impl.builder.perTask[scopeId] ??
+      impl.builder.perWave[String(scopeWave)] ??
+      impl.builder.agent
+    try {
+      return resolveCallableAgentId({
+        requestedAgentId,
+        config,
+        detections: sandboxDetections('build')
+      }).agentId
+    } catch (err) {
+      if (!(err instanceof AgentUnavailableError)) throw err
+      note(`Builder '${requestedAgentId}' cannot run in a sandbox and has no fallback.`)
+      return requestedAgentId
+    }
+  }
+
+  const reviewersFor = (pass: ReviewPassConfig, authors: string[]): string[] => {
+    const authorAgentId = authors[0]!
+    const pick = (over: Partial<ReviewPassConfig>, avoid: string[]): string[] => {
+      try {
+        return selectPassReviewers({
+          pass: { ...pass, ...over },
+          authorAgentId,
+          authorFamily: config.agents[authorAgentId]!.family,
+          config,
+          detections: sandboxDetections('review'),
+          context: { subject: 'code', authorRole: 'builder' },
+          avoidAgentIds: [...authors, ...avoid]
+        }).map((r) => r.agentId)
+      } catch (err) {
+        if (err instanceof NoReviewerAvailableError) return []
+        throw err
+      }
+    }
+    const chosen: string[] = []
+    if (Array.isArray(pass.reviewers)) {
+      for (const id of pass.reviewers) {
+        const others = [...chosen, ...pass.reviewers].filter((x) => x !== id)
+        const [found] = [...pick({ reviewers: [id] }, others), ...pick({ reviewers: [id] }, [])]
+        if (found && !chosen.includes(found)) chosen.push(found)
+      }
+    } else if (pass.reviewers === 'all-peers') {
+      chosen.push(...pick({}, []))
+    } else {
+      const wanted = pass.count ?? 1
+      while (chosen.length < wanted) {
+        const more = pick({ count: wanted - chosen.length }, chosen)
+        if (more.length === 0) break
+        chosen.push(...more)
+      }
+    }
+    if (chosen.length === 0) {
+      note(`No configured agent can review pass '${pass.id}' in a sandbox, so a run would pause there.`)
+    }
+    return chosen
+  }
+
+  const reviseRounds = (passes: ReviewPassConfig[]): number =>
+    passes.reduce((sum, p) => sum + p.defaultReviseRounds, 0)
+
+  for (const task of remaining) {
+    const builder = builderFor(task.id, task.wave)
+    count(builder, 1, 1 + impl.builder.autoRepairRounds + reviseRounds(impl.codeReviewPasses))
+    // A sibling that lands first can force a rebase, which repeats the last pass.
+    const rebase = graph.tasks.some((t) => t.wave === task.wave && t.id !== task.id) ? 1 : 0
+    for (const [i, pass] of impl.codeReviewPasses.entries()) {
+      const last = i === impl.codeReviewPasses.length - 1
+      const rounds = 1 + pass.defaultReviseRounds + (last ? rebase : 0)
+      for (const reviewer of reviewersFor(pass, [builder])) count(reviewer, 1, rounds)
+    }
+  }
+
+  const waves = [...new Set(graph.tasks.map((t) => t.wave))].sort((a, b) => a - b)
+  const lastSelectedWave = selectedTask?.wave ?? wave ?? Infinity
+  for (const w of waves) {
+    const tasks = graph.tasks.filter((t) => t.wave === w)
+    if (!tasks.every((t) => landed.has(t.id) || remainingIds.has(t.id))) continue
+    const finishesNow = tasks.some((t) => remainingIds.has(t.id))
+    // A later landing proves that this gate has passed. Otherwise it may still be open.
+    const mayBeOpen =
+      w <= lastSelectedWave && !graph.tasks.some((t) => t.wave > w && landed.has(t.id))
+    if (!finishesNow && !mayBeOpen) continue
+    if (impl.integration.reviewWaves === 'final' && w !== waves.at(-1)) continue
+
+    const fixer = builderFor(`W${w}`, w)
+    const authors = [...new Set([fixer, ...tasks.map((t) => builderFor(t.id, w))])]
+    for (const pass of impl.integrationReviewPasses) {
+      for (const reviewer of reviewersFor(pass, authors)) {
+        count(reviewer, finishesNow ? 1 : 0, 1 + pass.defaultReviseRounds)
+      }
+    }
+    const fixes = reviseRounds(impl.integrationReviewPasses)
+    if (fixes > 0) count(fixer, 0, fixes + impl.builder.autoRepairRounds)
+  }
+
+  notes.push(
+    `${remaining.length} task(s) to build. Between ${minRuns} and ${maxRuns} runs, depending on repairs and revisions.`,
+    'Repeats after a quota or login failure are not counted.'
+  )
+  return { minRuns, maxRuns }
 }
 
 /**
@@ -460,11 +936,19 @@ export function previewBatchCost(params: {
   reviewsPerPlan?: number | 'all-peers'
   autoReview?: boolean
   skipInitialSynthesis?: boolean
+  /** The remaining fields apply to `implement`, which cannot do without the graph. */
+  graph?: Pick<TaskGraphArtifact, 'tasks'>
+  landedTaskIds?: string[]
+  wave?: number
+  taskId?: string
+  /** Agent ID that overrides every configured builder. */
+  builder?: string
 }): BatchCostPreview {
   const { config } = params
   const byAgent: Record<string, number> = {}
   const byProvider: Partial<Record<CliProviderId, number>> = {}
   const notes: string[] = []
+  let range: { minRuns: number; maxRuns: number } | null = null
 
   const addRun = (agentId: string, count = 1): void => {
     byAgent[agentId] = (byAgent[agentId] ?? 0) + count
@@ -521,6 +1005,13 @@ export function previewBatchCost(params: {
   } else if (params.action === 'split') {
     const decomp = params.agents?.[0] ?? config.planning.synthesis.decomposerAgent
     addRun(decomp, 1)
+  } else if (!config.implementation.enabled) {
+    notes.push('Implementation is disabled. Set `implementation.enabled` to true in smartflows.json.')
+    if (params.action === 'implement') range = { minRuns: 0, maxRuns: 0 }
+  } else if (params.action === 'implement') {
+    range = previewImplement(params, addRun, notes)
+  } else {
+    notes.push('Checks run in the sandbox and use no AI runs.')
   }
 
   const totalPlannedRuns = Object.values(byAgent).reduce((a, b) => a + b, 0)
@@ -529,6 +1020,7 @@ export function previewBatchCost(params: {
   return {
     action: params.action,
     totalPlannedRuns,
+    ...(range ?? {}),
     requiresConfirmation: totalPlannedRuns > confirmThreshold,
     confirmThreshold,
     byAgent,

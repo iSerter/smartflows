@@ -4,7 +4,12 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { resolveEffectiveConfig } from '../schemas/presets'
 import { classifyBindHost, collectAuthAlerts } from './alerts'
-import { ConfigValidationError, loadProjectConfig, saveProjectConfig } from './configLoader'
+import {
+  ConfigValidationError,
+  loadProjectConfig,
+  saveProjectConfig,
+  type SandboxReadinessSection
+} from './configLoader'
 import type { HeadlessProbeResult } from './headless'
 
 const BASE_HEADLESS: HeadlessProbeResult = {
@@ -132,5 +137,68 @@ describe('collectAuthAlerts and config safety', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true })
     }
+  })
+})
+
+describe('sandbox alerts', () => {
+  const evaluate = (sandbox: Partial<SandboxReadinessSection>, raw: object = { preset: 'full-factory' }) =>
+    collectAuthAlerts({
+      config: resolveEffectiveConfig({ version: 1, ...raw }),
+      agents: [],
+      ghInstalled: false,
+      headless: BASE_HEADLESS,
+      hostname: 'laptop',
+      sandbox: {
+        enabled: true,
+        configuredBackend: 'auto',
+        selected: 'docker',
+        tried: ['docker'],
+        backends: [{ driverId: 'docker', status: 'ready', image: 'present', available: true }],
+        git: { ok: true, version: '2.50', minimum: '2.41' },
+        logins: [],
+        ...sandbox
+      }
+    })
+  const login = (agentId: string, available: boolean) => ({
+    provider: 'claude-code' as const,
+    agentIds: [agentId],
+    available,
+    ...(available ? {} : { detail: 'In the Keychain.', remediation: 'Run `claude setup-token`.' })
+  })
+  const broken: Partial<SandboxReadinessSection> = {
+    selected: null,
+    detail: 'docker: not found.',
+    remediation: 'Install Docker.',
+    backends: [{ driverId: 'docker', status: 'unavailable', image: 'unknown', available: false }],
+    git: { ok: false, version: null, minimum: '2.41' },
+    logins: [login('claude-opus', false)]
+  }
+
+  it('stays silent when everything is ready or implementation is disabled', () => {
+    expect(evaluate({})).toEqual([])
+    expect(evaluate(broken, { implementation: { sandbox: { allowUnsafeLocal: true } } })).toEqual([])
+  })
+
+  it('names the backend problem and its fix', () => {
+    expect(evaluate(broken).find((a) => a.id === 'sandbox-no-backend')).toMatchObject({
+      severity: 'critical',
+      detail: 'docker: not found.',
+      remediation: 'Install Docker.'
+    })
+    expect(evaluate(broken).find((a) => a.id === 'sandbox-git-version')?.severity).toBe('critical')
+  })
+
+  it('names the token setup of a builder, less urgently when a fallback has a login', () => {
+    const find = (logins: SandboxReadinessSection['logins']) =>
+      evaluate({ logins }).find((a) => a.id === 'sandbox-builder-login-claude-opus')
+    expect(find([login('claude-opus', false), login('codex', false)])).toMatchObject({
+      severity: 'critical',
+      remediation: 'Run `claude setup-token`.'
+    })
+    const covered = find([login('claude-opus', false), login('codex', true)])
+    expect(covered?.severity).toBe('warning')
+    expect(covered?.detail).toContain("fall back to 'codex'")
+    // Only builders matter here.
+    expect(evaluate({ logins: [login('codex', false)] })).toEqual([])
   })
 })

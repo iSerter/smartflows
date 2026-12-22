@@ -2,6 +2,8 @@ import type { EffectiveSmartFlowsConfig } from '../schemas/config'
 import { validateGithubSafety, type GithubSafetyIssue } from '../schemas/githubSafety'
 import { alertSeverityRank, type DoctorAlert } from '../schemas/wireTypes'
 import type { GhAuthStatus } from '../github/types'
+import { UNSAFE_LOCAL_WARNING } from '../sandbox/select'
+import type { SandboxReadinessSection } from './configLoader'
 import type { CodexAuthPermsResult, HeadlessProbeResult } from './headless'
 
 export type BindHostClass = 'loopback' | 'tailscale' | 'wildcard' | 'exposed'
@@ -95,6 +97,90 @@ function isLoopbackUrl(urlStr: string | null | undefined): boolean {
   }
 }
 
+/** Builder agents that the configuration can select directly. */
+function configuredBuilderIds(config: EffectiveSmartFlowsConfig): string[] {
+  const { builder } = config.implementation
+  return [
+    ...new Set([builder.agent, ...Object.values(builder.perWave), ...Object.values(builder.perTask)])
+  ]
+}
+
+/** Agents that must be callable. Builders count only when implementation is enabled. */
+export function requiredAgentIds(config: EffectiveSmartFlowsConfig): Set<string> {
+  return new Set([
+    ...config.planning.suggestions.agents,
+    config.planning.synthesis.agent,
+    ...(config.planning.clarify.enabled ? [config.planning.clarify.agent] : []),
+    ...(config.implementation.enabled ? configuredBuilderIds(config) : [])
+  ])
+}
+
+function collectSandboxAlerts(
+  config: EffectiveSmartFlowsConfig,
+  sandbox: SandboxReadinessSection
+): DoctorAlert[] {
+  const alerts: DoctorAlert[] = []
+  const tried = sandbox.backends.filter((b) => sandbox.tried.includes(b.driverId))
+
+  // A skipped candidate may well work, so nothing can be said without it.
+  if (!sandbox.selected && !tried.some((b) => b.status === 'skipped')) {
+    const noImage = tried.find((b) => b.image === 'missing')
+    const remediation = noImage?.remediation ?? sandbox.remediation
+    alerts.push({
+      id: noImage ? 'sandbox-image-missing' : 'sandbox-no-backend',
+      severity: 'critical',
+      source: 'server',
+      title: noImage
+        ? `The ${noImage.driverId} sandbox image is missing`
+        : 'No sandbox backend is ready for implementation',
+      detail: noImage?.detail ?? sandbox.detail ?? 'No backend is available.',
+      ...(remediation ? { remediation } : {})
+    })
+  }
+
+  if (!sandbox.git.ok) {
+    alerts.push({
+      id: 'sandbox-git-version',
+      severity: 'critical',
+      source: 'server',
+      title: `Implementation needs git ${sandbox.git.minimum} or later`,
+      detail: sandbox.git.version
+        ? `Git ${sandbox.git.version} is installed.`
+        : 'The git version could not be read.',
+      remediation: `Install git ${sandbox.git.minimum} or later.`
+    })
+  }
+
+  const loginOf = (agentId: string) => sandbox.logins.find((l) => l.agentIds.includes(agentId))
+  for (const agentId of configuredBuilderIds(config)) {
+    const login = loginOf(agentId)
+    if (!login || login.available) continue
+    const fallback = (config.fallbacks[agentId] ?? Object.keys(config.agents)).find(
+      (id) => loginOf(id)?.available
+    )
+    alerts.push({
+      id: `sandbox-builder-login-${agentId}`,
+      severity: fallback ? 'warning' : 'critical',
+      source: 'agent',
+      title: `Builder '${agentId}' (${login.provider}) has no login for the sandbox`,
+      detail: `${login.detail ?? 'The login is unavailable.'}${fallback ? ` Builds fall back to '${fallback}'.` : ''}`,
+      ...(login.remediation ? { remediation: login.remediation } : {})
+    })
+  }
+
+  if (config.implementation.sandbox.allowUnsafeLocal) {
+    alerts.push({
+      id: 'sandbox-unsafe-local',
+      severity: 'warning',
+      source: 'server',
+      title: 'The unsafe-local sandbox backend is allowed',
+      detail: UNSAFE_LOCAL_WARNING,
+      remediation: 'Set `implementation.sandbox.allowUnsafeLocal` to false.'
+    })
+  }
+  return alerts
+}
+
 /**
  * Pure alert evaluator shared by `runDoctor` and `GET /api/alerts`.
  * Takes zero I/O and returns deterministic `DoctorAlert[]` sorted by severity then ID.
@@ -112,17 +198,14 @@ export function collectAuthAlerts(params: {
   codexAuthPerms?: CodexAuthPermsResult
   githubRawEnabled?: boolean
   githubSafetyIssues?: GithubSafetyIssue[]
+  /** Ignored unless implementation is enabled. */
+  sandbox?: SandboxReadinessSection
 }): DoctorAlert[] {
   const alerts: DoctorAlert[] = []
   const now = params.now ?? Date.now()
   const { config } = params
 
-  // Required roles for planning
-  const requiredRoleIds = new Set<string>([
-    ...config.planning.suggestions.agents,
-    config.planning.synthesis.agent,
-    ...(config.planning.clarify.enabled ? [config.planning.clarify.agent] : [])
-  ])
+  const requiredRoleIds = requiredAgentIds(config)
 
   // 1. Agent auth, subscription compliance, and expiry rules
   for (const agent of params.agents) {
@@ -285,6 +368,11 @@ export function collectAuthAlerts(params: {
         remediation: 'Regenerate unit with `smartflows serve --print-systemd-unit` so Environment=PATH includes your CLI directories.'
       })
     }
+  }
+
+  // 4. Implementation sandbox rules
+  if (config.implementation.enabled && params.sandbox) {
+    alerts.push(...collectSandboxAlerts(config, params.sandbox))
   }
 
   return alerts.sort((a, b) => {
