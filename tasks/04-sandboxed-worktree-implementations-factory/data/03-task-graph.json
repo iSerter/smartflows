@@ -1,0 +1,974 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-22T06:38:29.593Z",
+  "decomposerAgentId": "claude-opus",
+  "approvedMasterSha256": "0f568f15c26aeddec885701341d4f9ab11953eed3edaaf04eb2cc68bfc7708c8",
+  "autoSerializedOverlaps": [],
+  "tasks": [
+    {
+      "id": "T01",
+      "slug": "implementation-config-presets",
+      "title": "Implementation config schema, presets and JSON Schema parity",
+      "wave": 0,
+      "isSharedContractWave0": true,
+      "dependsOn": [],
+      "ownedPaths": [
+        "src/schemas/config.ts",
+        "src/schemas/presets.ts",
+        "src/schemas/implementationConfig.test.ts",
+        "schemas/smartflows.schema.json"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/schemas/implementationConfig.test.ts src/schemas/githubConfig.test.ts src/engine/engine.test.ts"
+      ],
+      "specMarkdown": "## Goal\nLock the `implementation` configuration contract (Master Plan: *Configuration and the `implementation.enabled` flag*).\n\n## Implementation\n- Define the config schemas in `src/schemas/config.ts`, next to `ReviewPassConfigSchema`. Do **not** put them in `implementation.ts`: `config.ts` would then import a module that imports it back.\n- Export effective schemas and types: `ImplementationBuilderSchema`, `ImplementationSetupSchema`, `ImplementationSandboxSchema`, `ImplementationIntegrationSchema`, `ImplementationConfigSchema` / `ImplementationConfig`, plus `RawImplementationConfigSchema`.\n- Fields and defaults must match the plan's `jsonc` block exactly: `enabled`, `builder {agent, perWave, perTask, autoRepairRounds: 2}`, `checks`, `worktreeSetupCmd`, `setup {timeoutMinutes: 15, cacheKeyFiles, cachePaths, lockfileCmd}`, `codeReviewPasses`, `integrationReviewPasses`, `sandbox {...}`, `integration {branchPrefix, hotFiles, reviewWaves}`.\n- `sandbox.backend` is `auto | tart | docker | bwrap | relayrunner | fake | unsafe-local`. `fake` is for tests and is never picked by `auto`.\n- Record keys in `perWave` are decimal wave strings; keys in `perTask` are task IDs; values are agent IDs.\n- Raw rule: every slot is optional. A supplied slot replaces the whole preset slot, and its missing fields take schema defaults (not preset values). A raw `{ implementation: { checks: [...] } }` must parse and leave other slots from the preset.\n- `implementation` is always present in `EffectiveSmartFlowsConfig`.\n- Presets: disabled in `plan-standard` and `plan-deep`; enabled in `full-factory` and `quick-build`.\n  - `full-factory`: `builtin:code-review` then `builtin:security`, integration review with `builtin:integration-review`, `reviewWaves: 'every'`.\n  - `quick-build`: one `builtin:code-review` pass, one integration pass, `reviewWaves: 'final'`.\n- Extend `resolveEffectiveConfig` and `validateAgentReferences` (builder, overrides, explicit reviewer IDs), checking references only when enabled.\n- Mirror everything in `schemas/smartflows.schema.json`.\n\n## Tests\n- Planning config of all four presets is unchanged (compare against literal expectations).\n- Whole-slot replacement, array replacement, defaults in partial slots, unknown agent rejection only when enabled.\n- Recursive key parity between the Zod raw schema and the JSON Schema for the whole `implementation` block.\n\n## Out of scope\nRecords, badges and rubric text (T02, T10)."
+    },
+    {
+      "id": "T02",
+      "slug": "implementation-records-wire-contracts",
+      "title": "Implementation records, engine ports, badges, command kinds and wire contracts",
+      "wave": 0,
+      "isSharedContractWave0": true,
+      "dependsOn": [],
+      "ownedPaths": [
+        "src/schemas/implementation.ts",
+        "src/schemas/implementation.test.ts",
+        "src/schemas/artifacts.ts",
+        "src/schemas/jsonSchemas.ts",
+        "src/schemas/wireTypes.ts",
+        "src/schemas/wireTypes.test.ts",
+        "src/engine/implementation/contracts.ts",
+        "src/engine/workflows.ts",
+        "web/src/model/taskPresentation.ts",
+        "web/src/model/taskPresentation.test.ts",
+        "src/index.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/schemas/implementation.test.ts src/schemas/wireTypes.test.ts web/src/model/taskPresentation.test.ts src/engine/engine.test.ts"
+      ],
+      "specMarkdown": "## Goal\nLock all shared record, port and wire types so later modules can be built in parallel. No runtime behaviour changes for planning tasks.\n\n## `src/schemas/implementation.ts` (Zod)\n- `PauseReasonSchema` with exactly the sixteen reasons listed under *Locks, badges and typed pause reasons*.\n- Write-once record schemas, each with `version: 1`, an ID and `createdAt`: run, run-end, build, check, code review, `CodeLedgerArtifactSchema`, landing, wave gate/fix attempt, escalation (`E01`), decision (`D01`), and `ImplementationIndexSchema`.\n- Gate records carry both `treeSha` and `codeTreeSha` (tree with `tasksDir` removed). Checks also bind graph SHA, config hash and image digest. Landings hold parent SHA, commit SHA, patch ID, build ID and `taskSpecSha256`.\n- Records produced by `unsafe-local` have `unsandboxed: true`.\n- Check results separate `failed`, `timed-out` and `resource-killed`.\n- `BuilderReportSchema`: summary, tests added, ledger entries, optional `noChangeReason`, optional escalation.\n- `AmendSplitPayloadSchema`: changed, added, removed and unchanged IDs/nodes.\n- `taskSpecSha256` input covers ID, slug, title, spec, owned paths and verify commands, never `wave` or `dependsOn`. Export the canonical input builder; keep Node hashing out of this file.\n\n## Existing schemas\n- `artifacts.ts`: add `implement` and `check` to `CommandKindSchema`; add `code_finding` and `integration_finding` to ledger entry kinds; add an optional manifest `implementation` pointer (`indexPath`, `sha256`). Old manifests must still parse.\n- `jsonSchemas.ts`: output schemas for builder report, code review and amend split.\n\n## `src/engine/implementation/contracts.ts`\nExport types used across modules:\n- `ImplementOptions` (`slug, wave, taskId, builder, sandbox, resume, fresh, note`) and `CheckOptions`.\n- `GitFacts`, `CandidateTree`, `DiffAuditResult`, `GateOutcome` (success, or failure with a `PauseReason` and evidence), `HookRunner`, `CheckRunner`, `BuilderInvoker`, `ReviewInvoker`, `Lander`.\n- `ImplementationState` and `ImplementationTaskState`, the output of `evaluateImplementationState()`.\n- `MilestoneEvent` with kinds `wave-complete`, `paused`, `escalated`, `ready-to-merge`, and awaited `OnMilestone`.\n- The exported constant `PROTECTED_PATH_GLOBS` from the plan's diff audit table.\n\n## Wire types and compile fixes\n- Add badges `IMPLEMENTING`, `IMPLEMENTATION_PAUSED`, `PLAN_INVALIDATED`, `READY_TO_MERGE`.\n- Add zero-import `ImplementationStateWire` (waves, tasks, gates, pass badges, pause reason, escalation, warnings, branch, tip) and the live event `implementation-updated`. Add compile-time parity tests against engine types.\n- In `workflows.ts`, change only the `SmartFlowsLiveEvent` union.\n- In `taskPresentation.ts`, add minimal rows and `deriveNextAction` branches so exhaustive code compiles. T14 completes the UX.\n- Export the new modules from `src/index.ts`.\n\n## Tests\nRound-trip every record, reject malformed SHAs and unknown reasons, and parse an old manifest and ledger."
+    },
+    {
+      "id": "T03",
+      "slug": "sandbox-spike-driver-contract",
+      "title": "Slice 0 assumption spike and sandbox driver contract",
+      "wave": 0,
+      "isSharedContractWave0": true,
+      "dependsOn": [],
+      "ownedPaths": [
+        "scripts/sandbox-spike.ts",
+        "docs/dev-guide/sandbox-assumptions.json",
+        "docs/dev-guide/sandbox-assumptions.md",
+        "src/sandbox/types.ts",
+        "src/sandbox/protocol.ts",
+        "src/sandbox/protocol.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/sandbox/protocol.test.ts",
+        "pnpm exec tsx scripts/sandbox-spike.ts --check-report"
+      ],
+      "specMarkdown": "## Goal\nTest the external assumptions first, choose a fallback where one fails, then lock the sandbox interfaces (*Delivery slices*, *Sandbox drivers and per-phase sessions*).\n\n## Spike\n`scripts/sandbox-spike.ts` probes each row of the *Slice 0 assumptions* table:\n1. `CliAgentRegistry` constructor overrides work for real provider IDs through `RunQueue`.\n2. `mode: 'write'` works with structured output on all four CLIs.\n3. Each CLI honours `HTTPS_PROXY`.\n4. Each CLI logs in from staged credentials. Record the exact Antigravity files if known.\n5. Tart supports streamed exec, read-only mounts and host-only networking.\n6. Git supports `merge-tree --write-tree` and `--attr-source`.\n\nProbes that spend subscription quota run only behind an explicit `--live` flag. Never print tokens. Use disposable directories and always clean up.\n\nWrite `sandbox-assumptions.json` with, per row (and per provider where relevant): status `confirmed | failed | unverified`, evidence, tool versions, chosen fallback. An `unverified` or `failed` row must name its fallback from the plan. `--check-report` validates completeness without running probes. Do not report a probe as confirmed unless it actually ran; the Markdown file summarizes the results for humans.\n\n## Contract: `src/sandbox/types.ts`\n- `SandboxDriver` and `SandboxSession` as in the plan, with `SandboxReadiness`, `SandboxSpec`, `ExecOptions`, `ExecResult`, `OwnerCheck`.\n- `SandboxSpec` includes phase (`setup | build | checks | hooks | review`), tree path, tree access mode, read-only extra mounts, network policy (`none` or an allowlist), resource caps, timeout, and run/session IDs.\n- `ExecOptions` carries stdin, abort signal, timeout and output callbacks. `ExecResult` distinguishes exit, timeout, cancellation and out-of-memory kill.\n- Credentials are passed only as an opaque stdin payload type, never as env or arguments in the spec.\n- `CredentialBridge` and `EgressProxyHandle` interfaces.\n\n## Contract: `src/sandbox/protocol.ts`\nVersioned Zod schemas for the guest runner: one request on stdin, then JSON lines of `CliEvent` frames and one final result on stdout. Include frame size caps and a line parser that rejects malformed or oversized frames.\n\n## Tests\nProtocol round trips, split chunks, oversized frames, version mismatch, and missing final result."
+    },
+    {
+      "id": "T04",
+      "slug": "strict-code-ledger",
+      "title": "Strict LedgerVerifier rules for code targets",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "ownedPaths": [
+        "src/engine/ledgerVerifier.ts",
+        "src/engine/ledgerVerifier.code.test.ts",
+        "docs/dev-guide/LedgerVerifier.md"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/ledgerVerifier.code.test.ts src/engine/engine.test.ts"
+      ],
+      "specMarkdown": "## Goal\nClose the permissive `default: break` gap for `targetKind: 'code'` without changing plan behaviour.\n\n## Implementation\n- Replace the default branch with an `invalid_code_resolution` violation, so `adopted`, `rejected` and `superseded_by_human_note` are all rejected in a code ledger.\n- `fixed` needs `citedFile` or `citedTest`. Each cited path must exist in the target tree or appear as a deletion in the diff. Take this as injected data (`codeTarget: { treePaths: ReadonlySet<string>, deletedPaths: ReadonlySet<string> }`) so the verifier stays pure. A code verification without `codeTarget` must fail closed.\n- Normalize a leading `./`; reject absolute paths and `..`.\n- Keep the 40-character minimum for `rejected_false_positive` and 20 for `plan_invalidated`.\n- Add `computeActiveCodeFindings()`, which gathers `BLOCKER` and `MAJOR` findings from code or integration review records, honours `reopensFindingId`, and returns kinds `code_finding` / `integration_finding`.\n- Reopen a finding whose `plan_invalidated` escalation was dismissed (accept the dismissed finding IDs as input).\n- Add an optional `ledgerLabel` so error text names the correct file, for example `data/04-implementation/T01/ledger-01.json`. The default stays `02-ledger.json`.\n- Update `docs/dev-guide/LedgerVerifier.md` with the code rules.\n\n## Tests\nTable tests for every resolution against both targets, missing and deleted citations, short rationales, reopened findings, duplicate and missing entries, and label text. Existing plan tests must pass unmodified."
+    },
+    {
+      "id": "T05",
+      "slug": "exhaustive-conflict-matrix",
+      "title": "Exhaustive command conflict matrix",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "ownedPaths": [
+        "src/engine/locks.ts",
+        "src/engine/locks.matrix.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/locks.matrix.test.ts src/engine/engine.test.ts src/github/sync.test.ts"
+      ],
+      "specMarkdown": "## Goal\nMake every command pair an explicit decision, so a new command cannot fall through to allow.\n\n## Implementation\n- Replace the `if` chain in `evaluateCommandConflict` with an exhaustive `Record<CommandKind, Record<CommandKind, Cell>>`, keyed as starting then running.\n- A cell is allow, allow with warning, block, or block unless `--force`. Keep the function signature and existing message text.\n- Preserve every existing cell exactly, including current fall-through allows (for example `split` while `suggest` runs, or `clarify` alongside others).\n- New cells, from the plan's table:\n\n| Starting | Blocked while running |\n|---|---|\n| `implement` | `plan`, `clarify`, `master`, `approve`, `split`, `implement`, `check` |\n| `check` | `split`, `implement`, `check` |\n| `plan`, `master` | `implement`, `check` |\n| `clarify`, `approve` | `implement` |\n| `split` | `implement`, `check` |\n\n- `implement` may start alongside `suggest`, `review-suggestion` and `review-master`. `check` may start alongside everything not listed. `suggest` and both reviews may start while `implement` or `check` runs.\n- `--force` must not override blocks involving `implement` or `check`.\n- Leave leases, reaping and master CAS logic unchanged.\n\n## Tests\nAssert a literal verdict for every one of the 10 x 10 pairs, plus the forced variants. Before refactoring, capture the old function's verdicts for the original 8 x 8 pairs and encode them as literals so regressions show."
+    },
+    {
+      "id": "T06",
+      "slug": "hardened-git-plumbing",
+      "title": "Hardened git plumbing, build trees and checkpoint refs",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/gitPlumbing.ts",
+        "src/engine/implementation/gitPlumbing.test.ts",
+        "src/engine/implementation/buildTrees.ts",
+        "src/engine/implementation/buildTrees.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation/gitPlumbing.test.ts src/engine/implementation/buildTrees.test.ts"
+      ],
+      "specMarkdown": "## Goal\nProvide the only host-side git path that touches built code (*Git model*, *The host never executes builder-authored code*).\n\n## `gitPlumbing.ts`\nA runner compatible with `GitAsyncRunner`, using argument arrays only. Every call uses an explicit git directory, a private `GIT_INDEX_FILE`, `core.hooksPath` pointing at an empty directory, `core.fsmonitor=false` and an empty attribute source. Diffs add `--no-ext-diff --no-textconv`. Strip inherited `GIT_*` variables.\n\nExport helpers for:\n- resolving the common git directory (including linked worktrees), refs, trees and ancestry;\n- `computeCodeTreeSha(tree, tasksDir)`, which removes `tasksDir`;\n- raw `-z --no-renames` diff bytes and bounded patch text;\n- listing tree paths;\n- `mergeTreeWrite` with a typed conflict result;\n- stable patch IDs;\n- `commitTree` with `SmartFlows-Task`, `SmartFlows-Build` and `SmartFlows-Spec` trailers, honouring `commit.gpgSign` with `-S` and failing rather than producing an unsigned commit;\n- parsing trailers in a commit range;\n- compare-and-swap `updateRef(ref, new, old)` with a typed stale result;\n- private refs `refs/smartflows/<slug>/<task>/build-NN`: create, list, delete;\n- branch validation with `git check-ref-format`, and detecting whether a branch is checked out in any worktree;\n- a minimum git version check (2.41, or the version recorded by T03).\n\n## `buildTrees.ts`\n- `materializeTree()` writes the owner file first, then creates a `0700` directory under `~/.smartflows/work/<repoId>/<runId>/` using `read-tree` and `checkout-index`. Use the `.owner-<runId>.json` format from `snapshots.ts`. Do not run `git worktree add`.\n- `captureTree()` stages a build directory into a private index with the real git directory and returns a tree SHA. It ignores any guest `.git`, honours ignore rules, and never follows symlinks out of the tree.\n- `cleanup()` is idempotent. Support per-run test roots.\n\n## Tests\nUse real temporary repositories. Prove that a hostile hook, `.gitattributes` filter and fsmonitor setting never create a sentinel file; the primary `HEAD`, index, stash and dirty files are unchanged; CAS detects a moved ref; a pruned tree can be rebuilt from its checkpoint; and trailers survive a round trip. Cover repos with no remote and with no commits."
+    },
+    {
+      "id": "T07",
+      "slug": "exact-diff-audit",
+      "title": "Exact path matcher and diff audit classes",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/diffAudit.ts",
+        "src/engine/implementation/diffAudit.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation/diffAudit.test.ts"
+      ],
+      "specMarkdown": "## Goal\nClassify each changed path with an exact matcher. Do not reuse `doOwnedPathsOverlap`, which is deliberately coarse.\n\n## Implementation\n- `matchPathGlob(pattern, path)`: anchored, case-sensitive, POSIX separators. Support literals, `?`, `*` within one segment, `**` across segments, braces, and a trailing `/` meaning the subtree. Normalize a leading `./`. Reject absolute patterns and `..`.\n- `parseRawDiff(bytes)`: parse `git diff --raw -z --no-renames` output, including modes and object IDs. A rename arrives as a delete plus an add.\n- `auditDiff({ entries, task, config, trackedHooksDir, readSymlinkTarget, acknowledgements })` puts each path in the first matching class:\n  1. **Forbidden:** `tasksDir`, any `.git` path segment, submodule mode `160000`, symlinks resolving outside the repository.\n  2. **Protected:** `PROTECTED_PATH_GLOBS` plus any tracked hooks directory. Allowed only with exact ownership **and** a recorded acknowledgement for that path and task.\n  3. **Owned:** matches `ownedPaths`.\n  4. **Hot:** matches `integration.hotFiles`; allowed and flagged for serial landing.\n  5. **Out of scope:** everything else.\n- Return a `DiffAuditResult` with class lists, `ok`, the pause reason (`scope-violation` or `protected-path`) and a deterministic repair message listing paths in sorted order.\n- Accept an explicit owned-path union for integration fix attempts.\n- Keep the module pure; the caller supplies diff bytes and symlink targets.\n\n## Tests\nTable tests for globs, paths with spaces and newlines, renames, deletes, mode changes, escaping and internal symlinks, submodules, and class precedence. Include a protected file that is owned but not acknowledged, an owned hot file, and `**/package.json` matching at the root and in subdirectories."
+    },
+    {
+      "id": "T08",
+      "slug": "records-and-state-evaluator",
+      "title": "Write-once record store and pure implementation state evaluator",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/records.ts",
+        "src/engine/implementation/records.test.ts",
+        "src/engine/implementation/state.ts",
+        "src/engine/implementation/state.test.ts",
+        "src/engine/implementation/render.ts",
+        "src/engine/gitPolicy.ts",
+        "src/engine/gitPolicy.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation/records.test.ts src/engine/implementation/state.test.ts src/engine/gitPolicy.test.ts"
+      ],
+      "specMarkdown": "## Goal\nDurable state is records plus git objects, and status is always derived (*Canonical artifacts and derived state*).\n\n## `records.ts`\n- Layout under `tasks/<slug>/data/04-implementation/` exactly as in the plan, for runs, tasks, `W<N>`, escalations and decisions.\n- Allocate the next number under `withTaskLock` and create files exclusively. Writing an existing record is an error, never an overwrite.\n- `index.json` lists records with hashes. If it is missing or stale, rebuild it by scanning. The manifest holds only the pointer.\n- Skip and report corrupt records instead of crashing; never treat one as a pass.\n- `redactAndBound(text)` removes credential-looking values and caps the tail before persistence. Full logs go to `.smartflows/logs/`.\n- Read/write a stop request file in the gitignored `.smartflows/` directory.\n\n## `state.ts`\nPure `evaluateImplementationState({ graph, records, gitFacts, config, leases })`:\n- A task is landed only if a landing record exists, its `taskSpecSha256` matches the current node, and its commit is an ancestor of the integration tip. Never require equal base SHAs.\n- Gate validity compares `codeTreeSha`, graph SHA and config hash. A pass is never inferred from a different tree.\n- Derive per-task and per-wave status, the lowest open wave, ready tasks, review pass status, open escalations and `readyToMerge`. A changed tip after human commits invalidates the final gates.\n- Pause reason comes from the run-end record. No run-end and no live lease means `interrupted`.\n- An escalation is active only while the master SHA equals the one it recorded and no dismissal exists.\n\n## Rendering and git policy\n- `render.ts` produces a deterministic, escaped `04-implementation.md`.\n- Lean PR mode in `gitPolicy.ts` also ignores attempt records (builds, checks, reviews, ledgers) but keeps runs, landings, escalations and decisions.\n\n## Tests\nConcurrent allocation, index rebuild, corruption, stale spec hash, wave-only graph changes keeping tasks landed, artifact commits moving the tip, each pause reason, and unchanged standard-mode ignore content."
+    },
+    {
+      "id": "T09",
+      "slug": "sandbox-registry-basic-drivers",
+      "title": "Sandbox registry, selection, ownership and fake/unsafe/unavailable drivers",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "ownedPaths": [
+        "src/sandbox/select.ts",
+        "src/sandbox/select.test.ts",
+        "src/sandbox/registry.ts",
+        "src/sandbox/registry.test.ts",
+        "src/sandbox/ownership.ts",
+        "src/sandbox/ownership.test.ts",
+        "src/sandbox/process.ts",
+        "src/sandbox/drivers/fake.ts",
+        "src/sandbox/drivers/unsafeLocal.ts",
+        "src/sandbox/drivers/unavailable.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/sandbox/select.test.ts src/sandbox/registry.test.ts src/sandbox/ownership.test.ts"
+      ],
+      "specMarkdown": "## Goal\nProvide everything drivers share, plus the zero-token fake driver used by all engine tests.\n\n## Implementation\n- `registry.ts`: `SandboxRegistry` built from injected driver factories, with probing, `open()`, `reapOrphans()` and a limiter for `sandbox.maxConcurrent`. T26 later registers Docker and Tart.\n- `select.ts`: `auto` tries Tart then Docker on macOS, and Docker on Linux. It never selects `fake` or `unsafe-local`. An unavailable backend yields `sandbox-unavailable` with a remediation hint.\n- `unsafe-local` needs both `allowUnsafeLocal: true` and the explicit `--sandbox unsafe-local` override. It emits a persistent warning and marks results unsandboxed.\n- `unavailable.ts`: Bubblewrap and RelayRunner are detected where possible, but `open()` fails with a pointer to the docs.\n- `ownership.ts`: write an owner record with PID and process start time **before** a resource is created, remove it after teardown, and list orphans with `isProcessOwnerAlive`. Records live under the SmartFlows home directory with private permissions. Provide the `smartflows.managed` label set and `sf-` name builder.\n- `process.ts`: a small argument-array process runner with stdin, streaming output, size caps, timeout, abort and process-group kill. Drivers use it, and tests can inject a replacement.\n- `fake.ts`: scriptable sessions that can edit the tree, return check or hook results, block until released, simulate timeout, out-of-memory and teardown failure, and record every spec. It never runs commands from a tree.\n- `close()` is idempotent in every driver. The registry closes sessions after failure, abort and timeout, and reports the resource name if teardown fails.\n\n## Tests\nSelection table by platform and readiness, both unsafe opt-ins, concurrency cap, owner-record ordering, live owners left alone, dead owners reaped, and abort cleanup."
+    },
+    {
+      "id": "T10",
+      "slug": "pairing-rubrics-prompts",
+      "title": "Generalized reviewer pairing, code rubrics and implementation prompts",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "ownedPaths": [
+        "src/engine/pairing.ts",
+        "src/engine/pairing.implementation.test.ts",
+        "src/engine/rubrics.ts",
+        "src/engine/implementation/prompts.ts",
+        "src/engine/implementation/prompts.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/pairing.implementation.test.ts src/engine/implementation/prompts.test.ts src/engine/engine.test.ts"
+      ],
+      "specMarkdown": "## Goal\nReuse pairing for any author agent, and centralize the text sent to builders, reviewers and the decomposer.\n\n## Pairing\n- Extract `selectPassReviewers({ pass, authorAgentId, authorFamily, config, detections, context })` from `selectMasterPassReviewers`. Keep the old function as a wrapper with identical results and messages.\n- The author is the agent that **actually** built the code, including after a fallback.\n- If no cross-family reviewer exists, use another CLI in the same family and return `sameFamilyWarning`. If none exists, throw a typed error that maps to `agent-unavailable`. Never select the builder.\n- Apply the same exclusion to a reviewer's fallback agent.\n\n## Rubrics\n- Add `builtin:code-review` and `builtin:integration-review`. Both require `code_location` anchors and approval only with zero `BLOCKER` or `MAJOR` findings.\n- `builtin:security` must read sensibly for code as well as plans. Do not weaken its plan instructions.\n- Update `buildSplitTaskGraphPrompt`: do not list configured hot files in `ownedPaths` merely because a task adds a dependency; a task whose main purpose is that file should still own it. Accept the hot-file list as an optional parameter.\n- Add `buildAmendSplitPrompt` with the current graph, landed task IDs, and instructions to return only changed, added and removed unlanded nodes plus unchanged IDs. Changes to landed work must become follow-up tasks.\n\n## `prompts.ts`\nBuild bounded prompts for the initial build, scope repair, check or hook repair (exact command, exit code, output tail), review revision, integration fix, code review and integration review. Passes after the first include the diff since pass 1 approved. Point builders at the read-only context mount and the report schema. Fence and label command output and diffs as untrusted data.\n\n## Tests\nMaster pairing is unchanged, fallback author families are avoided, same-family warning, unavailable error, and prompt content and truncation."
+    },
+    {
+      "id": "T11",
+      "slug": "frozen-graph-amend-splice",
+      "title": "Frozen graph normalization and amend-mode splice",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "ownedPaths": [
+        "src/engine/taskGraph.ts",
+        "src/engine/taskGraph.frozen.test.ts",
+        "src/engine/implementation/amendSplit.ts",
+        "src/engine/implementation/amendSplit.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/taskGraph.frozen.test.ts src/engine/implementation/amendSplit.test.ts src/engine/engine.test.ts"
+      ],
+      "specMarkdown": "## Goal\nRe-splitting after work has landed must never alter landed nodes (*Amend mode*).\n\n## `taskGraph.ts`\n- `validateAndNormalizeTaskGraph(rawTasks, opts?: { frozenTaskIds?: ReadonlySet<string> })`. Without the option, output is identical to today.\n- Frozen nodes are never rewritten: no wave, dependency or field change, and no overlap edge added to them.\n- New and changed nodes are placed after the last landed wave. A new shared-contract node goes into the first new wave, and later unlanded nodes depend on it. It must not become a dependency of a frozen node or be forced into Wave 0.\n- Unlanded nodes that overlap each other are still serialized. Overlap with a frozen node needs no edge because that work already landed.\n- Throw if a frozen node depends on an unknown or unlanded node, or if a cycle exists.\n\n## `amendSplit.ts`\nPure `applyAmendSplit({ currentGraph, landedTaskIds, payload })`:\n- Splice landed and unchanged nodes back byte for byte (deep-equal including key values), and merge changed and added nodes.\n- Reject a payload that changes, removes or redefines a landed node, reuses its ID, omits an unlanded node without classifying it, classifies one twice, or removes a node that others still need.\n- Return the normalized graph plus a summary of changed, added, removed and kept IDs, and which checkpoints became stale because the spec hash changed.\n- Error messages must be specific enough for one decomposer retry.\n\n## Tests\nOriginal behaviour, a decomposer that rewords every task, a new contract after landed Wave 0, follow-up tasks touching landed paths, missing classification, ID reuse, and cycles."
+    },
+    {
+      "id": "T12",
+      "slug": "credential-bridge",
+      "title": "Subscription credential bridge",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "ownedPaths": [
+        "src/sandbox/authBridge.ts",
+        "src/sandbox/authBridge.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/sandbox/authBridge.test.ts"
+      ],
+      "specMarkdown": "## Goal\nPrepare the one vendor login a builder or reviewer needs, without exposing anything else (*Credential bridge*).\n\n## Implementation\nImplement `CredentialBridge` with injectable home directory, environment, platform and clock. For the selected provider it returns an in-memory payload of guest-relative files and runner process environment, or a typed unavailable result with remediation text.\n\n| Provider | Rule |\n|---|---|\n| Claude Code on Linux | Only `~/.claude/.credentials.json`, never the whole directory |\n| Claude Code on macOS | Only a user-supplied `CLAUDE_CODE_OAUTH_TOKEN`. Never read the Keychain |\n| Codex | `$CODEX_HOME/auth.json`; refuse it if it contains an API key |\n| OpenCode | Copy only the auth entry for the selected subscription; refuse API-key entries. Built-in free models may need no credentials |\n| Antigravity | Available only if T03 confirmed exact files; otherwise unavailable for building |\n\n- Remove refresh tokens where the format allows and the CLI still works according to the T03 report.\n- Require the access token to outlast the step timeout when an expiry is known. Otherwise report the login as expired or too short.\n- Provide `restage()` for the single retry after an in-guest login expiry.\n- Provide the guest environment allowlist. Never forward `*_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN`, `AWS_*`, `SSH_AUTH_SOCK`, `~/.ssh` or `~/.aws`.\n- Payloads are delivered on stdin. Never write them to a host file, argument, log or error message, and give the payload type a redacting `toJSON` and inspect output.\n- Reject symlinked credential files that resolve outside the expected directory. Nothing is ever written back.\n- Export per-provider vendor endpoint allowlists for the build and review phases.\n\n## Tests\nUse synthetic credentials only. Cover poisoned environments, API-key files, OpenCode filtering, short expiry, missing files, macOS behaviour, redaction in logs and errors, and unchanged source files."
+    },
+    {
+      "id": "T13",
+      "slug": "egress-proxy",
+      "title": "Allowlisting egress proxy",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "ownedPaths": [
+        "src/sandbox/egressProxy.ts",
+        "src/sandbox/egressProxy.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/sandbox/egressProxy.test.ts"
+      ],
+      "specMarkdown": "## Goal\nA small `CONNECT` proxy that is the guest's only route out in networked phases (*Enforced network egress*).\n\n## Implementation\n- `startEgressProxy({ bindHost, port, allowedHosts, sessionToken, resolver, limits, signal })` returns an `EgressProxyHandle` with address, proxy URL and idempotent `close()`.\n- Accept only `CONNECT host:443` by default. Reject plain HTTP proxy requests and other ports unless an allowlist entry names the port.\n- Match host names exactly, with an explicit `*.example.com` form for subdomains. Normalize case and trailing dots. Reject IP literals, user info and malformed authorities.\n- Resolve DNS in the proxy. Reject the connection if any selected address is private, loopback, link-local, multicast, unspecified, carrier-grade NAT or an IPv4-mapped equivalent. Connect to the validated address, so a second lookup cannot change it.\n- Require the per-session token through `Proxy-Authorization`, compared in constant time.\n- Do not intercept TLS. Log only host, verdict and byte counts, never tokens.\n- Cap header size, handshake time, idle time and concurrent connections.\n- The file must also run standalone for the Docker sidecar: a `main` entry that reads its configuration, including the token, from stdin. Use Node built-ins only, so no dependency install is needed.\n\n## Tests\nUse local sockets and an injected resolver. Cover allowed and denied hosts, wildcard edges, missing and wrong tokens, rebinding to private addresses, IPv6 forms, oversized headers, timeouts, abort, and closing active tunnels. The test path that permits a loopback upstream must be an explicit internal test option, off by default."
+    },
+    {
+      "id": "T14",
+      "slug": "web-implementation-models",
+      "title": "Web API client and pure UI models for implementation",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03"
+      ],
+      "ownedPaths": [
+        "web/src/api.ts",
+        "web/src/model/taskPresentation.ts",
+        "web/src/model/taskPresentation.test.ts",
+        "web/src/model/findings.ts",
+        "web/src/model/findings.test.ts",
+        "web/src/model/implementationModel.ts",
+        "web/src/model/implementationModel.test.ts",
+        "web/src/model/settingsModel.ts",
+        "web/src/model/settingsModel.test.ts",
+        "web/src/state/liveEvents.ts",
+        "web/src/state/liveEvents.test.ts",
+        "web/src/lib/router.ts",
+        "web/src/lib/router.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run web/src/model web/src/state web/src/lib"
+      ],
+      "specMarkdown": "## Goal\nPut all browser-side logic in pure, tested modules before components change. Import only types from `wireTypes.ts` on the shared side, plus existing browser-safe schema imports.\n\n## API client\n- Optional `implementation` on the task state DTO.\n- Preview actions `implement` and `check`, with `wave`, `taskId` and `builder` inputs.\n- `fetchImplementation(slug)` for `GET /api/tasks/:slug/implementation`, and `fetchImplementationDiff(slug, taskId)` for `/implementation/diff?task=T01`, including its truncated flag.\n- Task actions keep using `triggerTaskAction`.\n\n## Presentation\n- Add the `implement` stage after `approved`. Show it only when implementation is enabled or records exist, so planning-only tasks keep exactly today's five stages.\n- `deriveNextAction()` covers all four badges. `IMPLEMENTING` means watch live. A pause gets a reason-specific title and one primary action. `PLAN_INVALIDATED` leads to **Revise Master Plan**. `READY_TO_MERGE` shows merge instructions. A completed split offers starting the build only when implementation is enabled.\n- An `implement` lease must win over the generic in-flight branch. CONFLICT and clarification precedence stay as they are.\n- Provide plain-language labels for every pause reason through an exhaustive `Record`.\n\n## Other models\n- `findings.ts`: `plan_invalidated` gets its own bucket and filter, `rejected_false_positive` is matched explicitly, and unknown values count as open rather than rejected. Carry an optional `file:line` anchor.\n- `implementationModel.ts`: map wire state to Wave Board cards with one status, audit and check results, pass badges, one primary action and menu actions.\n- `settingsModel.ts`: get, set and reset implementation slots with whole-slot semantics; include builder, override and reviewer IDs in agent references.\n- `liveEvents.ts`: bind `implementation-updated` and trigger the coalesced refetch.\n- Router: add the `implementation` settings tab.\n\n## Tests\nEvery badge and reason, unchanged planning-only steppers, finding buckets, board action rules, slot editing, event refetch and tab routing."
+    },
+    {
+      "id": "T15",
+      "slug": "snapshot-ref-option",
+      "title": "Planning snapshots from an integration tip with protected-path restoration",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T06"
+      ],
+      "ownedPaths": [
+        "src/engine/snapshots.ts",
+        "src/engine/snapshots.ref.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/snapshots.ref.test.ts src/engine/engine.test.ts src/engine/worktreeFacade.test.ts"
+      ],
+      "specMarkdown": "## Goal\nRevision and amend runs must see code that has landed, without letting built files steer the host-side planner.\n\n## Implementation\n- Add an optional `source` to `CreateScrubbedSnapshotOptions`: `{ commit, restoreFrom, protectedGlobs }`.\n- Without `source`, behaviour stays exactly as it is, including the `git worktree add` route and dirty overlay.\n- With `source`:\n  - materialize the commit using the hardened helpers from T06, so hooks, filters and fsmonitor never run;\n  - ignore the dirty overlay;\n  - replace every protected path with its version from `restoreFrom` (the run's base commit), and delete protected paths that did not exist there;\n  - apply the usual `tasksDir` scrubbing and copy only authorized task artifacts from the primary task directory;\n  - keep the same owner-file, `0700` and cleanup contract, removing the directory without `git worktree remove`.\n- Match protected paths against `PROTECTED_PATH_GLOBS` and any tracked hooks directory passed by the caller. Use the exact matcher via an injected `matches(path)` function rather than importing T07 internals.\n- Never follow symlinks while restoring. Replace a symlink at a protected path with the base object.\n- Fail with a clear message if either commit cannot be resolved.\n\n## Tests\nWith a real repository whose integration branch adds `.claude/settings.json`, edits `AGENTS.md`, adds a hostile `.gitattributes` and changes source files, prove that source changes are visible, protected paths match the base, no sentinel is created, the primary checkout is untouched, and cleanup is complete. Existing snapshot behaviour must be unchanged."
+    },
+    {
+      "id": "T16",
+      "slug": "guest-runner-sandboxed-provider",
+      "title": "Guest runner bundle and host SandboxedProvider",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T09"
+      ],
+      "ownedPaths": [
+        "src/sandbox/guest/runner.ts",
+        "src/sandbox/guest/runner.test.ts",
+        "src/sandbox/guest/repository.ts",
+        "src/sandbox/sandboxedProvider.ts",
+        "src/sandbox/sandboxedProvider.test.ts",
+        "tsup.config.ts",
+        "package.json"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/sandbox/guest/runner.test.ts src/sandbox/sandboxedProvider.test.ts",
+        "pnpm build:node"
+      ],
+      "specMarkdown": "## Goal\nRun unmodified vendor CLIs through `cli-agents` inside the guest, while the host still uses `RunQueue` and the normal event path.\n\n## Guest runner\n- Read one protocol request from stdin, place credential files in the memory-backed guest home, then remove the request from memory where practical.\n- Create the synthetic repository: one root commit whose tree equals the task base, no remote, no parent and no host path. Assert `HEAD^{tree}` equals the expected SHA before the phase starts. Put this in `repository.ts` so hooks and setup can reuse it.\n- Support operations: run an agent request, prepare the repository, and perform a real `git commit` with repository hooks active.\n- Use `CliAgentRegistry` from `cli-agents` in the guest. Emit `CliEvent` frames and one final result on stdout; send diagnostics to stderr.\n- Apply the environment allowlist again. Forward termination to the CLI process group.\n\n## Host provider\n- `SandboxedProvider` implements `CliAgentProvider` for a real provider ID, wrapping an injected session opener and `CredentialBridge`. Register it in a run-specific `CliAgentRegistry` built with constructor overrides.\n- Detection is delegated to the host registry, with bridge availability merged in.\n- `run()` opens the correct phase session, sends the request over stdin, streams events, honours abort and timeout, and always closes the session.\n- `validateOutput` is a function and cannot cross the boundary: send `jsonSchema`, then validate again on the host. Treat all guest output as untrusted.\n- Preserve error codes, especially `quota-exceeded` and `provider-not-authenticated`, and restage credentials once on login expiry.\n- If T03 chose the output-mount fallback for structured write results, implement it here.\n\n## Packaging\n- `tsup.config.ts`: separate self-contained entries for the guest runner and proxy, bundling their dependencies without type declarations. Keep existing entry outputs.\n- `package.json`: add `contrib/sandbox` to `files` and the script `smoke:sandbox` (`tsx scripts/sandbox-smoke.ts`, delivered by T37). Add no new dependencies.\n\n## Tests\nFake provider and session: event streaming, host revalidation, malformed frames, cancellation, timeout, restage once, secret absence from specs, clean guest `git status`, and base tree mismatch."
+    },
+    {
+      "id": "T17",
+      "slug": "setup-cache-checks",
+      "title": "Worktree setup, dependency cache and deterministic checks",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T06",
+        "T07",
+        "T08",
+        "T09"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/setup.ts",
+        "src/engine/implementation/setup.test.ts",
+        "src/engine/implementation/checks.ts",
+        "src/engine/implementation/checks.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation/setup.test.ts src/engine/implementation/checks.test.ts"
+      ],
+      "specMarkdown": "## Goal\nProduce trustworthy zero-token gate results on the captured tree.\n\n## `setup.ts`\n- Run `worktreeSetupCmd` in a setup session with `setupAllowedHosts`, no credentials and `setup.timeoutMinutes`.\n- Cache `cachePaths` by a hash of the setup command, key-file contents, image digest and architecture.\n- Write the shared cache only from a tree with no builder changes. If the builder changed a key file, use a task-private cache.\n- When a key file changed and `lockfileCmd` is set, run it in a credential-free setup session and return a signal that the tree must be captured and audited again before setup re-runs.\n- Populate caches atomically, reject cached symlinks that escape the cache, and give each session its own copy or a read-only view so checks cannot poison it. Provide size reporting and eviction for `sandbox prune`.\n\n## `checks.ts`\n- Combine `implementation.checks` and the node's `verifyCommands[]`, removing exact duplicates and keeping order.\n- Materialize a clean copy of the captured tree with only the dependency cache added. Never run in the build directory, so ignored or leftover files cannot cause a false pass.\n- Run in a session with no network, no credentials and `checkTimeoutMinutes`. Verify commands are shell strings and run through a shell only inside the guest.\n- Write a check record bound to tree, `codeTreeSha`, graph SHA, config hash and image digest. Record every run, including flaky repeats.\n- Separate failures from timeouts and out-of-memory kills (`resource-limit`). Provide a normalized failure fingerprint so the caller can detect the same failure twice in a row.\n- `runBaselineChecks()` runs the configured checks once on the base tree and yields `baseline-red` on failure.\n- Expose the target resolver for `smartflows check`: the integration tip for landed tasks, the latest checkpoint otherwise.\n\n## Tests\nWith the fake driver: phase specs, ignored-file false pass, cache isolation, lockfile re-capture signal, timeout and out-of-memory typing, stable fingerprints, dedupe, and no command run on the host."
+    },
+    {
+      "id": "T18",
+      "slug": "hook-discovery-routing",
+      "title": "Git hook discovery and routing",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T06",
+        "T09"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/hooks.ts",
+        "src/engine/implementation/hooks.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation/hooks.test.ts"
+      ],
+      "specMarkdown": "## Goal\nHonour project and company hooks without running builder code on the host (*Git hook routing*). `--no-verify` is never used.\n\n## Implementation\n- `discoverHooks()` finds the single effective hooks location and its config scope, using `git config --show-origin --show-scope`. Handle the default `.git/hooks`, a local or worktree `core.hooksPath`, a tracked directory such as `.husky`, and global or system scope. Expand `~` and relative paths as git does.\n- Return the tracked hooks directory so the diff audit can protect it.\n- **Repository scope:** run in a sandbox hooks session against the guest repository. For untracked `.git/hooks`, copy only the hook files into the guest as read-only input.\n- **Global or system scope outside the repository:** run on the host from an empty working directory with an explicit git directory and private index. Verify the resolved path is outside the repository and every build tree; otherwise treat it as repository scope.\n- Operations:\n  - `runCommitHooks()` performs a real guest `git commit`, then returns the resulting tree, any changed message (validated and size-capped) and output. If files changed, tell the caller to capture and audit again.\n  - `runArtifactCommitHooks()` for `tasks/<slug>/` commits.\n  - `runPrePushHooks({ commitSha, remote, ref })`, which supplies git's normal arguments and stdin and records the pass against the exact SHA.\n- Hooks have no network unless `hookAllowedHosts` is set, and never receive credentials.\n- Map a failure to `hook-blocked` with output and guidance on image extension or `hookAllowedHosts`. Timeouts and out-of-memory kills map to `resource-limit`.\n\n## Tests\nReal repositories and the fake driver. Prove that repository hooks go only to the sandbox, a global hook runs on the host and cannot see builder files, a tracked directory is reported, a hostile hook creates no host sentinel, a reformatting hook signals re-audit, an oversized message is rejected, and a networked `pre-push` fails clearly."
+    },
+    {
+      "id": "T19",
+      "slug": "plan-invalidated-escalation",
+      "title": "PLAN_INVALIDATED escalation lifecycle",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T08"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/escalation.ts",
+        "src/engine/implementation/escalation.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation/escalation.test.ts"
+      ],
+      "specMarkdown": "## Goal\nTurn a builder report or ledger entry into a durable escalation that a human can resolve or dismiss.\n\n## Implementation\n- `raiseEscalation()` writes `E<NN>.json` with task ID, finding IDs, evidence, affected plan headings, proposed plan delta, current master SHA and source build or review. Bound and redact all agent-supplied text.\n- Validate affected headings with `parseMarkdownHeadings` and `findMatchingMasterHeading`. Keep unknown headings but mark them unresolved.\n- Deduplicate the same task and finding set raised against the same master SHA. Two different tasks escalating together produce two records.\n- `listOpenEscalations()` uses the T08 evaluator's rule: open while the master SHA is unchanged and no dismissal exists. One plan revision can therefore resolve several escalations.\n- `renderEscalationNote()` produces the human note text that the facade will save with `addHumanNote` and pass to `runMaster({ noteIds })`. Include all open escalations.\n- `dismissEscalation({ id, rationale, by })` requires at least 20 non-whitespace-trimmed characters, writes a decision record, and marks the related findings as reopened so they need a normal resolution.\n- Refuse to dismiss an unknown, already dismissed or already superseded escalation.\n- The scheduler, not this module, stops new work. Export a small predicate it can use for that.\n\n## Tests\nCreation, redaction, unknown headings, deduplication, two concurrent escalations, resolution by a changed master SHA, short rationale, double dismissal, and reopened finding IDs passed in the shape `computeActiveCodeFindings()` expects."
+    },
+    {
+      "id": "T20",
+      "slug": "task-state-badges",
+      "title": "Integrate implementation state into task badges and run steps",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T08"
+      ],
+      "ownedPaths": [
+        "src/engine/state.ts",
+        "src/engine/state.implementation.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/state.implementation.test.ts src/engine/engine.test.ts src/schemas/wireTypes.test.ts"
+      ],
+      "specMarkdown": "## Goal\n`evaluateTaskState` accepts the implementation result as an optional input and derives the four new badges.\n\n## Implementation\n- Add optional `implementation?: ImplementationState` to the parameters and expose the wire-safe form on `EvaluatedTaskState`. When absent, output is unchanged apart from the missing optional field.\n- Badge order:\n  1. `COMPLETED` / `CANCELLED` resolution, as today.\n  2. `IMPLEMENTING` when a live `implement` lease exists. It takes precedence over `RUNNING`.\n  3. `RUNNING` for other in-flight commands, as today.\n  4. `CONFLICT` and `NEEDS_CLARIFICATION`, as today.\n  5. `PLAN_INVALIDATED` when an escalation is open against the unchanged master SHA.\n  6. When the plan is approved and the split is current: `READY_TO_MERGE` if all waves and final reviews verify the current code tree; `IMPLEMENTATION_PAUSED` with its reason if runs exist and work remains; otherwise `SPLIT_COMPLETE`.\n  7. All other badges, as today. Once the plan is edited, normal master badges therefore take over.\n- A `check` lease on its own shows `RUNNING`.\n- Add `canImplement`: requires implementation enabled, a current split, approval status exactly `APPROVED` on the current master SHA, and no conflict, resolution or open escalation. `APPROVED_AUTO` is always refused, even with `allowAutoApproveForSplit`.\n- Extend `nextRunStep` with `{ action: 'implement' }` when `canImplement` is true and work remains and the current state is not a human pause. `READY_TO_MERGE` is done. Pauses carry their reason. Planning-only configurations still end at the split.\n\n## Tests\nEvery precedence pair involving a new badge, planning-only equality with prior output, `APPROVED_AUTO` refusal, interrupted runs, plan edits after escalation, and re-split with remaining work."
+    },
+    {
+      "id": "T21",
+      "slug": "docker-driver",
+      "title": "Docker sandbox driver and image recipe",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T09",
+        "T12",
+        "T13"
+      ],
+      "ownedPaths": [
+        "src/sandbox/drivers/docker.ts",
+        "src/sandbox/drivers/docker.test.ts",
+        "contrib/sandbox/Dockerfile",
+        "contrib/sandbox/install-toolchain.sh",
+        "contrib/sandbox/docker-README.md"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/sandbox/drivers/docker.test.ts",
+        "sh -n contrib/sandbox/install-toolchain.sh"
+      ],
+      "specMarkdown": "## Goal\nA hardened Docker backend for Linux and macOS (*Sandbox drivers*, *Enforced network egress*).\n\n## Driver\n- Use argument arrays through `src/sandbox/process.ts`.\n- Container flags: non-root user, `--cap-drop=ALL`, `no-new-privileges`, read-only root filesystem, PID, CPU and memory caps, tmpfs for the guest home and temp directories, an init process, and the managed, run and session labels. Never mount the Docker socket, the host `.git`, the home directory or another build tree.\n- Mount only the phase tree (read-only for review), explicit read-only context mounts, and the bundled guest runner read-only. Use long-form mount syntax and reject paths that would break it.\n- Setup, build, review and hooks with allowed hosts: place the container on a per-session internal network whose only other member is the proxy sidecar. The sidecar alone also joins an outbound network. Pass the proxy token over stdin to the sidecar and to the runner's request.\n- Checks and default hooks use `--network=none`. Loopback still works.\n- Write the owner record before creating each container, network or proxy.\n- Abort, timeout and `close()` force-remove the container, sidecar and network. Killing the client process alone is not enough.\n- Detect out-of-memory from container state. Map file ownership so host files remain readable and owned by the user.\n- `probe()` reports daemon access, image presence, digest and architecture. `buildImage()` supports `sandbox build`. `reapOrphans()` uses labels and owner records.\n\n## Recipe\n`install-toolchain.sh` is shared with Tart: Node 22, pnpm, git, common build tools and the vendor CLIs with pinned versions, installed from official sources. No credentials enter the image.\n\n## Tests\nExact arguments for each phase, no secrets in arguments or environment, owner-before-create ordering, cleanup on every exit path, out-of-memory mapping, orphan reaping, and daemon absence. Tests must not need Docker."
+    },
+    {
+      "id": "T22",
+      "slug": "tart-driver",
+      "title": "Tart Linux guest driver and recipe",
+      "wave": 3,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T09",
+        "T12",
+        "T13",
+        "T21"
+      ],
+      "ownedPaths": [
+        "src/sandbox/drivers/tart.ts",
+        "src/sandbox/drivers/tart.test.ts",
+        "contrib/sandbox/tart/smartflows.pkr.hcl",
+        "contrib/sandbox/tart/provision.sh",
+        "contrib/sandbox/tart/session-start.sh",
+        "contrib/sandbox/tart-README.md"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/sandbox/drivers/tart.test.ts",
+        "sh -n contrib/sandbox/tart/provision.sh",
+        "sh -n contrib/sandbox/tart/session-start.sh"
+      ],
+      "specMarkdown": "## Goal\nAn ephemeral Tart **Linux** guest that shares Docker's toolchain recipe. Read `docs/dev-guide/sandbox-assumptions.json` first and use its recorded fallbacks.\n\n## Driver\n- Clone the base image to an `sf-` name after writing the owner record. Apply CPU and memory caps, start headless, wait for `tart-guest-agent`, then run commands with streamed `tart exec`.\n- Mount only the phase tree, read-only context and the guest runner over VirtioFS. Review trees are read-only.\n- Use host-only networking. Bind the egress proxy to the VM gateway address on a per-session port.\n- `session-start.sh` runs as root once: remap `builder` to the host UID and GID, mount a memory-backed home, apply the firewall, then drop privileges. `builder` has no `sudo`.\n- Firewall: networked phases allow only the proxy address and port. Networkless phases start no proxy and drop all non-loopback traffic. If the firewall cannot be confirmed, refuse to run the phase.\n- If T03 or `probe()` shows ownership remapping is unreliable, copy the tree to the guest disk and stream results back as a validated archive. Reject absolute paths, `..`, devices and escaping links.\n- Abort, timeout and `close()` stop and delete the clone, retrying once and reporting the name on failure. The base image is never modified.\n- `probe()` checks platform, minimum version, image presence and guest agent readiness. `reapOrphans()` deletes only `sf-` clones with a dead owner record.\n\n## Recipe\nPacker template and provisioning script that reuse `contrib/sandbox/install-toolchain.sh`, install the guest agent, create `builder`, and leave no credentials. Document that custom macOS guest images are possible but untested.\n\n## Tests\nExact arguments, startup ordering, firewall failure closing the session, read-only review mounts, malicious archives, cleanup on all exits, live clones left alone, and no secrets in arguments. Tests must not need Tart."
+    },
+    {
+      "id": "T23",
+      "slug": "write-mode-builder",
+      "title": "Write-mode builder invoker with safe fallback",
+      "wave": 3,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T06",
+        "T08",
+        "T10",
+        "T16"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/builder.ts",
+        "src/engine/implementation/builder.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation/builder.test.ts"
+      ],
+      "specMarkdown": "## Goal\nRun one build, repair, revision or integration-fix attempt. `SmartFlowsEngine.invokeCliAgent` stays read-only and is not used here.\n\n## Implementation\n- Resolve the builder in this order: explicit `--builder`, `perTask`, `perWave`, `builder.agent`. Resolve callability through `resolveCallableAgentId`, including sandbox login availability.\n- Materialize the starting tree, then prepare a read-only context mount outside the repository with the task spec, approved plan, human notes, prior failures and the current ledger.\n- Run with `mode: 'write'` through `RunQueue` and the run-specific `CliAgentRegistry` from T16. Refuse to run if the provider is not a `SandboxedProvider`, except in the separately marked `unsafe-local` mode.\n- On `quota-exceeded` or `provider-not-authenticated`, discard the working directory and rebuild it from the attempt's starting tree before trying the next fallback. Never let a second agent inherit partial edits.\n- Validate the final `BuilderReport`. Host validation is authoritative.\n- Capture the tree, create the checkpoint ref before writing the build record, and record the cause, the actual agent and family, base and tree SHAs, `codeTreeSha` and the report. Capture partial work after a timeout as a checkpoint, but mark the attempt failed.\n- If nothing changed, return a no-op outcome with `noChangeReason`; the task runner decides whether it is acceptable.\n- Emit the existing live agent events with command `implement`, and write logs to `.smartflows/logs/`.\n- Always clean up the build tree and session. Map no available agent to `agent-unavailable` and user abort to `stopped`.\n\n## Tests\nOverride precedence, tree reset between agents, actual builder recorded, checkpoint before record, refusal of an unsandboxed provider, invalid report, no change, timeout, abort, cleanup, and the primary checkout unchanged."
+    },
+    {
+      "id": "T24",
+      "slug": "code-review-passes",
+      "title": "Ordered code and integration review passes",
+      "wave": 3,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T04",
+        "T06",
+        "T08",
+        "T10",
+        "T16"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/codeReview.ts",
+        "src/engine/implementation/codeReview.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation/codeReview.test.ts"
+      ],
+      "specMarkdown": "## Goal\nForward-only, cross-family, read-only review with strict finding accounting. Used for task passes and wave integration passes.\n\n## Implementation\n- `runReviewPass()` reviews one pass on one exact tree. The task runner drives the revise loop, so this module never edits code.\n- Materialize the review tree with protected agent config restored from the run's base commit, so a builder cannot steer its reviewer. The supplied diff still shows the change.\n- Run in a read-only review session with `mode: 'read-only'`. Provide the task spec, plan, notes, check results, ledger and exact diff as a read-only mount. Passes after the first also get the diff since pass 1 approved.\n- Choose reviewers with `selectPassReviewers`, using the family of the agent that actually built the code. Record the actual reviewer, and re-check self-review after a fallback.\n- With several reviewers, assign stable IDs and approve only if every required reviewer approves.\n- The engine computes approval: the reviewer's verdict **and** zero open `BLOCKER` or `MAJOR` findings.\n- Namespace finding IDs by task, build and pass. Require `code_location` anchors. If a cited file or line does not exist, keep the finding and mark its anchor unresolved.\n- `verifyCodeLedger()` builds the tree and deletion sets from T06, calls the strict verifier, and writes the tree-bound ledger record. Violations are returned for a bounded retry.\n- `nextPassToRun()` is forward-only: resume at the first pass without a valid approval. A revision made in pass *k* keeps approvals of passes before *k* and re-runs pass *k*.\n- Write review JSON plus escaped Markdown. Return `review-blocked`, `plan_invalidated` or `agent-unavailable` outcomes in typed form.\n- Integration mode takes the wave's task set and integration tip, and emits `integration_finding` entries.\n\n## Tests\nForward-only order, self-review prevention after fallback, engine-computed approval, poisoned agent config, bad anchors, multi-reviewer approval, plan resolutions rejected, diff-since-pass-1 content, and session cleanup."
+    },
+    {
+      "id": "T25",
+      "slug": "serialized-landing",
+      "title": "Serialized landing, rebase re-checks and crash recovery",
+      "wave": 3,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T06",
+        "T07",
+        "T08",
+        "T17",
+        "T18"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/landing.ts",
+        "src/engine/implementation/landing.test.ts",
+        "src/engine/implementation/integrationBranch.ts",
+        "src/engine/implementation/integrationBranch.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation/landing.test.ts src/engine/implementation/integrationBranch.test.ts"
+      ],
+      "specMarkdown": "## Goal\nAdvance the integration branch safely, once per task, in both local and GitHub mode.\n\n## `integrationBranch.ts`\n- Local tasks use `<branchPrefix><slug>`. GitHub tasks use the indexed branch from `readIndex`. Never add an index entry for a local task.\n- Record the base once: the primary checkout's committed `HEAD`, or the indexed tip. Refuse a repository with no commits.\n- Stop if a local branch exists without a matching run record, or if the branch is checked out somewhere SmartFlows does not own. Never reset a branch.\n- Export a cross-process, per-slug landing mutex with dead-owner recovery. T33 shares it.\n- GitHub mode: check `isRebaseOrMergeInProgress` and that nothing outside `tasksDir` is dirty, then fast-forward the worktree with hooks disabled and refresh its index.\n\n## `landing.ts`\n1. Under the mutex, re-read approval, graph SHA and stop requests using `task.lock`. A change yields `approval-changed`. Do not hold `task.lock` during long checks.\n2. If the tip equals the task base, use the verified tree directly.\n3. Otherwise use `merge-tree --write-tree`. A conflict yields `rebase-conflict`; never auto-resolve.\n4. After any rebase, repeat audit, hooks and checks through injected gate callbacks. Re-run setup first if a manifest or lockfile changed.\n5. Carry review approval only when the stable patch ID is unchanged. Otherwise call the injected last-pass review.\n6. Re-check approval just before the update, create the commit with trailers, compare-and-swap the ref, then write the landing record.\n- If the tip only gained commits, retry on the new tip. If history was rewritten, yield `branch-diverged`.\n- `recoverLandings()` rebuilds a missing record from trailers after verifying ancestry, spec hash and build, and never lands twice.\n- Provide `withWaveBoundary()` so a milestone callback runs before the mutex is released.\n\n## Tests\nReal repositories: fast path, rebased hot file with re-checks, conflict, carryover and re-review, CAS race, rewritten history, a crash at each boundary with no duplicate commit, dirty GitHub worktree, signing failure, no remote, and an untouched primary checkout."
+    },
+    {
+      "id": "T26",
+      "slug": "doctor-preview-sandbox-wiring",
+      "title": "Doctor readiness, implementation preview and production driver wiring",
+      "wave": 4,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T09",
+        "T12",
+        "T21",
+        "T22"
+      ],
+      "ownedPaths": [
+        "src/engine/configLoader.ts",
+        "src/engine/configLoader.implementation.test.ts",
+        "src/engine/alerts.ts",
+        "src/engine/alerts.test.ts",
+        "src/sandbox/createRegistry.ts",
+        "src/sandbox/createRegistry.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/configLoader.implementation.test.ts src/engine/alerts.test.ts src/sandbox/createRegistry.test.ts src/engine/engine.test.ts"
+      ],
+      "specMarkdown": "## Goal\nExpose readiness and cost before a run starts, and assemble the production driver set.\n\n## `createRegistry.ts`\n`createDefaultSandboxRegistry()` registers Docker, Tart, unavailable Bubblewrap and RelayRunner, and the guarded `unsafe-local` driver. Tests inject the fake explicitly.\n\n## Doctor\n- Add an optional `sandbox` section to `DoctorReport`: selected backend, readiness of each backend, image digest and architecture, git version against the minimum, per-provider login availability for building, disk usage of caches and build trees, reaped resources and teardown failures.\n- `runDoctor` reaps resources with dead owners. `collectAlertsForProject` must stay read-only and do no reaping.\n- Probes have short timeouts, run in parallel and never spend tokens. Accept an injected registry.\n- Add alerts only when implementation is enabled: no usable backend, missing image, old git, unavailable builder login (including the macOS Claude Code token setup), and an `unsafe-local` warning.\n- Planning health must not become unhealthy because no sandbox is installed. Include builders in required roles only when implementation is enabled.\n\n## Preview\nExtend `previewBatchCost` with `implement` and `check`:\n- Accept graph, landed IDs, wave, task and builder.\n- `check` plans zero AI runs.\n- `implement` reports minimum and worst-case counts. Per task, worst-case builder runs are `1 + autoRepairRounds + sum(defaultReviseRounds)`. Include review re-runs, wave integration passes and `reviewWaves`.\n- Add optional `minRuns` and `maxRuns` fields. Base confirmation on the worst case against `confirmBatchAboveRuns`.\n- Existing actions return the same results.\n\n## Tests\nPreview arithmetic for both presets and partial progress, disabled configuration, backend tables, alert gating, live resources left alone, probe timeout, and unchanged planning previews."
+    },
+    {
+      "id": "T27",
+      "slug": "task-runner",
+      "title": "Single-task gate pipeline",
+      "wave": 4,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T06",
+        "T07",
+        "T08",
+        "T17",
+        "T18",
+        "T19",
+        "T23",
+        "T24",
+        "T25"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/taskRunner.ts",
+        "src/engine/implementation/taskRunner.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation/taskRunner.test.ts"
+      ],
+      "specMarkdown": "## Goal\nMove one task from ready to landed, using the modules already built. This file orchestrates; it should contain no git or driver details.\n\n## Pipeline\n1. Resolve the start point: the latest valid checkpoint on resume, or the integration tip for a new or `--fresh` task. `--fresh` discards only unlanded checkpoints.\n2. Run setup, then the builder.\n3. Capture, checkpoint and audit.\n4. Run commit hooks. If a hook changed files, capture and audit again before checks.\n5. Run checks on a clean copy.\n6. Run review passes in order.\n7. Land.\n\n## Rules\n- The gate order is always audit, hooks, checks, AI review. No reviewer is called while an earlier gate is red.\n- `autoRepairRounds` is one budget per task per invocation, shared by scope, hook and check repairs. Review revisions use each pass's `defaultReviseRounds`. Every revision repeats all earlier gates.\n- Stop early if the same failure fingerprint occurs twice in a row. Do not spend repair rounds on timeouts, out-of-memory kills, missing hook network or missing sandbox.\n- A protected path without acknowledgement pauses immediately as `protected-path`; it is not a repair problem.\n- A no-change build is accepted for review only when checks pass and the report explains why.\n- Open findings must be resolved in a verified code ledger. Give the builder one bounded retry for ledger violations, charged to the current pass's rounds.\n- A `plan_invalidated` resolution or builder escalation raises an escalation and returns without landing.\n- When resuming, reuse a gate result only if its tree, graph and config bindings still match.\n- Check for stop and abort between steps. A stop lets the current step finish and checkpoint; cancellation aborts sessions at once and writes no landing.\n- Return a typed outcome with evidence record paths. Never throw for an expected pause.\n\n## Tests\nWith fakes: gate order, zero reviewer calls on red checks, shared budget, repeated failure, reformatting hook, no-op build, ledger retry, escalation, forward-only revision, resume at each step, `--fresh`, stop versus cancel, and each pause reason this layer can return."
+    },
+    {
+      "id": "T28",
+      "slug": "artifact-commit-push-routing",
+      "title": "Hook-safe artifact commits and exact-SHA pushes",
+      "wave": 4,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T06",
+        "T08",
+        "T18",
+        "T25"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/artifactCommit.ts",
+        "src/engine/implementation/artifactCommit.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation/artifactCommit.test.ts src/engine/gitPolicy.test.ts"
+      ],
+      "specMarkdown": "## Goal\nProvide the replacement commit and push paths that `GateSyncer` uses once built code is on a GitHub branch. The synchronous `commitTaskDirectory` stays unchanged for branches without landings.\n\n## `commitTaskArtifacts()`\n- Build the candidate tree from the branch tip plus `tasks/<slug>/` only, using a private index and the task `.gitignore` policy. Refuse if the resulting diff touches anything else.\n- Return `no-diff` when nothing changed, and respect rebase or merge guards.\n- Run hooks through T18 routing. If a hook changes files, accept only changes inside `tasks/<slug>/`; otherwise report `hook-blocked`.\n- Create the commit with signing rules from T06, compare-and-swap the branch, and refresh the worktree index without running hooks or filters.\n- Retry when the tip only gained commits. Report divergence when history was rewritten.\n- Require the caller to hold the landing mutex. Express this through a lock token parameter rather than acquiring it again.\n\n## `pushVerifiedCommit()`\n- Run `pre-push` through T18 for the exact commit SHA and record the pass against that SHA.\n- Push `<sha>:refs/heads/<branch>` from the git directory with hooks disabled for that call. Never push a moving branch name, never use force, and refuse the base branch.\n- Authentication uses the host's normal git remote setup. Nothing from the build tree is executed.\n- Return typed results for success, non-fast-forward, hook blocked and remote failure. A blocked hook includes a copy-paste push command with safely quoted values.\n\nExport `hasLandedCode()` so callers can choose between old and new paths.\n\n## Tests\nReal repositories with a local bare remote: artifact-only commits, hostile repository hook not run on the host, global hook run on the host, SHA push while the branch advances, non-fast-forward, base branch refusal, hook that edits code, no-diff, and a clean worktree status afterwards."
+    },
+    {
+      "id": "T29",
+      "slug": "wave-scheduler",
+      "title": "Wave scheduler, preflight and wave gates",
+      "wave": 5,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T08",
+        "T09",
+        "T17",
+        "T19",
+        "T24",
+        "T25",
+        "T27"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/preflight.ts",
+        "src/engine/implementation/preflight.test.ts",
+        "src/engine/implementation/waveGate.ts",
+        "src/engine/implementation/waveGate.test.ts",
+        "src/engine/implementation/scheduler.ts",
+        "src/engine/implementation/scheduler.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation/preflight.test.ts src/engine/implementation/waveGate.test.ts src/engine/implementation/scheduler.test.ts"
+      ],
+      "specMarkdown": "## Goal\nRun ready work in wave order, stop cleanly for a typed reason, and never lose progress.\n\n## Preflight\n- Require enabled implementation, a current graph, and human `APPROVED` on the current master SHA. The disabled message names the exact setting to change.\n- Probe the sandbox, git version, builder and reviewer availability. Warn about dirty paths that intersect any `ownedPaths`, submodules and Git LFS.\n- Run recovery for missing landings, then baseline checks once per base. A red baseline pauses as `baseline-red` until a human acknowledgement exists.\n\n## Scheduler\n- Open a wave only after the previous wave has landed and passed its gate. `--wave` and `--task` refuse when dependencies have not landed.\n- Run ready tasks concurrently within `sandbox.maxConcurrent`; provider slots still apply inside `RunQueue`. Landings are serial, lowest ready task ID first.\n- After an escalation or pause, start nothing new. Running siblings finish their current step and checkpoint.\n- Poll the stop request file so another process can stop the run. Honour abort, `safety.batchPauseAfterMinutes` (`batch-time-limit`), and approval or graph changes.\n- Always try to write a run-end record with all stop reasons and evidence. A crash leaves none, which the evaluator reads as `interrupted`.\n- When several reasons occur, record all and choose a deterministic primary one.\n\n## Wave gate\n- Run `implementation.checks` on the integration tip, then `integrationReviewPasses[]`. With `reviewWaves: 'final'`, earlier waves run checks only.\n- Findings go to a fix attempt whose owned paths are the union of that wave's tasks. It passes the same gates and lands as its own commit.\n- The final gate must bind to the current code tree, so later human commits require it again.\n- Await `onMilestone` at wave completion inside T25's wave boundary, and also on pause, escalation and `READY_TO_MERGE`. A failing milestone callback is reported but does not undo a landing.\n\n## Tests\nThree waves, Wave 1 containing Wave 0 commits, concurrency caps, landing order, sibling behaviour, selection refusals, external stop, time limit, baseline acknowledgement, integration fix, `final` mode, and resume with zero builder calls for landed work."
+    },
+    {
+      "id": "T36",
+      "slug": "implementation-settings-doctor-ui",
+      "title": "Implementation settings tab and sandbox doctor section",
+      "wave": 5,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T14",
+        "T26"
+      ],
+      "ownedPaths": [
+        "web/src/features/settings/ImplementationTab.tsx",
+        "web/src/features/settings/SettingsView.tsx",
+        "web/src/features/settings/DoctorTab.tsx"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run web/src",
+        "pnpm build:web"
+      ],
+      "specMarkdown": "## Goal\nConfigure the factory and see whether this machine can run it.\n\n## Implementation tab\n- Add the tab to `SettingsView` using the `implementation` route from T14, next to the planning and passes tabs.\n- Provide the enable toggle, builder agent, wave and task overrides, `autoRepairRounds`, checks, setup command and cache settings, ordered code and integration review passes, sandbox backend and limits, allowed hosts, branch prefix, hot files and `reviewWaves`.\n- Edit raw config through the T14 helpers with whole-slot semantics. Show whether each slot comes from the preset or an override, and allow resetting a slot.\n- Reuse the existing pass editing and reordering patterns from `PassesTab`. Do not edit that file; if a shared piece is needed, compose existing primitives.\n- Keep advanced sandbox limits collapsed by default.\n- Bubblewrap and RelayRunner appear as not available in this version. Selecting `unsafe-local` permission needs a clear warning that builder code would run on the host.\n- Surface server validation errors next to the relevant field where possible. Preserve unsaved-change protection and unknown raw fields.\n\n## Doctor tab\n- Add a sandbox section with the selected backend, readiness and image state per backend, git version, per-provider login availability for building, disk usage and recently reaped resources.\n- Each problem shows one concrete fix, such as `smartflows sandbox build` or the one-time macOS Claude Code token setup. Never display credential values or paths beyond what doctor reports.\n- Handle an older report without the `sandbox` field.\n- When implementation is disabled, present missing sandboxes as information, not an error.\n\n## Quality\nUse existing UI primitives and tokens, with labels, keyboard support and both themes. Respect `web/src/guards.test.ts`. Verify manually that toggling a preset, overriding only `checks` and resetting it produce the expected JSON in the JSON tab."
+    },
+    {
+      "id": "T30",
+      "slug": "engine-facade",
+      "title": "SmartFlowsEngine implementation facade and amend-mode split",
+      "wave": 6,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T05",
+        "T10",
+        "T11",
+        "T15",
+        "T19",
+        "T20",
+        "T26",
+        "T28",
+        "T29"
+      ],
+      "ownedPaths": [
+        "src/engine/workflows.ts",
+        "src/engine/implementation/service.ts",
+        "src/engine/implementation/service.test.ts",
+        "src/index.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test"
+      ],
+      "specMarkdown": "## Goal\nExpose the factory through thin engine methods. Put logic in `service.ts`; `workflows.ts` is already over 3,100 lines.\n\n## Engine methods\n- `runImplement(options)`, `runCheck(options)`, `stopImplementation(slug)`, `dismissEscalation`, `acknowledgeProtectedPaths`, `acknowledgeBaseline`, `getImplementation(slug)`, `getImplementationDiff(slug, taskId)` with a size cap, and awaited `setMilestoneHandler`.\n- Each resolves worktree delegates like existing methods. Milestones must reach the parent handler. Local tasks never enter the worktree index, so `taskDir` never moves.\n- Hold one `implement` or `check` lease per task and complete it on every path.\n- `getTaskStatus` gathers git facts and passes the evaluated implementation state to `evaluateTaskState`. Skip git work when no records exist, so planning-only status stays cheap.\n- `runImplement` and `runCheck` never call `maybeAutoCommitTask`, even with `autoCommit: true`.\n- `runCheck` writes check records, uses zero tokens, and never lands or repairs.\n- `--note` is saved with `addHumanNote` and supplied to the selected task.\n- Accept an injected sandbox registry in engine options. Emit `implementation-updated` and task updates.\n\n## Existing methods\n- `setTaskResolution`, `cancelTaskRuns` and `cancelAllRuns` also abort the scheduler and its sessions. Cancelling keeps branches and refs and writes no landing.\n- `runMaster` includes open escalation notes when asked to revise from an escalation, and uses the integration tip snapshot from T15 once work has landed.\n- `runSplit` uses amend mode whenever any task has landed, including through `runApprove({ split: true })`. Use the amend prompt, splice with T11, allow one retry with the exact error, and refuse unsafe output. Without landings, behaviour is unchanged. Pass configured hot files to the split prompt only when implementation is enabled.\n- `runUntilPause` continues into `runImplement` only if enabled, human-approved, and the caller sets an explicit `allowImplement` option. GitHub intake must never set it.\n\n## Exports\nExport the new public modules from `src/index.ts`, resolving any name collisions explicitly.\n\n## Tests\nDelegate routing, refusal of `APPROVED_AUTO`, disabled message, no auto-commit, cancel versus stop, amend through both routes, cheap planning status, zero-token check, and milestone forwarding. The full existing suite must pass."
+    },
+    {
+      "id": "T31",
+      "slug": "server-implementation-api",
+      "title": "Server actions, reads, live events and startup reaping",
+      "wave": 7,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T09",
+        "T26",
+        "T30"
+      ],
+      "ownedPaths": [
+        "src/server/app.ts",
+        "src/server/implementationRoutes.ts",
+        "src/server/implementationRoutes.test.ts",
+        "src/server/server.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/server/implementationRoutes.test.ts src/server/server.test.ts src/server/security.test.ts"
+      ],
+      "specMarkdown": "## Goal\nExpose implementation runs through the existing server without weakening its guards.\n\n## Actions\nExtend `POST /api/tasks/:slug/actions/:action` with `implement`, `check`, `stop-implementation`, `dismiss-escalation`, `ack-protected-paths` and `ack-baseline`. Keep current project lookup and `wait: true` behaviour.\n- Validate bodies with Zod. Pass only known options to the engine: wave, task ID, builder, sandbox, resume, fresh and note.\n- `implement` and `check` are asynchronous unless `wait` is true. The other four are fast actions that return their result.\n- Client input alone cannot enable `unsafe-local`; the engine still requires the config opt-in.\n- `cancel` keeps marking the whole task `CANCELLED` and now also aborts the scheduler through the engine. `stop-implementation` stops only the run.\n- Background failures broadcast a useful message, as existing actions do.\n\n## Reads (`implementationRoutes.ts`)\n- `GET /api/tasks/:slug/implementation`: derived state, bounded record summaries, code ledger entries and open escalations.\n- `GET /api/tasks/:slug/implementation/diff?task=T01`: validate the task ID against the graph, generate the diff with the hardened helpers, cap its size and return a truncated flag. Never accept a ref or path from the client.\n- Register both behind the existing host, origin and session guards.\n\n## Other changes\n- `/preview` accepts `implement` and `check` and loads the graph and landed IDs.\n- Broadcast `implementation-updated` over SSE.\n- On startup, reap sandbox resources whose owner is dead without delaying readiness. On shutdown, abort schedulers and wait a bounded time for sandbox teardown.\n\n## Tests\nUse `FakeProvider` and the fake driver. Cover authentication and origin rejection on every new route, invalid bodies, async and waiting modes, stop versus cancel, unknown tasks, diff cap, SSE delivery, startup reaping, and unchanged responses for planning-only tasks."
+    },
+    {
+      "id": "T32",
+      "slug": "cli-and-skill",
+      "title": "CLI implement, check and sandbox commands with SKILL.md",
+      "wave": 7,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T17",
+        "T26",
+        "T30"
+      ],
+      "ownedPaths": [
+        "src/cli/bin.ts",
+        "src/cli/implementCommands.ts",
+        "src/cli/implementCommands.test.ts",
+        "src/cli/sandboxCommands.ts",
+        "src/cli/sandboxCommands.test.ts",
+        ".agents/skills/smartflows/SKILL.md"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/cli",
+        "pnpm exec tsx src/cli/bin.ts implement --help"
+      ],
+      "specMarkdown": "## Goal\nMake the factory usable from a terminal and safely usable by host agents.\n\n## Commands\nRegister from separate modules so `bin.ts` changes stay small.\n- `implement <slug> [--wave <N>] [--task <TXX>] [--builder <agent>] [--sandbox <driver>] [--resume] [--fresh] [--note <text>] [--detach] [--yes]`\n- `check <slug> [--task <TXX>] [--wave <N>]`\n- `sandbox build [--backend docker|tart]` prepares the image. `sandbox prune` removes stale resources and unused caches, never anything with a live owner.\n\n## Behaviour\n- `--resume` continues all remaining work and combines with `--task` or `--wave`. `--fresh` requires `--task`. Validate wave numbers and task IDs before starting.\n- Show minimum and worst-case runs, dirty-path overlap and sandbox warnings, then confirm through `confirmBatchIfRequired`.\n- Delegate to `serve` like existing commands, with the same action names and body fields as T31: `wave`, `taskId`, `builder`, `sandbox`, `resume`, `fresh`, `note`. `--direct` and `--detach` keep working.\n- First interrupt requests a clean stop; a second aborts sessions.\n- Print the typed pause reason, evidence path and one suggested next command. Exit 42 for a pause or invalidated plan, 0 for `READY_TO_MERGE` or a passing check, and 1 for errors. A failed check must not exit 0.\n- `wait` returns 0 for `READY_TO_MERGE` and 42 for paused or invalidated tasks.\n- `run` sets `allowImplement` and confirms the implementation batch before building.\n- On `READY_TO_MERGE`, print the branch, SHA and safely quoted merge commands. Never run the merge.\n- `doctor` prints sandbox readiness. `status` shows wave progress and pause reason. Mark `implement` as experimental in help.\n\n## `SKILL.md`\nDocument the commands and exit codes. Tell host agents to ask the human before starting `implement`, never to approve a plan or acknowledge protected paths on their own, and never to use `unsafe-local` unasked.\n\n## Tests\nParsing and invalid combinations, delegated payloads, exit codes for each final badge, confirmation in non-interactive mode, quoting, interrupt handling and live-owner protection in prune."
+    },
+    {
+      "id": "T33",
+      "slug": "github-milestone-sync",
+      "title": "GitHub milestone sync with hook-safe commits and pushes",
+      "wave": 7,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T25",
+        "T28",
+        "T30"
+      ],
+      "ownedPaths": [
+        "src/github/sync.ts",
+        "src/github/sync.test.ts",
+        "src/github/manager.ts",
+        "src/github/manager.test.ts",
+        "src/github/render.ts",
+        "src/github/render.test.ts",
+        "src/server/githubAutomation.e2e.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/github src/server/githubAutomation.e2e.test.ts"
+      ],
+      "specMarkdown": "## Goal\nPost one concise update per milestone while an `implement` lease is live, and keep all git work hook-safe once code has landed.\n\n## `GateSyncer`\n- Add `syncMilestone(event)`. It ignores only the calling `implement` lease; any other in-flight run still skips. `syncNow` keeps its normal in-flight skip.\n- Milestones are wave completion, pause, escalation and `READY_TO_MERGE`. Serialize with the existing per-slug queue and share T25's landing mutex. The wave-boundary call already holds that mutex, so accept its lock token instead of acquiring it again.\n- Include an implementation digest (tip, wave status, reason, escalation IDs) in `computeSyncFingerprint`, so each milestone posts once. Without implementation state, the fingerprint must be byte-for-byte the same as today, or existing tasks would re-post.\n- `IMPLEMENTATION_PAUSED` and `PLAN_INVALIDATED` join `HUMAN_GATE_BADGES`. `READY_TO_MERGE` joins that set and `TERMINAL_BADGES`.\n- Edit the existing status comment for every milestone. Send new pings only for pauses, escalations and `READY_TO_MERGE`. A second pause for a different reason should ping again; an identical one should not.\n- Before any landing, keep `commitTaskDirectory` and the current push. After a landing, use T28's artifact commit and exact-SHA push. Map results to the existing blocked and diverged stages, with the copy-paste push command.\n\n## Manager and rendering\n- Connect the engine's awaited milestone handler when a project is enabled, and remove it on teardown.\n- Render wave progress, plain-language reason and links. Escape and bound agent text, neutralize mentions, and omit raw logs.\n- The PR stays a draft. No GitHub event may start `implement`, and no `gh` call happens when GitHub is disabled.\n\n## Tests\nOne update per wave, repeat suppression, unchanged legacy fingerprints, ping rules, other leases still blocking, no deadlock at a wave boundary, resume after an artifact commit, blocked `pre-push`, disabled mode, and an extended end-to-end run with the fake driver."
+    },
+    {
+      "id": "T34",
+      "slug": "engine-scenario-tests",
+      "title": "End-to-end engine scenarios and host isolation tests",
+      "wave": 7,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T30"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/scenarios.e2e.test.ts",
+        "src/engine/implementation/isolation.e2e.test.ts",
+        "src/engine/implementation/recovery.e2e.test.ts",
+        "src/engine/implementation/testing/fixtures.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run src/engine/implementation"
+      ],
+      "specMarkdown": "## Goal\nProve the plan's *Verification Strategy* across real module boundaries. Use `FakeProvider`, the fake sandbox driver and real temporary git repositories, with no tokens and no network.\n\n## Fixtures\nA repository builder with an approved plan, a configurable graph, scripted builders and reviewers, deliberate uncommitted edits, and a helper that hashes the primary checkout: `HEAD`, index, stash list, status and dirty files outside `tasks/<slug>/`.\n\n## Scenarios\n1. **Acceptance:** three waves with one failing check that is repaired, one unowned `package.json` collision and one escalation. After plan revision, approval and resume, the task reaches `READY_TO_MERGE`. Landed waves are not rebuilt, and the printed merge flow works in a separate clone.\n2. **Primary checkout:** identical hashes after success, crash and cancel, including with `git.autoCommit: true`. `taskDir` never changes, with and without a remote.\n3. **Hot files:** two tasks land serially with re-checks; a real conflict pauses, and `--fresh` recovers.\n4. **Amend:** a decomposer that rewords every task cannot change landed nodes, through both `split` and `approve --split`.\n\n## Isolation\nA malicious hook, poisoned agent settings and a hostile `.gitattributes` each try to write a host sentinel during build, review, landing and host-side replanning. None may succeed. Every review run is read-only and every builder run uses a sandbox session.\n\n## Recovery\n- Pause, end the process, run `doctor`, then resume without losing work.\n- Kill at each boundary, especially between branch update and landing record. No duplicate commit results.\n- Corrupt or delete `index.json` and rebuild it.\n- A human commit on the integration branch forces the final gates to run again.\n\nUse child processes for true crash cases. Avoid timing-based sleeps; use scripted barriers.\n\n## If a test exposes a defect\nDo not weaken the assertion. The fix belongs in the owning module, so report it with evidence instead of editing outside this task's paths."
+    },
+    {
+      "id": "T35",
+      "slug": "wave-board-ui",
+      "title": "Wave Board, escalation banner and code findings UI",
+      "wave": 8,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T14",
+        "T31"
+      ],
+      "ownedPaths": [
+        "web/src/features/workbench/TaskDagView.tsx",
+        "web/src/features/workbench/WaveTaskCard.tsx",
+        "web/src/features/workbench/EscalationBanner.tsx",
+        "web/src/features/workbench/TaskWorkspace.tsx",
+        "web/src/features/workbench/ReaderCanvas.tsx",
+        "web/src/features/workbench/NextActionCard.tsx",
+        "web/src/features/workbench/LifecycleStepper.tsx",
+        "web/src/features/workbench/sheets/ImplementSheet.tsx",
+        "web/src/features/workbench/inspector/FindingsTab.tsx",
+        "web/src/features/home/HomeView.tsx",
+        "web/src/app/Sidebar.tsx",
+        "web/src/app/TopBar.tsx",
+        "web/src/model/docCatalog.ts",
+        "web/src/model/docCatalog.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec vitest run web/src",
+        "pnpm build:web"
+      ],
+      "specMarkdown": "## Goal\nLet a human follow and steer a build at a glance. Keep logic in the T14 models and components thin.\n\n## Wave Board (`TaskDagView`)\n- Each card shows one status, check and audit results, pass badges and **one** primary action. Other actions sit in a menu: run task, re-run checks, view diff and findings, retry, rebuild fresh.\n- Each wave header shows progress, its gate result and a run-wave action when allowed.\n- With no implementation data, keep today's DAG content and spec links.\n- Run-level controls: start, resume and stop. Keep stop clearly separate from cancelling the whole task.\n\n## Starting a build\n`ImplementSheet` shows minimum and worst-case runs, backend, dirty-path warnings and the `unsafe-local` warning, then confirms. Never start a build automatically after approval.\n\n## Escalation and pauses\n- `EscalationBanner` appears in `HomeView` and `TaskWorkspace` with evidence, affected plan sections and **Revise Master Plan**, which opens the existing master flow with the escalation included. Dismissal needs a rationale of at least 20 characters.\n- Protected-path and baseline acknowledgements list exactly what is being accepted and need an explicit confirmation.\n- `READY_TO_MERGE` shows branch, SHA and copyable merge commands.\n\n## Findings\n`FindingsTab` shows code ledger entries with `file:line` anchors linked to the task diff, marks unresolved anchors, and offers the new `plan_invalidated` filter. Reuse `DiffView`, and state clearly when a diff is truncated.\n\n## Quality\n- Handle `IMPLEMENTING` in the Sidebar, TopBar and Home running indicators.\n- Use existing tokens and UI primitives, support light and dark themes, keyboard operation and visible focus, and never rely on colour alone.\n- Render agent text as text or through the existing safe Markdown path.\n- Respect `web/src/guards.test.ts`.\n\n## Checks\nPlanning-only tasks must look the same as before. Verify loading, empty, error, paused and completed states manually in both themes."
+    },
+    {
+      "id": "T37",
+      "slug": "live-smoke-and-docs",
+      "title": "Opt-in live sandbox smoke test and documentation",
+      "wave": 8,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T16",
+        "T21",
+        "T22",
+        "T26",
+        "T31",
+        "T32",
+        "T33"
+      ],
+      "ownedPaths": [
+        "scripts/sandbox-smoke.ts",
+        "docs/dev-guide/implementation-factory.md",
+        "docs/dev-guide/sandboxing.md",
+        "docs/dev-guide/architecture.md",
+        "docs/dev-guide/github-automation.md",
+        "docs/dev-guide/quickstart.md",
+        "README.md",
+        "contrib/sandbox/README.md"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm exec tsx scripts/sandbox-smoke.ts --help",
+        "pnpm test",
+        "pnpm build"
+      ],
+      "specMarkdown": "## Goal\nProvide proof on real hosts and explain the trust model honestly.\n\n## `scripts/sandbox-smoke.ts`\nModel it on `scripts/m0-smoke.ts`. The package script `smoke:sandbox` already exists from T16. The script is opt-in, says that it uses subscription quota, and asks for confirmation unless `--yes` is passed. `--help` must have no side effects.\n\nFor the chosen backend, confirm that:\n1. Each available CLI completes a small write task from bridged credentials.\n2. Host files, other build trees and disallowed domains are unreachable, and checks have no network while loopback works.\n3. No VM, container, network or proxy remains after success, cancel, timeout or killing the parent process.\n4. The host login still works afterwards.\n5. Files written by a Tart guest are readable and correctly owned on the host.\n\nPrint a pass, fail or skipped table and exit non-zero on failure. Skipped items must never appear as passes. Always clean up.\n\n## Documentation\n- `implementation-factory.md`: workflow, records, gates, pause reasons with what to do next, escalation, amend mode, `--resume` versus `--fresh`, and merging by hand.\n- `sandboxing.md`: backends, setup, per-phase network and credential table, hook routing, custom images, and unavailable Bubblewrap and RelayRunner options.\n- State the five decisions the human accepted, especially that a prompt-injected builder can read the one vendor credential it uses.\n- Document the macOS Claude Code token setup, the untested macOS guest and Xcode cases, and submodule and LFS limits.\n- Update architecture, quickstart, GitHub automation and README. Note that `run` can continue into builds for `full-factory` and `quick-build` users after human approval and confirmation.\n- Keep `implement` marked experimental until the smoke test has passed on a Mac with Tart and a Linux host with Docker. Record results only for hosts where it was actually run.\n\n## Final check\nEnsure documented flags, config keys and exit codes match the code."
+    }
+  ]
+}

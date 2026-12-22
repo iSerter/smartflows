@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "id": "M-R01",
+  "createdAt": "2026-12-22T05:18:33.724Z",
+  "passId": "sufficiency",
+  "rubric": "builtin:plan-sufficiency",
+  "reviewerAgentId": "agy-gemini",
+  "configuredModel": "gemini-4-neon-medium",
+  "modelSource": "configured",
+  "family": "google",
+  "briefSha256": "c05c2b0c15b171d1d418b4bb06b2289f7c761e6b407210094c6a97abbba18826",
+  "targetSha256": "0f568f15c26aeddec885701341d4f9ab11953eed3edaaf04eb2cc68bfc7708c8",
+  "inputNoteIds": [],
+  "approved": true,
+  "summary": "Approved `02-master-plan.md` on the sufficiency pass (`M-R01`). The plan is concrete across file layout, config/artifact schemas, git/sandbox isolation, concurrency/conflict rules, error handling, escalation/amend-mode split, GitHub milestone sync, and deterministic verification, with zero `BLOCKER` or `MAJOR` issues. All 10 spot-checked `adopted` entries from `data/02-ledger.json` are verified in substance under their cited headings.",
+  "rubricChecks": [
+    {
+      "criterion": "Data contracts, file paths, and schemas are concrete enough for deterministic task decomposition",
+      "passed": true,
+      "notes": "All new module paths under `src/schemas/`, `src/engine/implementation/`, `src/sandbox/`, and `contrib/sandbox/`, plus all modified existing files, config schemas (`implementation.enabled`, raw vs effective slots, preset defaults), artifact layouts (`data/04-implementation/...`), `SandboxDriver`/`SandboxSession` interfaces, API endpoints, and wire types are specified without hand-waving."
+    },
+    {
+      "criterion": "Error handling, concurrency, and state-machine invariants are explicitly specified",
+      "passed": true,
+      "notes": "Concurrency (short `task.lock`, per-slug landing mutex, `inFlight[]` lease, `RunQueue` provider slots, `sandbox.maxConcurrent`), exhaustive `CommandKind` conflict matrix, CAS branch landing with crash-recovery trailers, 16 typed pause reasons, bounded `autoRepairRounds` with duplicate-failure early stop, and cross-process `stop-implementation` are all concretely defined."
+    },
+    {
+      "criterion": "Security boundaries and host isolation are consistent and enforceable",
+      "passed": true,
+      "notes": "Invariant 1 (host never executes builder-authored code) is applied consistently across setup, builders, repository hooks, checks, and reviewers; host git plumbing disables hooks/fsmonitor/attributes/ext-diff; guest gets synthetic single-commit repo; credentials are streamed into guest memory with env allowlisting; egress uses an allowlisting CONNECT proxy or networkless mode."
+    },
+    {
+      "criterion": "Verification strategy covers all deliverables and edge cases deterministically",
+      "passed": true,
+      "notes": "Specifies a Slice 0 dependency spike with concrete fallbacks for every unproven external assumption, a 20-area zero-token test matrix using `FakeProvider` + fake driver + real temporary git repos, an opt-in `pnpm smoke:sandbox` live test, and a 3-wave acceptance run."
+    },
+    {
+      "criterion": "Ledger adoption spot-check confirms adopted findings appear in substance under their cited headings",
+      "passed": true,
+      "notes": "Sampled 10 adopted entries across `S01-R01` and `S02-R01` (both `must_adopt` and `finding` entries); all cited headings match verbatim in `02-master-plan.md` and every item is implemented in full substance."
+    }
+  ],
+  "spotChecks": [
+    {
+      "findingId": "S01-R01-A01",
+      "targetHeading": "### Git model: checkpoint refs, disposable build trees and CAS landing",
+      "verifiedInSubstance": true,
+      "notes": "Specifies private `refs/smartflows/<slug>/T01/build-01` checkpoints, disposable `0700` `~/.smartflows/work/<repoId>/<runId>/` trees materialized via private index (`git read-tree`/`git checkout-index`) without `git worktree add`, and owner-file-first creation."
+    },
+    {
+      "findingId": "S01-R01-F01",
+      "targetHeading": "### Git hook routing for commits, artifact sync and push",
+      "verifiedInSubstance": true,
+      "notes": "Separates repository vs global/system hook routing and defines all three paths: guest commits + host `git commit-tree`, async `GateSyncer` `commitTaskArtifacts()` once landings exist, and `pre-push` verification bound to the exact pushed SHA."
+    },
+    {
+      "findingId": "S01-R01-F02",
+      "targetHeading": "### Locks, badges and typed pause reasons",
+      "verifiedInSubstance": true,
+      "notes": "Defines `IMPLEMENTING` badge taking precedence over `RUNNING`, conditional `implement` stage in `LifecycleStageId` after `approved`, and explicit branches in `deriveNextAction()` and `deriveLifecycleStages()`."
+    },
+    {
+      "findingId": "S01-R01-F03",
+      "targetHeading": "### Tart Linux guest specifics",
+      "verifiedInSubstance": true,
+      "notes": "Specifies `tart-guest-agent` installation and `probe()` check, VirtioFS UID/GID remapping with archive-copy fallback, host-only networking to gateway-bound proxy with root-owned firewall (no `sudo`), and drop-all firewall for networkless phases."
+    },
+    {
+      "findingId": "S02-R01-F01",
+      "targetHeading": "### Git model: checkpoint refs, disposable build trees and CAS landing",
+      "verifiedInSubstance": true,
+      "notes": "Local mode advances `refs/heads/smartflows/<slug>` via CAS `git update-ref` with no persistent worktree, no worktree index entry, and no remote requirement, keeping `tasks/<slug>/` in the primary checkout."
+    },
+    {
+      "findingId": "S02-R01-F03",
+      "targetHeading": "### `PLAN_INVALIDATED` escalation and amend-mode split",
+      "verifiedInSubstance": true,
+      "notes": "Defines amend-mode `split` (including via `approve --split`) once any task has landed: decomposer returns only delta, engine splices landed/unchanged nodes byte-for-byte, and `validateAndNormalizeTaskGraph` gains `frozenTaskIds`."
+    },
+    {
+      "findingId": "S02-R01-F04",
+      "targetHeading": "### Guest runner and the host-side `SandboxedProvider`",
+      "verifiedInSubstance": true,
+      "notes": "Specifies bundled `guest/runner.ts` invoking `cli-agents` inside the sandbox over stdin/stdout paired with a host-side `SandboxedProvider` override in a run-specific `CliAgentRegistry`, validated in Slice 0."
+    },
+    {
+      "findingId": "S02-R01-F08",
+      "targetHeading": "### Credential bridge",
+      "verifiedInSubstance": true,
+      "notes": "Streams filtered credentials over stdin into memory-backed writable guest home with per-provider locations/filters (Claude Linux/macOS, Codex, OpenCode, Antigravity Slice 0), refresh-token stripping, and host+guest env allowlists."
+    },
+    {
+      "findingId": "S02-R01-F10",
+      "targetHeading": "### Exact diff audit with path classes and hot files",
+      "verifiedInSubstance": true,
+      "notes": "Adds the `Hot` path class for unowned files matching `integration.hotFiles` (defaulting to manifests/lockfiles only), flagged and landed serially with re-checks, plus split-prompt guidance not to claim hot files in `ownedPaths`."
+    },
+    {
+      "findingId": "S02-R01-F11",
+      "targetHeading": "### GitHub milestone sync",
+      "verifiedInSubstance": true,
+      "notes": "Adds awaited `onMilestone` -> `GateSyncer.syncMilestone()` ignoring only the calling `implement` lease under the shared landing mutex, `codeTreeSha` excluding `tasksDir`, ancestry-based landed checks, and implementation digest in `computeSyncFingerprint`."
+    }
+  ],
+  "blockingIssues": [],
+  "nonBlockingNotes": [
+    "Under `tasks/<slug>/data/04-implementation/W0/...`, consider mirroring the explicit per-task filenames (`check-01.json`, `review-01.json`, `ledger-01.json`, `fix-01.json`, `landing-01.json`) and specifying whether wave-level fix commits use `SmartFlows-Wave` trailers analogous to `SmartFlows-Task` so Slice 1 schema authoring and Slice 4 crash recovery stay uniform.",
+    "When implementing Slice 5, ensure `tsup.config.ts` adds the `sandbox/guest/runner` entry point alongside `index` and `cli/bin` and bundles/resolves `@iserter/cli-agents` cleanly inside the guest image.",
+    "In `evaluateCommandConflict`, verify symmetry for `suggest`, `review-suggestion`, and `review-master` when `implement` is already in flight (the table lists `implement` as allowed alongside them, so the inverse cells should explicitly be `allow` in the exhaustive matrix)."
+  ]
+}

@@ -1,0 +1,204 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-22T05:17:11.795Z",
+  "targetMasterSha256": "0f568f15c26aeddec885701341d4f9ab11953eed3edaaf04eb2cc68bfc7708c8",
+  "executiveSummary": "The Master Plan uses S01's state, git, sandbox and escalation model as its base. From S02 it takes the implementation.enabled flag, the IMPLEMENTING badge, typed pause reasons, labelled sandbox resources and the scenario tests. All 31 required findings are adopted and none are rejected. Five invariants anchor the design: the host never executes builder-authored code, durable state is git objects plus write-once records, gate results are bound to tree SHAs, landed tasks are immutable, and the primary checkout is untouched apart from SmartFlows' own files under tasks/<slug>/. Approving the plan also accepts five stated trade-offs, including running repository hooks in the sandbox once built code exists and the residual exposure of the one vendor credential a builder uses. Several external assumptions about Tart, the vendor CLIs and cli-agents remain unproven. Slice 0 tests them first, and each has a named fallback.",
+  "decisions": [
+    {
+      "id": "D1",
+      "topic": "Source of truth for implementation progress",
+      "chosenDesign": "Write-once, tree-bound JSON records plus private git checkpoint refs. A pure evaluator derives status from records, git ancestry and live leases. manifest.json holds only a pointer to a rebuildable index.",
+      "rejectedAlternatives": [
+        "A single mutable data/impl/state.json holding per-task statuses",
+        "Indexing every attempt in manifest.json",
+        "Keeping paused work only in worktree directories"
+      ],
+      "rationale": "The existing pruner deletes directories with dead owners, and a mutable cursor can be wrong after a crash. Records and refs give crash recovery and resume one path.",
+      "sourceIds": [
+        "S01-R01-A01",
+        "S02-R01-A06",
+        "S02-R01-F05"
+      ]
+    },
+    {
+      "id": "D2",
+      "topic": "Integration branch hosting and landing",
+      "chosenDesign": "Local mode advances smartflows/<slug> with a compare-and-swap git update-ref and no persistent worktree. GitHub mode fast-forwards the Phase 2 worktree under a landing mutex. Commit trailers allow missing landing records to be rebuilt.",
+      "rejectedAlternatives": [
+        "A persistent indexed worktree for every task",
+        "Registering build trees with git worktree add"
+      ],
+      "rationale": "An index entry makes resolveTaskLocation redirect the whole task away from uncommitted local artifacts. Compare-and-swap also detects outside commits.",
+      "sourceIds": [
+        "S01-R01-A06",
+        "S02-R01-F01"
+      ]
+    },
+    {
+      "id": "D3",
+      "topic": "Execution boundary for builder-authored code",
+      "chosenDesign": "Setup, builders, hooks, checks and reviewers run in sandbox sessions. The host .git is never mounted, the guest gets a synthetic single-commit repository, and host git calls disable hooks, filters and fsmonitor.",
+      "rejectedAlternatives": [
+        "Running read-only reviewers on the host",
+        "Hook-enabled host commits in the task worktree",
+        "Mounting the primary gitdir into the guest"
+      ],
+      "rationale": "Builder-edited hooks, agent settings and attributes are untrusted code. Read-only tool flags do not stop a CLI from loading project configuration.",
+      "sourceIds": [
+        "S01-R01-A02",
+        "S01-R01-F04",
+        "S02-R01-A05",
+        "S02-R01-F02",
+        "S02-R01-F06",
+        "S02-R01-F07"
+      ]
+    },
+    {
+      "id": "D4",
+      "topic": "Git hook handling once built code exists",
+      "chosenDesign": "Repository hooks run in the sandbox and global hooks run on the host from an empty directory. Builder commits, artifact commits and pushes have separate paths, and pushes name the exact verified SHA.",
+      "rejectedAlternatives": [
+        "Passing --no-verify",
+        "Running all hooks on the host",
+        "Redirecting global security hooks into the sandbox"
+      ],
+      "rationale": "This honours project and company hooks without giving builder code host execution. It changes where repository hooks run, so the plan asks for explicit human acceptance.",
+      "sourceIds": [
+        "S01-R01-F01",
+        "S02-R01-F02"
+      ]
+    },
+    {
+      "id": "D5",
+      "topic": "How vendor CLIs enter the sandbox",
+      "chosenDesign": "A bundled guest runner uses cli-agents inside the guest, fronted by a host-side SandboxedProvider registered in a run-specific CliAgentRegistry.",
+      "rejectedAlternatives": [
+        "Running vendor argv directly through docker exec or tart exec",
+        "Running the CLI on the host confined to the worktree"
+      ],
+      "rationale": "CliRunRequest has no spawn override and the adapters create host temp files. Running the library in the guest avoids reimplementing parsing and repair for four CLIs.",
+      "sourceIds": [
+        "S02-R01-A08",
+        "S02-R01-F04"
+      ]
+    },
+    {
+      "id": "D6",
+      "topic": "Session, network and credential isolation",
+      "chosenDesign": "One session per phase. Networked phases exit only through an allowlisting proxy, hooks and checks get no credentials, and builders and reviewers receive only their own provider's filtered login in guest memory.",
+      "rejectedAlternatives": [
+        "One long-lived container shared by all phases",
+        "A read-only /auth mount",
+        "Docker's default bridge as the restricted network"
+      ],
+      "rationale": "Phases need different trust levels, and an unenforced policy would let a builder send source or tokens anywhere. The remaining exposure of one vendor credential is stated openly.",
+      "sourceIds": [
+        "S01-R01-A07",
+        "S02-R01-F08",
+        "S02-R01-F09"
+      ]
+    },
+    {
+      "id": "D7",
+      "topic": "Sandbox backends and Tart guest OS",
+      "chosenDesign": "Fully build Docker and Tart, using a Linux Tart guest that shares Docker's toolchain recipe. Bubblewrap and RelayRunner get the interface, detection and docs only.",
+      "rejectedAlternatives": [
+        "A macOS Tart guest as the default",
+        "Building all four backends now"
+      ],
+      "rationale": "The backend scope was fixed in the clarifications. A Linux guest avoids limits on concurrent macOS guests, and custom images remain possible but untested.",
+      "sourceIds": [
+        "S01-R01-F03",
+        "S02-R01-A03"
+      ]
+    },
+    {
+      "id": "D8",
+      "topic": "Diff audit and hot-file policy",
+      "chosenDesign": "An exact matcher assigns Forbidden, Protected, Owned, Hot or Out-of-scope. Unowned hot files are allowed and landed serially with re-checks, and defaults cover manifests and lockfiles only.",
+      "rejectedAlternatives": [
+        "Reusing doOwnedPathsOverlap for auditing",
+        "Requiring hot files to match ownedPaths",
+        "Including **/index.ts and schemas/*.json by default"
+      ],
+      "rationale": "The graph normalizer already separates tasks with overlapping ownership, so collisions only arise on unowned files. Broad defaults would let any task edit any index file.",
+      "sourceIds": [
+        "S01-R01-A03",
+        "S02-R01-F10"
+      ]
+    },
+    {
+      "id": "D9",
+      "topic": "Re-planning after PLAN_INVALIDATED",
+      "chosenDesign": "Split runs in amend mode once any task has landed. Landed nodes are frozen and spliced back byte for byte, and changes to landed work become follow-up tasks.",
+      "rejectedAlternatives": [
+        "Full re-split followed by skipping matching spec hashes",
+        "Re-opening landed tasks"
+      ],
+      "rationale": "A model will not reproduce specs byte for byte, so full regeneration would usually invalidate finished waves and rebuild them.",
+      "sourceIds": [
+        "S01-R01-A04",
+        "S02-R01-A07",
+        "S02-R01-F03"
+      ]
+    },
+    {
+      "id": "D10",
+      "topic": "Gate order, reviews and code ledger",
+      "chosenDesign": "Audit, hooks and checks run on the captured tree before any AI review, with bounded self-repair. Review passes run forward only, and the code ledger rejects plan resolutions and verifies citations.",
+      "rejectedAlternatives": [
+        "Checking the dirty build directory",
+        "Leaving code ledger validation permissive"
+      ],
+      "rationale": "This protects review quota, prevents false passes from files that never land, and closes the default: break gap in verifyLedger.",
+      "sourceIds": [
+        "S02-R01-A01",
+        "S01-R01-A05"
+      ]
+    },
+    {
+      "id": "D11",
+      "topic": "Configuration activation and lifecycle state",
+      "chosenDesign": "implementation is always present with an enabled flag. New badges are IMPLEMENTING, IMPLEMENTATION_PAUSED, PLAN_INVALIDATED and READY_TO_MERGE, with typed pause reasons, a conditional implement stage and an exhaustive conflict matrix.",
+      "rejectedAlternatives": [
+        "Leaving implementation undefined in plan presets",
+        "Reusing the RUNNING badge for builds"
+      ],
+      "rationale": "This matches the github.enabled pattern and avoids special cases in Settings. RUNNING maps to the plans stage and would move the stepper backwards.",
+      "sourceIds": [
+        "S01-R01-A08",
+        "S01-R01-F02",
+        "S02-R01-A02",
+        "S01-R01-A05"
+      ]
+    },
+    {
+      "id": "D12",
+      "topic": "GitHub progress updates",
+      "chosenDesign": "An explicit syncMilestone() runs at wave boundaries, pauses, escalations and READY_TO_MERGE. It ignores only its own implement lease and shares the landing mutex.",
+      "rejectedAlternatives": [
+        "Only extending badge sets and the sync fingerprint",
+        "Requiring identical base SHAs on resume"
+      ],
+      "rationale": "syncNow skips while any run is in flight, so wave updates would never post. Artifact commits move the tip, so landed status relies on ancestry instead.",
+      "sourceIds": [
+        "S02-R01-F11"
+      ]
+    },
+    {
+      "id": "D13",
+      "topic": "Delivery order and verification",
+      "chosenDesign": "Start with a Slice 0 spike that has a fallback for each external assumption. Then build against a fake driver and real temporary git repositories, with an opt-in live smoke test on Tart and Docker.",
+      "rejectedAlternatives": [
+        "Fixing the driver contract before testing Tart and the vendor CLIs",
+        "Relying only on mocked git"
+      ],
+      "rationale": "Tart behaviour, proxy support and staged logins are unproven here. implement stays experimental until live tests pass on real hosts.",
+      "sourceIds": [
+        "S01-R01-A07",
+        "S01-R01-F03",
+        "S02-R01-A04"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,177 @@
+{
+  "version": 1,
+  "slug": "04-sandboxed-worktree-implementations-factory",
+  "createdAt": "2026-12-22T02:51:43.219Z",
+  "updatedAt": "2026-12-22T06:38:29.606Z",
+  "preset": "plan-standard",
+  "brief": {
+    "path": "00-task-brief.md",
+    "sha256": "c05c2b0c15b171d1d418b4bb06b2289f7c761e6b407210094c6a97abbba18826"
+  },
+  "context": {
+    "path": "data/00-context.json",
+    "sha256": "8abe2853d049bebb3cf6b4d94e247314dad39eb281a7dde984c8c6909554a649",
+    "headSha": "1be39604689409c7ea20a03e3838105ee633a2e0"
+  },
+  "clarifications": {
+    "path": "data/00-clarifications.json",
+    "sha256": "5f85630f38c614ece95b09663a362a2b71bbf7e6a4853b6ffc923db4de4928cc",
+    "briefSha256": "c05c2b0c15b171d1d418b4bb06b2289f7c761e6b407210094c6a97abbba18826"
+  },
+  "suggestions": [
+    {
+      "id": "S01",
+      "path": "01-plan-suggestion-01.md",
+      "sha256": "8966a2793899e77c34a9ed75b8af5254022ad7a294c604b736474989f4363549",
+      "briefSha256": "c05c2b0c15b171d1d418b4bb06b2289f7c761e6b407210094c6a97abbba18826",
+      "createdAt": "2026-12-22T03:59:09.042Z",
+      "agentId": "claude-opus",
+      "configuredModel": "opus",
+      "reportedModel": "claude-opus-5-6",
+      "modelSource": "reported",
+      "family": "anthropic",
+      "status": "active",
+      "blind": true,
+      "blindnessViolated": false,
+      "outsideReads": [],
+      "inputNoteIds": [],
+      "basedOnIds": []
+    },
+    {
+      "id": "S02",
+      "path": "01-plan-suggestion-02.md",
+      "sha256": "9393dda1d804b384f548718084c65ca9fc28817241bcd2d55588107852b34e6d",
+      "briefSha256": "c05c2b0c15b171d1d418b4bb06b2289f7c761e6b407210094c6a97abbba18826",
+      "createdAt": "2026-12-22T03:59:09.042Z",
+      "agentId": "agy-gemini",
+      "configuredModel": "gemini-4-neon-medium",
+      "reportedModel": "gemini-4-neon-medium",
+      "modelSource": "reported",
+      "family": "google",
+      "status": "active",
+      "blind": true,
+      "blindnessViolated": false,
+      "outsideReads": [],
+      "inputNoteIds": [],
+      "basedOnIds": []
+    }
+  ],
+  "suggestionReviews": [
+    {
+      "id": "S01-R01",
+      "jsonPath": "data/01-plan-suggestion-01-review-01.json",
+      "markdownPath": "01-plan-suggestion-01-review-01.md",
+      "sha256": "e3601ed2d430989996e23433b400850ddcf2feca22af9d3da20d8bc3362ed37c",
+      "targetSuggestionId": "S01",
+      "targetSha256": "8966a2793899e77c34a9ed75b8af5254022ad7a294c604b736474989f4363549",
+      "briefSha256": "c05c2b0c15b171d1d418b4bb06b2289f7c761e6b407210094c6a97abbba18826",
+      "createdAt": "2026-12-22T04:01:32.297Z",
+      "reviewerAgentId": "agy-gemini",
+      "family": "google",
+      "rubric": "builtin:cross-review"
+    },
+    {
+      "id": "S02-R01",
+      "jsonPath": "data/01-plan-suggestion-02-review-01.json",
+      "markdownPath": "01-plan-suggestion-02-review-01.md",
+      "sha256": "87e1fd884f0e8c5db174dcf0973a4c3664e8364e9b33b89ad8ead71cdfb503c4",
+      "targetSuggestionId": "S02",
+      "targetSha256": "9393dda1d804b384f548718084c65ca9fc28817241bcd2d55588107852b34e6d",
+      "briefSha256": "c05c2b0c15b171d1d418b4bb06b2289f7c761e6b407210094c6a97abbba18826",
+      "createdAt": "2026-12-22T04:01:37.077Z",
+      "reviewerAgentId": "claude-opus",
+      "family": "anthropic",
+      "rubric": "builtin:cross-review"
+    }
+  ],
+  "masterPlan": {
+    "path": "02-master-plan.md",
+    "sha256": "0f568f15c26aeddec885701341d4f9ab11953eed3edaaf04eb2cc68bfc7708c8",
+    "briefSha256": "c05c2b0c15b171d1d418b4bb06b2289f7c761e6b407210094c6a97abbba18826",
+    "revision": 1,
+    "updatedAt": "2026-12-22T05:17:11.795Z",
+    "lastAuthor": "agent",
+    "agentId": "claude-opus",
+    "ledgerPath": "data/02-ledger.json",
+    "decisionsPath": "data/02-decisions.json",
+    "history": [
+      {
+        "revision": 1,
+        "sha256": "0f568f15c26aeddec885701341d4f9ab11953eed3edaaf04eb2cc68bfc7708c8",
+        "briefSha256": "c05c2b0c15b171d1d418b4bb06b2289f7c761e6b407210094c6a97abbba18826",
+        "historyPath": "data/02-master-plan-history/v01.md",
+        "createdAt": "2026-12-22T05:17:11.795Z",
+        "author": "agent",
+        "agentId": "claude-opus",
+        "inputNoteIds": []
+      }
+    ]
+  },
+  "masterReviews": [
+    {
+      "id": "M-R01",
+      "passId": "sufficiency",
+      "rubric": "builtin:plan-sufficiency",
+      "jsonPath": "data/02-master-plan-review-01.json",
+      "markdownPath": "02-master-plan-review-01.md",
+      "sha256": "ce5507ea713908974c35606814898986771693a9ad51b2a333fa1b2636a446fa",
+      "targetSha256": "0f568f15c26aeddec885701341d4f9ab11953eed3edaaf04eb2cc68bfc7708c8",
+      "briefSha256": "c05c2b0c15b171d1d418b4bb06b2289f7c761e6b407210094c6a97abbba18826",
+      "reviewerAgentId": "agy-gemini",
+      "family": "google",
+      "approved": true,
+      "createdAt": "2026-12-22T05:18:33.724Z"
+    }
+  ],
+  "approval": {
+    "status": "APPROVED",
+    "approvedBy": "human:iserter",
+    "approvedAt": "2026-12-22T06:32:17.286Z",
+    "approvedSha256": "0f568f15c26aeddec885701341d4f9ab11953eed3edaaf04eb2cc68bfc7708c8",
+    "passesVerifiedOnSha256": "0f568f15c26aeddec885701341d4f9ab11953eed3edaaf04eb2cc68bfc7708c8"
+  },
+  "taskGraph": {
+    "path": "data/03-task-graph.json",
+    "sha256": "7b9193aecf5ba2afa55f7b0794b80df28baec3eac2539dede6be040ba5867393",
+    "approvedMasterSha256": "0f568f15c26aeddec885701341d4f9ab11953eed3edaaf04eb2cc68bfc7708c8",
+    "renderedTaskPaths": [
+      "tasks/01-implementation-config-presets.md",
+      "tasks/02-implementation-records-wire-contracts.md",
+      "tasks/03-sandbox-spike-driver-contract.md",
+      "tasks/04-strict-code-ledger.md",
+      "tasks/05-exhaustive-conflict-matrix.md",
+      "tasks/06-hardened-git-plumbing.md",
+      "tasks/07-exact-diff-audit.md",
+      "tasks/08-records-and-state-evaluator.md",
+      "tasks/09-sandbox-registry-basic-drivers.md",
+      "tasks/10-pairing-rubrics-prompts.md",
+      "tasks/11-frozen-graph-amend-splice.md",
+      "tasks/12-credential-bridge.md",
+      "tasks/13-egress-proxy.md",
+      "tasks/14-web-implementation-models.md",
+      "tasks/15-snapshot-ref-option.md",
+      "tasks/16-guest-runner-sandboxed-provider.md",
+      "tasks/17-setup-cache-checks.md",
+      "tasks/18-hook-discovery-routing.md",
+      "tasks/19-plan-invalidated-escalation.md",
+      "tasks/20-task-state-badges.md",
+      "tasks/21-docker-driver.md",
+      "tasks/22-tart-driver.md",
+      "tasks/23-write-mode-builder.md",
+      "tasks/24-code-review-passes.md",
+      "tasks/25-serialized-landing.md",
+      "tasks/26-doctor-preview-sandbox-wiring.md",
+      "tasks/27-task-runner.md",
+      "tasks/28-artifact-commit-push-routing.md",
+      "tasks/29-wave-scheduler.md",
+      "tasks/30-implementation-settings-doctor-ui.md",
+      "tasks/31-engine-facade.md",
+      "tasks/32-server-implementation-api.md",
+      "tasks/33-cli-and-skill.md",
+      "tasks/34-github-milestone-sync.md",
+      "tasks/35-engine-scenario-tests.md",
+      "tasks/36-wave-board-ui.md",
+      "tasks/37-live-smoke-and-docs.md"
+    ]
+  }
+}
