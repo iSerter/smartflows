@@ -1,0 +1,195 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { RawImplementationConfigSchema, RawSmartFlowsConfigSchema } from './config'
+import { resolveEffectiveConfig } from './presets'
+
+const schemaPath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../schemas/smartflows.schema.json'
+)
+
+const pass = (id: string, rubric: string) => ({
+  id,
+  rubric,
+  reviewers: 'different-family',
+  count: 1,
+  defaultReviseRounds: 1
+})
+const sufficiency = pass('sufficiency', 'builtin:plan-sufficiency')
+const security = pass('security', 'builtin:security')
+const synthesis = (rounds: number) => ({
+  agent: 'claude-opus',
+  decomposerAgent: 'claude-opus',
+  allowAutoApproveForSplit: false,
+  maxAutoRevisionsPerInvocation: rounds
+})
+const standardReview = {
+  reviewsPerSuggestion: 1,
+  policy: 'different-family',
+  rubric: 'builtin:cross-review'
+}
+const deepPlanning = {
+  clarify: { enabled: true, agent: 'claude-opus' },
+  suggestions: { agents: ['claude-opus', 'agy-gemini', 'opencode'], blind: true },
+  crossReview: {
+    reviewsPerSuggestion: 'all-peers',
+    policy: 'all-peers',
+    rubric: 'builtin:cross-review'
+  },
+  synthesis: synthesis(4),
+  masterReviewPasses: [sufficiency, security]
+}
+
+describe('implementation config', () => {
+  it('leaves planning unchanged for all four presets', () => {
+    const planning = (preset: string) => resolveEffectiveConfig({ version: 1, preset }).planning
+    expect(planning('plan-standard')).toEqual({
+      clarify: { enabled: true, agent: 'claude-opus' },
+      suggestions: { agents: ['claude-opus', 'agy-gemini'], blind: true },
+      crossReview: standardReview,
+      synthesis: synthesis(2),
+      masterReviewPasses: [sufficiency]
+    })
+    expect(planning('plan-deep')).toEqual(deepPlanning)
+    expect(planning('full-factory')).toEqual(deepPlanning)
+    expect(planning('quick-build')).toEqual({
+      clarify: { enabled: false, agent: 'claude-opus' },
+      suggestions: { agents: ['claude-opus', 'agy-gemini'], blind: true },
+      crossReview: standardReview,
+      synthesis: synthesis(1),
+      masterReviewPasses: [sufficiency]
+    })
+  })
+
+  it('is always present, with exact defaults, and disabled for planning presets', () => {
+    expect(resolveEffectiveConfig().implementation).toEqual({
+      enabled: false,
+      builder: { agent: 'claude-opus', perWave: {}, perTask: {}, autoRepairRounds: 2 },
+      checks: [],
+      worktreeSetupCmd: null,
+      setup: {
+        timeoutMinutes: 15,
+        cacheKeyFiles: ['package.json', 'pnpm-lock.yaml'],
+        cachePaths: ['node_modules'],
+        lockfileCmd: null
+      },
+      codeReviewPasses: [],
+      integrationReviewPasses: [],
+      sandbox: {
+        backend: 'auto',
+        image: null,
+        maxConcurrent: 2,
+        cpus: 4,
+        memoryMb: 8192,
+        checkTimeoutMinutes: 20,
+        setupAllowedHosts: ['registry.npmjs.org'],
+        hookAllowedHosts: [],
+        allowUnsafeLocal: false
+      },
+      integration: {
+        branchPrefix: 'smartflows/',
+        hotFiles: [
+          'package.json',
+          '**/package.json',
+          'pnpm-lock.yaml',
+          'package-lock.json',
+          'yarn.lock'
+        ],
+        reviewWaves: 'every'
+      }
+    })
+    expect(resolveEffectiveConfig({ preset: 'plan-deep' }).implementation.enabled).toBe(false)
+  })
+
+  it('enables the factory presets with their review passes', () => {
+    const full = resolveEffectiveConfig({ preset: 'full-factory' }).implementation
+    expect(full.enabled).toBe(true)
+    expect(full.codeReviewPasses.map((p) => p.rubric)).toEqual([
+      'builtin:code-review',
+      'builtin:security'
+    ])
+    expect(full.integrationReviewPasses.map((p) => p.rubric)).toEqual(['builtin:integration-review'])
+    expect(full.integration.reviewWaves).toBe('every')
+
+    const quick = resolveEffectiveConfig({ preset: 'quick-build' }).implementation
+    expect(quick.enabled).toBe(true)
+    expect(quick.codeReviewPasses.map((p) => p.rubric)).toEqual(['builtin:code-review'])
+    expect(quick.integrationReviewPasses).toHaveLength(1)
+    expect(quick.integration.reviewWaves).toBe('final')
+  })
+
+  it('replaces only supplied slots and fills them from schema defaults, not the preset', () => {
+    const preset = resolveEffectiveConfig({ preset: 'quick-build' }).implementation
+    const checksOnly = resolveEffectiveConfig({
+      preset: 'quick-build',
+      implementation: { checks: ['pnpm test'] }
+    }).implementation
+    expect(checksOnly).toEqual({ ...preset, checks: ['pnpm test'] })
+
+    const slots = resolveEffectiveConfig({
+      preset: 'quick-build',
+      implementation: { integration: { branchPrefix: 'sf/' }, codeReviewPasses: [] }
+    }).implementation
+    expect(slots.integration.branchPrefix).toBe('sf/')
+    expect(slots.integration.reviewWaves).toBe('every')
+    expect(slots.codeReviewPasses).toEqual([])
+    expect(slots.integrationReviewPasses).toEqual(preset.integrationReviewPasses)
+  })
+
+  it('checks agent references only when enabled', () => {
+    const cases = [
+      { builder: { agent: 'ghost' } },
+      { builder: { perWave: { '1': 'ghost' } } },
+      { builder: { perTask: { T01: 'ghost' } } },
+      { codeReviewPasses: [{ ...pass('x', 'r'), reviewers: ['ghost'] }] },
+      { integrationReviewPasses: [{ ...pass('x', 'r'), reviewers: ['ghost'] }] }
+    ]
+    for (const impl of cases) {
+      expect(() => resolveEffectiveConfig({ implementation: impl })).not.toThrow()
+      expect(() => resolveEffectiveConfig({ implementation: { ...impl, enabled: true } })).toThrow(
+        /implementation\..*unknown agent 'ghost'/
+      )
+    }
+  })
+
+  it('rejects malformed wave keys and unknown backends', () => {
+    const ok = (v: unknown) => RawSmartFlowsConfigSchema.safeParse({ implementation: v }).success
+    expect(ok({ builder: { perWave: { first: 'codex' } } })).toBe(false)
+    expect(ok({ sandbox: { backend: 'podman' } })).toBe(false)
+  })
+
+  it('keeps recursive key parity with smartflows.schema.json', () => {
+    const root = JSON.parse(fs.readFileSync(schemaPath, 'utf-8'))
+    const deref = (node: any): any =>
+      node.$ref
+        ? node.$ref
+            .slice(2)
+            .split('/')
+            .reduce((n: any, k: string) => n[k], root)
+        : node
+    const unwrap = (t: z.ZodTypeAny): z.ZodTypeAny =>
+      t instanceof z.ZodOptional || t instanceof z.ZodNullable
+        ? unwrap(t.unwrap())
+        : t instanceof z.ZodDefault
+          ? unwrap(t.removeDefault())
+          : t
+    const compared: string[] = []
+    const compare = (zodType: z.ZodTypeAny, jsonNode: any, where: string): void => {
+      const t = unwrap(zodType)
+      const j = deref(jsonNode)
+      if (t instanceof z.ZodArray) return compare(t.element, j.items, `${where}[]`)
+      if (!(t instanceof z.ZodObject)) return
+      compared.push(where)
+      expect(j.additionalProperties, where).toBe(false)
+      expect(Object.keys(j.properties).sort(), where).toEqual(Object.keys(t.shape).sort())
+      for (const [k, v] of Object.entries(t.shape)) {
+        compare(v as z.ZodTypeAny, j.properties[k], `${where}.${k}`)
+      }
+    }
+    compare(RawImplementationConfigSchema, root.properties.implementation, 'implementation')
+    expect(compared).toHaveLength(7)
+  })
+})

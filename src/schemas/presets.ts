@@ -1,9 +1,14 @@
 import {
   EffectiveSmartFlowsConfigSchema,
+  ImplementationBuilderSchema,
+  ImplementationIntegrationSchema,
+  ImplementationSandboxSchema,
+  ImplementationSetupSchema,
   RawSmartFlowsConfigSchema,
   type AgentConfig,
   type EffectiveSmartFlowsConfig,
   type Effort,
+  type ImplementationConfig,
   type PresetName,
   type RawSmartFlowsConfig
 } from './config'
@@ -50,12 +55,46 @@ export const DEFAULT_FALLBACKS: Record<string, string[]> = {
   'claude-opus': ['agy-gemini', 'opencode', 'codex']
 }
 
+function buildImplementationDefaults(
+  overrides: Partial<ImplementationConfig> = {}
+): ImplementationConfig {
+  return {
+    enabled: false,
+    builder: ImplementationBuilderSchema.parse({}),
+    checks: [],
+    worktreeSetupCmd: null,
+    setup: ImplementationSetupSchema.parse({}),
+    codeReviewPasses: [],
+    integrationReviewPasses: [],
+    sandbox: ImplementationSandboxSchema.parse({}),
+    integration: ImplementationIntegrationSchema.parse({}),
+    ...overrides
+  }
+}
+
+const CODE_REVIEW_PASS = {
+  id: 'code-review',
+  rubric: 'builtin:code-review',
+  reviewers: 'different-family' as const,
+  count: 1,
+  defaultReviseRounds: 1
+}
+
+const INTEGRATION_REVIEW_PASS = {
+  id: 'integration-review',
+  rubric: 'builtin:integration-review',
+  reviewers: 'different-family' as const,
+  count: 1,
+  defaultReviseRounds: 1
+}
+
 const BASE_SHARED = {
   $schema: './schemas/smartflows.schema.json',
   version: 1 as const,
   tasksDir: 'tasks',
   agents: DEFAULT_AGENTS,
   fallbacks: DEFAULT_FALLBACKS,
+  implementation: buildImplementationDefaults(),
   concurrency: {
     'claude-code': 2,
     antigravity: 2,
@@ -170,11 +209,24 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
       ]
     }
   },
-  // Phase 3 reserved presets resolve to complete planning defaults in Phase 1
   'full-factory': {
     ...BASE_SHARED,
     preset: 'full-factory',
     agents: buildDefaultAgents('high'),
+    implementation: buildImplementationDefaults({
+      enabled: true,
+      codeReviewPasses: [
+        CODE_REVIEW_PASS,
+        {
+          id: 'security',
+          rubric: 'builtin:security',
+          reviewers: 'different-family',
+          count: 1,
+          defaultReviseRounds: 1
+        }
+      ],
+      integrationReviewPasses: [INTEGRATION_REVIEW_PASS]
+    }),
     planning: {
       clarify: { enabled: true, agent: 'claude-opus' },
       suggestions: {
@@ -213,6 +265,12 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
   'quick-build': {
     ...BASE_SHARED,
     preset: 'quick-build',
+    implementation: buildImplementationDefaults({
+      enabled: true,
+      codeReviewPasses: [CODE_REVIEW_PASS],
+      integrationReviewPasses: [INTEGRATION_REVIEW_PASS],
+      integration: ImplementationIntegrationSchema.parse({ reviewWaves: 'final' })
+    }),
     planning: {
       clarify: { enabled: false, agent: 'claude-opus' },
       suggestions: {
@@ -303,6 +361,11 @@ export function resolveEffectiveConfig(rawInput?: unknown): EffectiveSmartFlowsC
       synthesis,
       masterReviewPasses
     },
+    // Whole-slot replacement: parsed raw slots already carry schema defaults.
+    implementation: {
+      ...preset.implementation,
+      ...definedSlots(raw.implementation)
+    },
     concurrency: {
       ...preset.concurrency,
       ...(raw.concurrency ?? {})
@@ -340,6 +403,12 @@ export function resolveEffectiveConfig(rawInput?: unknown): EffectiveSmartFlowsC
   return parsed
 }
 
+function definedSlots<T extends object>(slots: T | undefined): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(structuredClone(slots ?? {})).filter(([, v]) => v !== undefined)
+  ) as Partial<T>
+}
+
 function validateAgentReferences(cfg: EffectiveSmartFlowsConfig): void {
   const known = new Set(Object.keys(cfg.agents))
   const check = (id: string, where: string): void => {
@@ -362,6 +431,22 @@ function validateAgentReferences(cfg: EffectiveSmartFlowsConfig): void {
       for (const r of pass.reviewers) {
         check(r, `planning.masterReviewPasses[${pass.id}].reviewers`)
       }
+    }
+  }
+
+  const impl = cfg.implementation
+  if (!impl.enabled) return
+  check(impl.builder.agent, 'implementation.builder.agent')
+  for (const [wave, id] of Object.entries(impl.builder.perWave)) {
+    check(id, `implementation.builder.perWave[${wave}]`)
+  }
+  for (const [taskId, id] of Object.entries(impl.builder.perTask)) {
+    check(id, `implementation.builder.perTask[${taskId}]`)
+  }
+  for (const slot of ['codeReviewPasses', 'integrationReviewPasses'] as const) {
+    for (const pass of impl[slot]) {
+      if (!Array.isArray(pass.reviewers)) continue
+      for (const r of pass.reviewers) check(r, `implementation.${slot}[${pass.id}].reviewers`)
     }
   }
 }

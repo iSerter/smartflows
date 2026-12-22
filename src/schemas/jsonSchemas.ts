@@ -232,6 +232,44 @@ export const MASTER_REVIEW_OUTPUT_JSON_SCHEMA = {
   }
 }
 
+const TASK_NODE_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'id',
+    'slug',
+    'title',
+    'wave',
+    'isSharedContractWave0',
+    'dependsOn',
+    'ownedPaths',
+    'verifyCommands',
+    'specMarkdown'
+  ],
+  properties: {
+    id: { type: 'string', minLength: 1 },
+    slug: { type: 'string', minLength: 1 },
+    title: { type: 'string', minLength: 1 },
+    wave: { type: 'integer', minimum: 0 },
+    isSharedContractWave0: { type: 'boolean' },
+    dependsOn: {
+      type: 'array',
+      items: { type: 'string' }
+    },
+    ownedPaths: {
+      type: 'array',
+      minItems: 1,
+      items: { type: 'string', minLength: 1 }
+    },
+    verifyCommands: {
+      type: 'array',
+      minItems: 1,
+      items: { type: 'string', minLength: 1 }
+    },
+    specMarkdown: { type: 'string', minLength: 1 }
+  }
+}
+
 export const TASK_GRAPH_OUTPUT_JSON_SCHEMA = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   type: 'object',
@@ -241,43 +279,96 @@ export const TASK_GRAPH_OUTPUT_JSON_SCHEMA = {
     tasks: {
       type: 'array',
       minItems: 1,
+      items: TASK_NODE_JSON_SCHEMA
+    }
+  }
+}
+
+const CODE_FINDING_JSON_SCHEMA = {
+  ...FINDING_JSON_SCHEMA,
+  properties: {
+    ...FINDING_JSON_SCHEMA.properties,
+    anchor: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'file'],
+      properties: {
+        kind: { type: 'string', enum: ['code_location'] },
+        file: { type: 'string', minLength: 1 },
+        startLine: { type: 'integer', minimum: 1 },
+        endLine: { type: 'integer', minimum: 1 }
+      }
+    }
+  }
+}
+
+export const CODE_REVIEW_OUTPUT_JSON_SCHEMA = {
+  $schema: 'http://json-schema.org/draft-07/schema#',
+  type: 'object',
+  additionalProperties: false,
+  required: ['approved', 'summary', 'findings', 'nonBlockingNotes'],
+  properties: {
+    approved: { type: 'boolean' },
+    summary: { type: 'string', minLength: 1 },
+    findings: { type: 'array', items: CODE_FINDING_JSON_SCHEMA },
+    nonBlockingNotes: { type: 'array', items: { type: 'string' } }
+  }
+}
+
+export const BUILDER_REPORT_OUTPUT_JSON_SCHEMA = {
+  $schema: 'http://json-schema.org/draft-07/schema#',
+  type: 'object',
+  additionalProperties: false,
+  required: ['summary', 'testsAdded', 'ledgerEntries'],
+  properties: {
+    summary: { type: 'string', minLength: 1 },
+    testsAdded: { type: 'array', items: { type: 'string', minLength: 1 } },
+    ledgerEntries: {
+      type: 'array',
       items: {
         type: 'object',
         additionalProperties: false,
-        required: [
-          'id',
-          'slug',
-          'title',
-          'wave',
-          'isSharedContractWave0',
-          'dependsOn',
-          'ownedPaths',
-          'verifyCommands',
-          'specMarkdown'
-        ],
+        required: ['findingId', 'sourceId', 'kind', 'title', 'resolution'],
         properties: {
-          id: { type: 'string', minLength: 1 },
-          slug: { type: 'string', minLength: 1 },
+          findingId: { type: 'string', minLength: 1 },
+          sourceId: { type: 'string', minLength: 1 },
+          kind: { type: 'string', enum: ['code_finding', 'integration_finding'] },
           title: { type: 'string', minLength: 1 },
-          wave: { type: 'integer', minimum: 0 },
-          isSharedContractWave0: { type: 'boolean' },
-          dependsOn: {
-            type: 'array',
-            items: { type: 'string' }
+          resolution: {
+            type: 'string',
+            enum: ['fixed', 'rejected_false_positive', 'plan_invalidated']
           },
-          ownedPaths: {
-            type: 'array',
-            minItems: 1,
-            items: { type: 'string', minLength: 1 }
-          },
-          verifyCommands: {
-            type: 'array',
-            minItems: 1,
-            items: { type: 'string', minLength: 1 }
-          },
-          specMarkdown: { type: 'string', minLength: 1 }
+          summaryOfChange: { type: 'string' },
+          rationale: { type: 'string' },
+          citedFile: { type: 'string' },
+          citedTest: { type: 'string' }
         }
       }
+    },
+    noChangeReason: { type: 'string', minLength: 1 },
+    escalation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['findingIds', 'evidence', 'affectedHeadings', 'proposedPlanDelta'],
+      properties: {
+        findingIds: { type: 'array', items: { type: 'string', minLength: 1 } },
+        evidence: { type: 'string', minLength: 1 },
+        affectedHeadings: { type: 'array', items: { type: 'string', minLength: 1 } },
+        proposedPlanDelta: { type: 'string', minLength: 1 }
+      }
     }
+  }
+}
+
+export const AMEND_SPLIT_OUTPUT_JSON_SCHEMA = {
+  $schema: 'http://json-schema.org/draft-07/schema#',
+  type: 'object',
+  additionalProperties: false,
+  required: ['changed', 'added', 'removedIds', 'unchangedIds'],
+  properties: {
+    changed: { type: 'array', items: TASK_NODE_JSON_SCHEMA },
+    added: { type: 'array', items: TASK_NODE_JSON_SCHEMA },
+    removedIds: { type: 'array', items: { type: 'string', minLength: 1 } },
+    unchangedIds: { type: 'array', items: { type: 'string', minLength: 1 } }
   }
 }

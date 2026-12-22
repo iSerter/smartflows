@@ -143,6 +143,12 @@ export type SmartFlowsLiveEvent =
       badge: string
       reason: string
     }
+  | {
+      type: 'implementation-updated'
+      taskSlug: string
+      reason: string
+      scopeId?: string
+    }
 
 export class CasConflictError extends Error {
   readonly code = 'CAS_CONFLICT' as const

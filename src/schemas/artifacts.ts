@@ -150,7 +150,13 @@ export type LedgerResolution = z.infer<typeof LedgerResolutionSchema>
 export const LedgerEntrySchema = z.object({
   findingId: z.string().min(1),
   sourceId: z.string().min(1), // e.g. S01-R01 or M-R01
-  kind: z.enum(['finding', 'must_adopt', 'master_blocking']),
+  kind: z.enum([
+    'finding',
+    'must_adopt',
+    'master_blocking',
+    'code_finding',
+    'integration_finding'
+  ]),
   title: z.string().min(1),
   resolution: LedgerResolutionSchema,
   targetHeading: z.string().optional(),
@@ -422,6 +428,13 @@ export const TaskManifestSchema = z.object({
       approvedMasterSha256: z.string().min(1),
       renderedTaskPaths: z.array(z.string())
     })
+    .optional(),
+  /** Pointer only: write-once records under `data/04-implementation/` are authoritative. */
+  implementation: z
+    .object({
+      indexPath: z.string().min(1),
+      sha256: z.string().min(1)
+    })
     .optional()
 })
 export type TaskManifest = z.infer<typeof TaskManifestSchema>
@@ -436,7 +449,9 @@ export const CommandKindSchema = z.enum([
   'review-master',
   'master',
   'approve',
-  'split'
+  'split',
+  'implement',
+  'check'
 ])
 export type CommandKind = z.infer<typeof CommandKindSchema>
 

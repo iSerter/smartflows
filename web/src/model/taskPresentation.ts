@@ -110,6 +110,38 @@ export const TASK_BADGE_PRESENTATION: Record<TaskLifecycleBadge, BadgePresentati
     caption: 'Split complete',
     needsHumanAttention: false
   },
+  IMPLEMENTING: {
+    label: 'Building',
+    tone: 'info',
+    icon: 'loader',
+    stage: 'approved',
+    caption: 'Build in progress',
+    needsHumanAttention: false
+  },
+  IMPLEMENTATION_PAUSED: {
+    label: 'Build paused',
+    tone: 'attention',
+    icon: 'alert-triangle',
+    stage: 'approved',
+    caption: 'Needs your decision',
+    needsHumanAttention: true
+  },
+  PLAN_INVALIDATED: {
+    label: 'Plan needs changes',
+    tone: 'danger',
+    icon: 'alert-triangle',
+    stage: 'approved',
+    caption: 'Builder escalated the plan',
+    needsHumanAttention: true
+  },
+  READY_TO_MERGE: {
+    label: 'Ready to merge',
+    tone: 'success',
+    icon: 'shield-check',
+    stage: 'approved',
+    caption: 'Verified branch ready',
+    needsHumanAttention: true
+  },
   COMPLETED: {
     label: 'Completed',
     tone: 'success',
@@ -143,6 +175,8 @@ export type NextActionKind =
   | 'review-edits-and-approve'
   | 'split-into-tasks'
   | 'view-task-dag'
+  | 'resolve-implementation'
+  | 'view-merge-instructions'
   | 'reopen-task'
 
 export interface SecondaryGateChip {
@@ -376,6 +410,46 @@ export function deriveNextAction(
         title: 'Approved and split into execution waves',
         ctaLabel: 'View task DAG',
         reason: 'Inspect wave ordering, dependencies, and owned paths in the Task DAG view.',
+        tone: 'success',
+        secondaryChips
+      }
+
+    case 'IMPLEMENTING':
+      return {
+        action: 'watch-live',
+        title: 'Building in the sandbox',
+        ctaLabel: 'Watch live',
+        reason: 'Builders, checks and reviewers are working through the task waves.',
+        tone: 'info',
+        secondaryChips
+      }
+
+    case 'IMPLEMENTATION_PAUSED':
+      return {
+        action: 'resolve-implementation',
+        title: 'The build is paused',
+        ctaLabel: 'See what is needed',
+        reason: 'Work remains and a decision is needed before the build can continue.',
+        tone: 'attention',
+        secondaryChips
+      }
+
+    case 'PLAN_INVALIDATED':
+      return {
+        action: 'revise-master',
+        title: 'A builder found a problem in the plan',
+        ctaLabel: 'Revise Master Plan',
+        reason: 'Review the escalation, then revise and approve the plan again.',
+        tone: 'danger',
+        secondaryChips
+      }
+
+    case 'READY_TO_MERGE':
+      return {
+        action: 'view-merge-instructions',
+        title: 'Every wave passed and the branch is ready',
+        ctaLabel: 'Show merge commands',
+        reason: 'SmartFlows never merges for you. Review the branch, then merge it yourself.',
         tone: 'success',
         secondaryChips
       }

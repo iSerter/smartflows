@@ -14,6 +14,10 @@ export type TaskLifecycleBadge =
   | 'HUMAN_EDITED_DIFF_READY'
   | 'APPROVED'
   | 'SPLIT_COMPLETE'
+  | 'IMPLEMENTING'
+  | 'IMPLEMENTATION_PAUSED'
+  | 'PLAN_INVALIDATED'
+  | 'READY_TO_MERGE'
   | 'COMPLETED'
   | 'CANCELLED'
 
@@ -61,6 +65,111 @@ export type LiveEventWire =
       badge: string
       reason: string
     }
+  | {
+      type: 'implementation-updated'
+      projectId: string
+      taskSlug: string
+      reason: string
+      /** Task ID or `W<N>` whose records changed, when known. */
+      scopeId?: string
+    }
+
+export type PauseReasonWire =
+  | 'checks-failed'
+  | 'scope-violation'
+  | 'protected-path'
+  | 'rebase-conflict'
+  | 'review-blocked'
+  | 'hook-blocked'
+  | 'baseline-red'
+  | 'approval-changed'
+  | 'branch-diverged'
+  | 'sandbox-unavailable'
+  | 'agent-unavailable'
+  | 'resource-limit'
+  | 'wave-complete'
+  | 'batch-time-limit'
+  | 'stopped'
+  | 'interrupted'
+
+/** `stale` means a result exists, but for a different tree, graph or config. */
+export type GateStatusWire = 'none' | 'passed' | 'failed' | 'stale'
+
+export interface PassBadgeWire {
+  passId: string
+  rubric: string
+  status: 'pending' | 'approved' | 'changes-requested' | 'stale'
+  reviewerAgentId?: string
+  sameFamilyWarning?: boolean
+  openFindingCount: number
+}
+
+export interface ImplementationPauseWire {
+  reason: PauseReasonWire
+  message: string
+  scopeId?: string
+  /** Paths relative to `data/04-implementation/`. */
+  evidencePaths: string[]
+}
+
+export interface ImplementationTaskStateWire {
+  taskId: string
+  title: string
+  wave: number
+  status: 'blocked' | 'ready' | 'in-progress' | 'paused' | 'escalated' | 'landed'
+  latestBuildId?: string
+  builderAgentId?: string
+  checkpointTreeSha?: string
+  audit: GateStatusWire
+  checks: GateStatusWire
+  passes: PassBadgeWire[]
+  pause?: ImplementationPauseWire
+  /** Protected paths waiting for a human acknowledgement. */
+  unacknowledgedProtectedPaths: string[]
+  landedCommitSha?: string
+  unsandboxed: boolean
+}
+
+export interface ImplementationWaveStateWire {
+  wave: number
+  /** `gate-pending`: every task landed, wave checks or reviews still to pass. */
+  status: 'blocked' | 'open' | 'gate-pending' | 'passed'
+  taskIds: string[]
+  checks: GateStatusWire
+  passes: PassBadgeWire[]
+}
+
+export interface ImplementationEscalationWire {
+  id: string
+  scopeId: string
+  findingIds: string[]
+  evidence: string
+  affectedHeadings: Array<{ heading: string; resolved: boolean }>
+  proposedPlanDelta: string
+  createdAt: string
+}
+
+export interface ImplementationStateWire {
+  /** False until the first run record exists. */
+  started: boolean
+  running: boolean
+  readyToMerge: boolean
+  latestRunId?: string
+  branch?: string
+  baseSha?: string
+  tipSha?: string
+  backend?: string
+  /** Lowest wave that has not passed its gate; null when all have. */
+  currentWave: number | null
+  waves: ImplementationWaveStateWire[]
+  tasks: ImplementationTaskStateWire[]
+  readyTaskIds: string[]
+  landedTaskIds: string[]
+  /** Null while running, before the first run, and when ready to merge. */
+  pause: ImplementationPauseWire | null
+  openEscalations: ImplementationEscalationWire[]
+  warnings: string[]
+}
 
 export interface LiveRunSummaryWire {
   agentRunId: string

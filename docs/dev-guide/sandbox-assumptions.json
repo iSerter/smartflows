@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "host": {
+    "platform": "darwin",
+    "arch": "arm64"
+  },
+  "rows": [
+    {
+      "id": "registry-overrides",
+      "assumption": "CliAgentRegistry overrides work for real provider IDs through RunQueue",
+      "status": "confirmed",
+      "evidence": "RunQueue called the override for claude-code:write, antigravity:write, codex:write, opencode:write",
+      "toolVersions": {},
+      "fallback": "Small additive cli-agents release",
+      "probedAt": "2026-12-22T07:05:16.445Z"
+    },
+    {
+      "id": "write-structured-output",
+      "assumption": "mode: 'write' works with structured output",
+      "provider": "claude-code",
+      "status": "unverified",
+      "evidence": "Needs --live because it spends subscription quota",
+      "toolVersions": {},
+      "fallback": "The builder writes its report to a dedicated output mount",
+      "probedAt": null
+    },
+    {
+      "id": "write-structured-output",
+      "assumption": "mode: 'write' works with structured output",
+      "provider": "antigravity",
+      "status": "unverified",
+      "evidence": "Needs --live because it spends subscription quota",
+      "toolVersions": {},
+      "fallback": "The builder writes its report to a dedicated output mount",
+      "probedAt": null
+    },
+    {
+      "id": "write-structured-output",
+      "assumption": "mode: 'write' works with structured output",
+      "provider": "codex",
+      "status": "unverified",
+      "evidence": "Needs --live because it spends subscription quota",
+      "toolVersions": {},
+      "fallback": "The builder writes its report to a dedicated output mount",
+      "probedAt": null
+    },
+    {
+      "id": "write-structured-output",
+      "assumption": "mode: 'write' works with structured output",
+      "provider": "opencode",
+      "status": "unverified",
+      "evidence": "Needs --live because it spends subscription quota",
+      "toolVersions": {},
+      "fallback": "The builder writes its report to a dedicated output mount",
+      "probedAt": null
+    },
+    {
+      "id": "https-proxy",
+      "assumption": "The CLI sends its traffic through HTTPS_PROXY",
+      "provider": "claude-code",
+      "status": "unverified",
+      "evidence": "Needs the sandbox image",
+      "toolVersions": {},
+      "fallback": "Mark the provider unavailable for building",
+      "probedAt": null
+    },
+    {
+      "id": "https-proxy",
+      "assumption": "The CLI sends its traffic through HTTPS_PROXY",
+      "provider": "antigravity",
+      "status": "unverified",
+      "evidence": "Needs the sandbox image",
+      "toolVersions": {},
+      "fallback": "Mark the provider unavailable for building",
+      "probedAt": null
+    },
+    {
+      "id": "https-proxy",
+      "assumption": "The CLI sends its traffic through HTTPS_PROXY",
+      "provider": "codex",
+      "status": "unverified",
+      "evidence": "Needs the sandbox image",
+      "toolVersions": {},
+      "fallback": "Mark the provider unavailable for building",
+      "probedAt": null
+    },
+    {
+      "id": "https-proxy",
+      "assumption": "The CLI sends its traffic through HTTPS_PROXY",
+      "provider": "opencode",
+      "status": "unverified",
+      "evidence": "Needs the sandbox image",
+      "toolVersions": {},
+      "fallback": "Mark the provider unavailable for building",
+      "probedAt": null
+    },
+    {
+      "id": "staged-credentials",
+      "assumption": "The CLI logs in from staged credentials",
+      "provider": "claude-code",
+      "status": "unverified",
+      "evidence": "Needs a real login inside the sandbox; run pnpm smoke:sandbox",
+      "toolVersions": {},
+      "fallback": "Mark the provider unavailable for building if its login fails in the guest",
+      "probedAt": null
+    },
+    {
+      "id": "staged-credentials",
+      "assumption": "The CLI logs in from staged credentials",
+      "provider": "antigravity",
+      "status": "unverified",
+      "evidence": "Needs a real login inside the sandbox; run pnpm smoke:sandbox",
+      "toolVersions": {},
+      "fallback": "Mark the provider unavailable for building if its login fails in the guest",
+      "probedAt": null
+    },
+    {
+      "id": "staged-credentials",
+      "assumption": "The CLI logs in from staged credentials",
+      "provider": "codex",
+      "status": "unverified",
+      "evidence": "Needs a real login inside the sandbox; run pnpm smoke:sandbox",
+      "toolVersions": {},
+      "fallback": "Mark the provider unavailable for building if its login fails in the guest",
+      "probedAt": null
+    },
+    {
+      "id": "staged-credentials",
+      "assumption": "The CLI logs in from staged credentials",
+      "provider": "opencode",
+      "status": "unverified",
+      "evidence": "Needs a real login inside the sandbox; run pnpm smoke:sandbox",
+      "toolVersions": {},
+      "fallback": "Mark the provider unavailable for building if its login fails in the guest",
+      "probedAt": null
+    },
+    {
+      "id": "tart",
+      "assumption": "Tart supports streamed exec, read-only mounts and host-only networking",
+      "status": "unverified",
+      "evidence": "Tart is not installed on the probing host",
+      "toolVersions": {},
+      "fallback": "Pin a minimum version, or use Docker on macOS until resolved",
+      "probedAt": null
+    },
+    {
+      "id": "git-plumbing",
+      "assumption": "git supports merge-tree --write-tree and --attr-source",
+      "status": "confirmed",
+      "evidence": "merge-tree --write-tree and --attr-source both worked in a scratch repository",
+      "toolVersions": {
+        "git": "git version 2.54.0 (Apple Git-157)"
+      },
+      "fallback": "Doctor enforces a minimum git version (2.41)",
+      "probedAt": "2026-12-22T07:05:16.586Z"
+    }
+  ]
+}

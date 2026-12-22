@@ -50,6 +50,78 @@ export const ReviewPassConfigSchema = z.object({
 })
 export type ReviewPassConfig = z.infer<typeof ReviewPassConfigSchema>
 
+/** Forward-ordered implementation factory slots (Phase 3). */
+export const SandboxBackendSchema = z.enum([
+  'auto',
+  'tart',
+  'docker',
+  'bwrap',
+  'relayrunner',
+  'fake',
+  'unsafe-local'
+])
+export type SandboxBackend = z.infer<typeof SandboxBackendSchema>
+
+export const ImplementationBuilderSchema = z.object({
+  agent: z.string().min(1).default('claude-opus'),
+  /** Keys are decimal wave numbers, values are agent IDs. */
+  perWave: z.record(z.string().regex(/^(0|[1-9]\d*)$/), z.string().min(1)).default({}),
+  /** Keys are task IDs, values are agent IDs. */
+  perTask: z.record(z.string().min(1), z.string().min(1)).default({}),
+  autoRepairRounds: z.number().int().min(0).default(2)
+})
+export type ImplementationBuilderConfig = z.infer<typeof ImplementationBuilderSchema>
+
+export const ImplementationSetupSchema = z.object({
+  timeoutMinutes: z.number().min(0.1).default(15),
+  cacheKeyFiles: z.array(z.string().min(1)).default(['package.json', 'pnpm-lock.yaml']),
+  cachePaths: z.array(z.string().min(1)).default(['node_modules']),
+  lockfileCmd: z.string().min(1).nullable().default(null)
+})
+export type ImplementationSetupConfig = z.infer<typeof ImplementationSetupSchema>
+
+export const ImplementationSandboxSchema = z.object({
+  backend: SandboxBackendSchema.default('auto'),
+  image: z.string().min(1).nullable().default(null),
+  maxConcurrent: z.number().int().min(1).default(2),
+  cpus: z.number().int().min(1).default(4),
+  memoryMb: z.number().int().min(256).default(8192),
+  checkTimeoutMinutes: z.number().min(0.1).default(20),
+  setupAllowedHosts: z.array(z.string().min(1)).default(['registry.npmjs.org']),
+  hookAllowedHosts: z.array(z.string().min(1)).default([]),
+  allowUnsafeLocal: z.boolean().default(false)
+})
+export type ImplementationSandboxConfig = z.infer<typeof ImplementationSandboxSchema>
+
+export const ImplementationIntegrationSchema = z.object({
+  branchPrefix: z.string().min(1).default('smartflows/'),
+  hotFiles: z
+    .array(z.string().min(1))
+    .default(['package.json', '**/package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock']),
+  reviewWaves: z.enum(['every', 'final']).default('every')
+})
+export type ImplementationIntegrationConfig = z.infer<typeof ImplementationIntegrationSchema>
+
+export const ImplementationConfigSchema = z.object({
+  enabled: z.boolean(),
+  builder: ImplementationBuilderSchema,
+  checks: z.array(z.string().min(1)),
+  worktreeSetupCmd: z.string().min(1).nullable(),
+  setup: ImplementationSetupSchema,
+  codeReviewPasses: z.array(ReviewPassConfigSchema),
+  integrationReviewPasses: z.array(ReviewPassConfigSchema),
+  sandbox: ImplementationSandboxSchema,
+  integration: ImplementationIntegrationSchema
+})
+export type ImplementationConfig = z.infer<typeof ImplementationConfigSchema>
+
+/**
+ * Every slot is optional. A supplied slot replaces the preset slot as a whole and
+ * its missing fields take the schema defaults above, never preset values.
+ */
+export const RawImplementationConfigSchema = ImplementationConfigSchema.partial()
+export type RawImplementationConfig = z.infer<typeof RawImplementationConfigSchema>
+
 export const ClarifySlotSchema = z.object({
   enabled: z.boolean(),
   agent: z.string().min(1)
@@ -167,6 +239,7 @@ export const RawSmartFlowsConfigSchema = z.object({
   agents: z.record(z.string(), AgentConfigSchema).optional(),
   fallbacks: z.record(z.string(), z.array(z.string())).optional(),
   planning: PlanningConfigPartialSchema.optional(),
+  implementation: RawImplementationConfigSchema.optional(),
   concurrency: ConcurrencyConfigSchema.partial().optional(),
   git: GitConfigSchema.partial().optional(),
   safety: SafetyConfigSchema.partial().optional(),
@@ -183,6 +256,7 @@ export const EffectiveSmartFlowsConfigSchema = z.object({
   agents: z.record(z.string(), AgentConfigSchema),
   fallbacks: z.record(z.string(), z.array(z.string())),
   planning: PlanningConfigSchema,
+  implementation: ImplementationConfigSchema,
   concurrency: ConcurrencyConfigSchema,
   git: GitConfigSchema,
   safety: SafetyConfigSchema,

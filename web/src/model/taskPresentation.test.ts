@@ -55,6 +55,10 @@ describe('taskPresentation & deriveNextAction', () => {
       'HUMAN_EDITED_DIFF_READY',
       'APPROVED',
       'SPLIT_COMPLETE',
+      'IMPLEMENTING',
+      'IMPLEMENTATION_PAUSED',
+      'PLAN_INVALIDATED',
+      'READY_TO_MERGE',
       'COMPLETED',
       'CANCELLED'
     ]

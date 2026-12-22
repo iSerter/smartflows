@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TaskLifecycleBadge as StateTaskLifecycleBadge } from '../engine/state'
+import type { ImplementationState } from '../engine/implementation/contracts'
 import type { SmartFlowsLiveEvent } from '../engine/workflows'
 import {
   GithubStateSchema,
@@ -7,14 +8,18 @@ import {
   type GithubProjectStatus,
   type IssueStage
 } from '../github/types'
+import type { EscalationRecord, PauseReason } from './implementation'
 import type { LiveAgentRunSummary } from '../server/app'
 import {
   alertSeverityRank,
   type DoctorAlertSeverity,
   type GithubStatusWire,
+  type ImplementationEscalationWire,
+  type ImplementationStateWire,
   type IssueStageWire,
   type LiveEventWire,
   type LiveRunSummaryWire,
+  type PauseReasonWire,
   type TaskLifecycleBadge as WireTaskLifecycleBadge
 } from './wireTypes'
 
@@ -30,6 +35,9 @@ const _liveEventParity: AssertAssignable<
 const _liveRunSummaryParity: AssertAssignable<LiveRunSummaryWire, LiveAgentRunSummary> = true
 const _stageParity: AssertEqual<IssueStage, IssueStageWire> = true
 const _githubStatusParity: AssertEqual<GithubProjectStatus, GithubStatusWire> = true
+const _pauseReasonParity: AssertEqual<PauseReason, PauseReasonWire> = true
+const _implStateParity: AssertEqual<ImplementationState, ImplementationStateWire> = true
+const _escalationParity: AssertAssignable<ImplementationEscalationWire, EscalationRecord> = true
 
 describe('wireTypes compile-time parity', () => {
   it('keeps wire types aligned with Node engine and server types', () => {
@@ -38,6 +46,9 @@ describe('wireTypes compile-time parity', () => {
     expect(_liveRunSummaryParity).toBe(true)
     expect(_stageParity).toBe(true)
     expect(_githubStatusParity).toBe(true)
+    expect(_pauseReasonParity).toBe(true)
+    expect(_implStateParity).toBe(true)
+    expect(_escalationParity).toBe(true)
   })
 
   it('orders DoctorAlert severities via alertSeverityRank', () => {

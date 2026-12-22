@@ -125,6 +125,81 @@
       },
       "additionalProperties": false
     },
+    "implementation": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "builder": {
+          "type": "object",
+          "properties": {
+            "agent": { "type": "string", "minLength": 1, "default": "claude-opus" },
+            "perWave": {
+              "type": "object",
+              "propertyNames": { "pattern": "^(0|[1-9][0-9]*)$" },
+              "additionalProperties": { "type": "string", "minLength": 1 },
+              "default": {}
+            },
+            "perTask": {
+              "type": "object",
+              "propertyNames": { "minLength": 1 },
+              "additionalProperties": { "type": "string", "minLength": 1 },
+              "default": {}
+            },
+            "autoRepairRounds": { "type": "integer", "minimum": 0, "default": 2 }
+          },
+          "additionalProperties": false
+        },
+        "checks": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "worktreeSetupCmd": { "type": ["string", "null"], "minLength": 1 },
+        "setup": {
+          "type": "object",
+          "properties": {
+            "timeoutMinutes": { "type": "number", "minimum": 0.1, "default": 15 },
+            "cacheKeyFiles": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": ["package.json", "pnpm-lock.yaml"] },
+            "cachePaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": ["node_modules"] },
+            "lockfileCmd": { "type": ["string", "null"], "minLength": 1, "default": null }
+          },
+          "additionalProperties": false
+        },
+        "codeReviewPasses": {
+          "type": "array",
+          "items": { "$ref": "#/properties/planning/properties/masterReviewPasses/items" }
+        },
+        "integrationReviewPasses": {
+          "type": "array",
+          "items": { "$ref": "#/properties/planning/properties/masterReviewPasses/items" }
+        },
+        "sandbox": {
+          "type": "object",
+          "properties": {
+            "backend": {
+              "type": "string",
+              "enum": ["auto", "tart", "docker", "bwrap", "relayrunner", "fake", "unsafe-local"],
+              "default": "auto"
+            },
+            "image": { "type": ["string", "null"], "minLength": 1, "default": null },
+            "maxConcurrent": { "type": "integer", "minimum": 1, "default": 2 },
+            "cpus": { "type": "integer", "minimum": 1, "default": 4 },
+            "memoryMb": { "type": "integer", "minimum": 256, "default": 8192 },
+            "checkTimeoutMinutes": { "type": "number", "minimum": 0.1, "default": 20 },
+            "setupAllowedHosts": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": ["registry.npmjs.org"] },
+            "hookAllowedHosts": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [] },
+            "allowUnsafeLocal": { "type": "boolean", "default": false }
+          },
+          "additionalProperties": false
+        },
+        "integration": {
+          "type": "object",
+          "properties": {
+            "branchPrefix": { "type": "string", "minLength": 1, "default": "smartflows/" },
+            "hotFiles": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": ["package.json", "**/package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock"] },
+            "reviewWaves": { "type": "string", "enum": ["every", "final"], "default": "every" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "concurrency": {
       "type": "object",
       "properties": {

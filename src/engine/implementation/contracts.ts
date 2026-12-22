@@ -1,0 +1,253 @@
+import type { TaskGraphArtifact, TaskNode } from '../../schemas/artifacts'
+import type { ReviewPassConfig } from '../../schemas/config'
+import type {
+  BuildCause,
+  BuildRecord,
+  CheckRecord,
+  CodeFinding,
+  CodeReviewRecord,
+  DiffAuditResult,
+  LandingRecord,
+  PauseReason
+} from '../../schemas/implementation'
+import type {
+  ImplementationStateWire,
+  ImplementationTaskStateWire,
+  ImplementationWaveStateWire
+} from '../../schemas/wireTypes'
+
+export type { DiffAuditResult, PauseReason }
+
+/** Derived state is plain data, so the engine and the browser share one shape. */
+export type ImplementationState = ImplementationStateWire
+export type ImplementationTaskState = ImplementationTaskStateWire
+export type ImplementationWaveState = ImplementationWaveStateWire
+
+/** Changing these needs exact ownership and a recorded human acknowledgement. */
+export const PROTECTED_PATH_GLOBS: readonly string[] = [
+  '.github/workflows/**',
+  '.husky/**',
+  '.claude/**',
+  '.codex/**',
+  '.mcp.json',
+  'opencode.json',
+  'AGENTS.md',
+  'CLAUDE.md',
+  'GEMINI.md',
+  '.gitattributes',
+  'smartflows.json'
+]
+
+export interface ImplementOptions {
+  slug: string
+  wave?: number
+  taskId?: string
+  /** Agent ID overriding every configured builder. */
+  builder?: string
+  /** Sandbox backend override. */
+  sandbox?: string
+  resume?: boolean
+  fresh?: boolean
+  note?: string
+}
+
+export interface CheckOptions {
+  slug: string
+  wave?: number
+  taskId?: string
+  sandbox?: string
+}
+
+/** Git observations gathered by the caller, so state evaluation stays pure. */
+export interface GitFacts {
+  branch: string
+  /** Null when the integration branch does not exist yet. */
+  tipSha: string | null
+  tipTreeSha: string | null
+  tipCodeTreeSha: string | null
+  /** Recorded commits that are ancestors of (or equal to) the tip. */
+  ancestorShas: ReadonlySet<string>
+}
+
+/** One captured tree, kept alive by its checkpoint ref. */
+export interface CandidateTree {
+  scopeId: string
+  buildId: string
+  checkpointRef: string
+  baseCommitSha: string
+  baseTreeSha: string
+  treeSha: string
+  codeTreeSha: string
+}
+
+export interface GateFailure {
+  ok: false
+  reason: PauseReason
+  message: string
+  /** Record paths relative to `data/04-implementation/`. */
+  evidencePaths: string[]
+  /** False when another builder round cannot help (timeouts, missing network, …). */
+  repairable: boolean
+  /** Deterministic text for the builder, when repairable. */
+  repairMessage?: string
+  fingerprint?: string
+}
+
+export type GateOutcome<T = object> = ({ ok: true } & T) | GateFailure
+
+/** The unit of work moving through the gates: a graph task or a wave fix attempt. */
+export interface WorkItem {
+  scopeId: string
+  kind: 'task' | 'integration-fix'
+  wave: number
+  title: string
+  specMarkdown: string
+  /** For integration fixes, the union of the wave's owned paths. */
+  ownedPaths: string[]
+  verifyCommands: string[]
+  taskSpecSha256: string | null
+  node: TaskNode | null
+}
+
+export interface RunContext {
+  slug: string
+  runId: string
+  graph: TaskGraphArtifact
+  graphSha256: string
+  masterSha256: string
+  configHash: string
+  baseSha: string
+  branch: string
+  signal: AbortSignal
+}
+
+export interface HookRunResult {
+  /** Differs from the input when a hook changed files; audit and capture again. */
+  treeSha: string
+  treeChanged: boolean
+  message: string
+  output: string
+}
+
+export interface HookRunner {
+  runCommitHooks(input: {
+    baseTreeSha: string
+    treeSha: string
+    message: string
+    signal: AbortSignal
+  }): Promise<GateOutcome<HookRunResult>>
+}
+
+export interface CheckRunner {
+  run(input: {
+    ctx: RunContext
+    scopeId: string
+    kind: CheckRecord['kind']
+    buildId?: string
+    treeSha: string
+    codeTreeSha: string
+    commands: string[]
+    audit?: DiffAuditResult | null
+    signal: AbortSignal
+  }): Promise<GateOutcome<{ record: CheckRecord; recordPath: string }>>
+}
+
+export interface BuildRequest {
+  ctx: RunContext
+  item: WorkItem
+  cause: BuildCause
+  passId?: string
+  /** Explicit `--builder`, which wins over configuration. */
+  builderOverride?: string
+  baseCommitSha: string
+  baseTreeSha: string
+  startTreeSha: string
+  /** Repair or revision instructions; empty for a first build. */
+  feedback?: string
+  openFindings: CodeFinding[]
+  signal: AbortSignal
+  /** Runs on the captured tree so the write-once build record includes its audit. */
+  audit(candidateTreeSha: string): Promise<DiffAuditResult>
+}
+
+export interface BuilderInvoker {
+  build(
+    req: BuildRequest
+  ): Promise<GateOutcome<{ record: BuildRecord; recordPath: string; noChange: boolean }>>
+}
+
+export interface ReviewRequest {
+  ctx: RunContext
+  item: WorkItem
+  kind: CodeReviewRecord['kind']
+  pass: ReviewPassConfig
+  /** Every agent that authored code in the reviewed tree, most recent first. */
+  authorAgentIds: string[]
+  buildId?: string
+  /** Diff base: the task base, or the wave's start commit tree. */
+  baseTreeSha: string
+  treeSha: string
+  codeTreeSha: string
+  /** Tree approved by the first pass, for passes after it. */
+  firstPassTreeSha?: string
+  signal: AbortSignal
+}
+
+export interface ReviewInvoker {
+  /** `ok: true` means the pass is approved. Records exist in both cases. */
+  review(
+    req: ReviewRequest
+  ): Promise<
+    | { ok: true; records: CodeReviewRecord[]; recordPaths: string[] }
+    | (GateFailure & { records: CodeReviewRecord[]; openFindings: CodeFinding[] })
+  >
+}
+
+export interface LandingGates {
+  /** Audit, hooks and checks on a rebased tree. May return a hook-reformatted tree. */
+  recheck(input: {
+    baseTreeSha: string
+    treeSha: string
+    setupChanged: boolean
+  }): Promise<GateOutcome<{ treeSha: string }>>
+  /** Runs the last review pass again when the patch itself changed. */
+  rereview(input: { baseTreeSha: string; treeSha: string }): Promise<GateOutcome>
+}
+
+export interface LandingRequest {
+  ctx: RunContext
+  item: WorkItem
+  build: BuildRecord
+  candidate: CandidateTree
+  message: string
+  gates: LandingGates
+}
+
+export interface Lander {
+  land(req: LandingRequest): Promise<GateOutcome<{ record: LandingRecord; recordPath: string }>>
+}
+
+/** Proof that the caller already holds the per-slug landing mutex. */
+export interface LandingLockToken {
+  readonly slug: string
+  isHeld(): boolean
+}
+
+export type MilestoneKind = 'wave-complete' | 'paused' | 'escalated' | 'ready-to-merge'
+
+export interface MilestoneEvent {
+  kind: MilestoneKind
+  slug: string
+  runId: string
+  /** Lease ID of the calling `implement` command, the only one sync may ignore. */
+  leaseRunId: string
+  wave?: number
+  pauseReason?: PauseReason
+  escalationIds: string[]
+  tipSha: string | null
+  message: string
+  /** Present at a wave boundary, where the landing mutex is already held. */
+  landingLock?: LandingLockToken
+}
+
+export type OnMilestone = (event: MilestoneEvent) => Promise<void>
