@@ -6,6 +6,7 @@ import { serve } from '@hono/node-server'
 import type { CliAgentRegistry, CliEvent } from '@iserter/cli-agents'
 import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
+import { ZodError } from 'zod'
 import {
   ConfigValidationError,
   loadProjectConfig,
@@ -25,6 +26,7 @@ import { computeRepoId, getSmartFlowsHomeDir, readJsonIfExists } from '../engine
 import {
   CasConflictError,
   SmartFlowsEngine,
+  type SmartFlowsEngineOptions,
   type SmartFlowsLiveEvent
 } from '../engine/workflows'
 import {
@@ -46,6 +48,12 @@ import {
 import type { PresetName } from '../schemas/config'
 import { BUILTIN_PRESETS, resolveEffectiveConfig } from '../schemas/presets'
 import { registerGithubRoutes } from './githubRoutes'
+import {
+  collectPreviewNotes,
+  loadImplementationPreview,
+  registerImplementationRoutes,
+  toIssues
+} from './implementationRoutes'
 import { ProjectsRegistry } from './projectsRegistry'
 import {
   buildAllowedHostSet,
@@ -56,6 +64,9 @@ import {
   isRequestAuthenticated,
   issueSessionCookie
 } from './security'
+
+/** Bounds the wait for sandboxes. What is left after it, the next start removes. */
+const ENGINE_SHUTDOWN_TIMEOUT_MS = 10_000
 
 export interface LiveAgentRunSummary {
   agentRunId: string
@@ -94,6 +105,7 @@ export interface CreateSmartFlowsAppOptions {
   gitSync?: GitExecSync
   ghAuthProbe?: () => Promise<GhAuthStatus>
   headlessProbe?: () => Promise<HeadlessProbeResult>
+  sandbox?: Pick<SmartFlowsEngineOptions, 'sandboxRegistry' | 'credentialBridge'>
 }
 
 export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
@@ -107,6 +119,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   const defaultProject = projectsRegistry.register(opts.defaultRepoRoot)
 
   const engines = new Map<string, SmartFlowsEngine>()
+  /** Also holds the engines of removed projects, which may still own running sandboxes. */
+  const startedEngines = new Set<SmartFlowsEngine>()
   const liveRuns = new Map<string, LiveAgentRunSummary>()
   const sseSubscribers = new Set<(event: SmartFlowsLiveEvent & { projectId: string }) => void>()
   const broadcastListeners = new Set<(event: SmartFlowsLiveEvent & { projectId: string }) => void>()
@@ -132,9 +146,18 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     activeSseClosers.clear()
     sseSubscribers.clear()
     broadcastListeners.clear()
-    for (const eng of engines.values()) {
-      eng.cancelAllRuns()
-    }
+    await Promise.all(
+      [...startedEngines].map(async (eng) => {
+        try {
+          if (await eng.shutdown(ENGINE_SHUTDOWN_TIMEOUT_MS)) return
+          console.error(
+            `Some sandboxes of ${eng.repoRoot} may still exist. The next server start removes them.`
+          )
+        } catch (err) {
+          console.error(`Shutdown failed for ${eng.repoRoot}:`, err)
+        }
+      })
+    )
   }
 
   const broadcast = (projectId: string, ev: SmartFlowsLiveEvent): void => {
@@ -209,9 +232,11 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         registry: opts.registry,
         lockDir: opts.lockDir ?? path.join(homeDir, 'locks'),
         workRootDir: opts.workRootDir ?? path.join(homeDir, 'work'),
-        onEvent: (ev) => broadcast(entry!.id, ev)
+        onEvent: (ev) => broadcast(entry!.id, ev),
+        ...opts.sandbox
       })
       engines.set(entry.id, engine)
+      startedEngines.add(engine)
     }
     return { projectId: entry.id, engine }
   }
@@ -264,6 +289,23 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     }
   }
 
+  // One after another, because the projects share their ownership records in the home directory
+  const reapSandboxes = async (): Promise<void> => {
+    for (const eng of [...startedEngines]) {
+      if (shutdownAbort.signal.aborted) return
+      try {
+        if (!eng.getConfig().implementation.enabled) continue
+        const { failures } = await eng.reapSandboxes()
+        for (const { driverId, error } of failures) {
+          console.error(`Old ${driverId} sandboxes could not be removed: ${error.message}`)
+        }
+      } catch (err) {
+        console.error(`Old sandboxes of ${eng.repoRoot} could not be removed:`, err)
+      }
+    }
+  }
+  setImmediate(() => void reapSandboxes())
+
   // Lazily start GitHub poller manager ONLY if at least one project is effectively enabled
   const bootManager = ensureGithubManager()
   if (bootManager) {
@@ -288,6 +330,12 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     ghAuthProbe: opts.ghAuthProbe,
     headlessProbe: opts.headlessProbe,
     gitAsync: opts.gitAsync
+  })
+
+  registerImplementationRoutes(app, {
+    getEngineForProject,
+    broadcast,
+    isShuttingDown: () => shutdownAbort.signal.aborted
   })
 
   // ── Public Health & Session Bootstrap ───────────────────────────────
@@ -406,7 +454,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         raw: reloaded.raw,
         effective: saved.effective
       })
-    } catch (err: any) {
+    } catch (thrown: any) {
+      const err = thrown instanceof ZodError ? new ConfigValidationError(toIssues(thrown)) : thrown
       if (err instanceof ConfigValidationError) {
         return c.json(
           {
@@ -673,7 +722,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     try {
       const body = (await c.req.json()) as {
         projectId?: string
-        action: 'plan' | 'suggest' | 'review' | 'master' | 'split'
+        action: 'plan' | 'suggest' | 'review' | 'master' | 'split' | 'implement' | 'check'
         agents?: string[]
         reviewsPerPlan?: number | 'all-peers'
         autoReview?: boolean
@@ -684,14 +733,32 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       const config = body.preset
         ? resolveEffectiveConfig({ ...loadProjectConfig(engine.repoRoot).raw, preset: body.preset })
         : engine.getConfig()
+      const { action } = body
+      const implementation =
+        action === 'implement' || action === 'check'
+          ? await loadImplementationPreview({
+              engine,
+              slug: c.req.param('slug'),
+              action,
+              config,
+              body
+            })
+          : {}
       const preview = previewBatchCost({
-        action: body.action,
+        ...implementation,
+        action,
         config,
         agents: body.agents,
         reviewsPerPlan: body.reviewsPerPlan,
         autoReview: body.autoReview,
         skipInitialSynthesis: body.skipInitialSynthesis
       })
+      const { graph, landedTaskIds, wave, taskId } = implementation
+      if (action === 'implement' && graph && landedTaskIds) {
+        preview.notes.push(
+          ...(await collectPreviewNotes({ engine, graph, landedTaskIds, wave, taskId }))
+        )
+      }
       return c.json({ ok: true, preview })
     } catch (err: any) {
       return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
@@ -747,7 +814,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
             force: body.force,
             onlyPassIds: body.onlyPassIds,
             skipInitialSynthesis: body.skipInitialSynthesis,
-            includeWorkingTree: body.includeWorkingTree
+            includeWorkingTree: body.includeWorkingTree,
+            fromEscalation: body.fromEscalation === true
           })
         case 'approve':
           return engine.runApprove({

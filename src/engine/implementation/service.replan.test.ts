@@ -1,11 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { loadLiveRuns } from '../locks'
 import { SLUG as slug, installLandingFixture } from './testing/landingFixture'
 import { node, planMarkdown, revisionSteps, setupEngine } from './testing/fixtures'
 
 installLandingFixture()
+// Each test starts hundreds of git processes, which takes long on a busy machine.
+vi.setConfig({ testTimeout: 120_000 })
 
 const own = (id: string): [string, string] => [`src/${id}.ts`, `${id}\n`]
 

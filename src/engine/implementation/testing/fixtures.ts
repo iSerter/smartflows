@@ -1,27 +1,20 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { CliAgentRegistry, FakeProvider, type FakeStep } from '@iserter/cli-agents'
-import {
-  createFakeSandboxDriver,
-  fakeAgentResult,
-  fakeCommitResult,
-  fakeShellResult,
-  type FakeExecContext,
-  type FakeSandboxDriver
-} from '../../../sandbox/drivers/fake'
-import { SandboxOwnership } from '../../../sandbox/ownership'
-import { SandboxRegistry } from '../../../sandbox/registry'
-import { SecretPayload, type CredentialBridge, type SandboxSpec } from '../../../sandbox/types'
+import type { FakeStep } from '@iserter/cli-agents'
+import type { FakeSandboxDriver } from '../../../sandbox/drivers/fake'
 import type { TaskGraphArtifact, TaskNode } from '../../../schemas/artifacts'
 import type { ImplementationSandboxConfig, RawImplementationConfig } from '../../../schemas/config'
-import type { BuilderReport, CodeFinding } from '../../../schemas/implementation'
+import type { CodeFinding } from '../../../schemas/implementation'
 import { REQUIRED_PLAN_HEADINGS } from '../../headings'
 import { addEntry } from '../../taskWorktrees'
 import { computeRepoId, sha256Text, writeJsonAtomic } from '../../utils'
-import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../../workflows'
 import { loadImplementationRecords } from '../records'
+import { createEngineAt, createGuestDriver, type CreateEngineOptions, type GuestScript } from './engineKit'
 import { SLUG, addTaskWorktree, put, repo, sh, tmp } from './landingFixture'
 import { pass } from './runnerFixture'
+
+export { createGuestDriver }
+export type { GuestBuild, GuestReview, GuestScript } from './engineKit'
 
 /**
  * The whole engine over real git, records, gates and landing. Only the sandbox driver, the
@@ -116,30 +109,6 @@ export function writeSplitTask(taskDir: string, tasks: TaskNode[], plan = planMa
   })
 }
 
-export interface GuestBuild {
-  /** `T02`, or `W1` for an integration fix. */
-  scopeId: string
-  /** 1 for the first build of this scope in this test. */
-  attempt: number
-  prompt: string
-  spec: SandboxSpec
-  signal: AbortSignal
-  write: FakeExecContext['writeTree']
-  read: (file: string) => string | null
-}
-export type GuestReview = Pick<GuestBuild, 'scopeId' | 'attempt' | 'prompt' | 'spec'>
-
-export interface GuestScript {
-  /** Default: writes the task's own file. Open findings are answered as fixed. */
-  build?: (call: GuestBuild) => Partial<BuilderReport> | void | Promise<Partial<BuilderReport> | void>
-  /** Default: approves. */
-  review?: (call: GuestReview) => CodeFinding[] | Promise<CodeFinding[]>
-  /** Exit code of a check or setup command. Default: 0. */
-  shell?: (command: string, spec: SandboxSpec) => number | Promise<number>
-  /** Default: the hooks accept the commit as it is. */
-  commit?: (spec: SandboxSpec) => number
-}
-
 export const finding = (id: string, file: string): CodeFinding => ({
   id,
   category: 'correctness',
@@ -158,96 +127,10 @@ export interface EngineFixtureOptions extends GuestScript {
   autoCommit?: boolean
   /** Answers of the planning CLIs on the host. */
   host?: FakeStep[]
+  onHostRun?: CreateEngineOptions['onHostRun']
   /** Put the task into a GitHub-style worktree. */
   worktree?: boolean
   driver?: FakeSandboxDriver
-}
-
-function answerFindings(prompt: string, scopeId: string): BuilderReport['ledgerEntries'] {
-  const json = /Open findings[^\n]*\n+`+json\n([\s\S]*?)\n`{3,}/.exec(prompt)?.[1]
-  const open = JSON.parse(json ?? '[]') as Array<{
-    id: string
-    sourceId?: string
-    title: string
-    anchor: { file: string }
-  }>
-  return open.map((f) => ({
-    findingId: f.id,
-    sourceId: f.sourceId ?? f.id,
-    kind: scopeId.startsWith('W') ? 'integration_finding' : 'code_finding',
-    title: f.title,
-    resolution: 'fixed',
-    summaryOfChange: 'Corrected the value that was wrong.',
-    citedFile: f.anchor.file
-  }))
-}
-
-export function createGuestDriver(script: GuestScript, log: string[]): FakeSandboxDriver {
-  const attempts = new Map<string, number>()
-  return createFakeSandboxDriver({
-    async script(spec, _cmd, opts) {
-      const { request } = opts
-      if (request?.op === 'shell') {
-        log.push(`${spec.phase}:${request.command}`)
-        return { frames: [fakeShellResult((await script.shell?.(request.command, spec)) ?? 0)] }
-      }
-      if (request?.op === 'commit') {
-        log.push('hooks')
-        const exitCode = script.commit?.(spec) ?? 0
-        const commit = exitCode === 0
-          ? { treeSha: request.repository.baseTreeSha, message: request.message }
-          : null
-        return { frames: [fakeCommitResult(commit, exitCode)] }
-      }
-      if (request?.op !== 'agent') throw new Error('Unexpected guest request')
-      const { prompt } = request.agent
-      const wave = /(?:fix for|result of) wave (\d+)/.exec(prompt)?.[1]
-      const scopeId = wave ? `W${wave}` : /task `(T\d+)`/.exec(prompt)![1]!
-      const key = `${spec.phase}:${scopeId}`
-      const attempt = (attempts.get(key) ?? 0) + 1
-      attempts.set(key, attempt)
-      log.push(key)
-      if (spec.phase === 'review') {
-        const findings = (await script.review?.({ scopeId, attempt, prompt, spec })) ?? []
-        const structuredOutput = {
-          approved: findings.length === 0, summary: 'Checked.', findings, nonBlockingNotes: []
-        }
-        return { frames: [fakeAgentResult({ structuredOutput })] }
-      }
-      const report = script.build
-        ? await script.build({
-            scopeId,
-            attempt,
-            prompt,
-            spec,
-            signal: opts.signal,
-            write: opts.writeTree,
-            read: (file) => {
-              const abs = path.join(spec.treePath, file)
-              return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf-8') : null
-            }
-          })
-        : opts.writeTree(`src/${scopeId}.ts`, `${scopeId}\n`)
-      const structuredOutput = {
-        summary: `Built ${scopeId}`,
-        testsAdded: [],
-        ledgerEntries: answerFindings(prompt, scopeId),
-        ...(report ?? {})
-      }
-      return { frames: [fakeAgentResult({ structuredOutput })] }
-    }
-  })
-}
-
-const bridge: CredentialBridge = {
-  stage: async () => ({
-    available: true,
-    payload: new SecretPayload(JSON.stringify({ files: [], env: {} }))
-  }),
-  restage: async () => ({
-    available: false, reason: 'expired', detail: 'Expired.', remediation: 'Log in.'
-  }),
-  allowedHosts: () => ['vendor.example']
 }
 
 export function writeConfig(over: Pick<EngineFixtureOptions, 'implementation' | 'autoCommit'>): void {
@@ -267,29 +150,8 @@ export function writeConfig(over: Pick<EngineFixtureOptions, 'implementation' | 
   )
 }
 
-export function createEngine(
-  driver: FakeSandboxDriver,
-  over: { host?: FakeStep[]; maxConcurrent?: number } = {}
-) {
-  const homeDir = path.join(tmp, 'home', '.smartflows')
-  const events: SmartFlowsLiveEvent[] = []
-  const host = new FakeProvider(over.host ?? [])
-  const engine = new SmartFlowsEngine({
-    repoRoot: repo,
-    homeDir,
-    registry: new CliAgentRegistry({
-      'claude-code': host, codex: host, antigravity: host, opencode: host
-    }),
-    sandboxRegistry: new SandboxRegistry({
-      drivers: { fake: () => driver },
-      maxConcurrent: over.maxConcurrent ?? 2,
-      ownership: new SandboxOwnership({ homeDir })
-    }),
-    credentialBridge: bridge,
-    onEvent: (e) => events.push(e)
-  })
-  return { engine, host, events, homeDir }
-}
+export const createEngine = (driver: FakeSandboxDriver, over: CreateEngineOptions = {}) =>
+  createEngineAt({ repo, homeDir: path.join(tmp, 'home', '.smartflows') }, driver, over)
 
 export async function setupEngine(opts: EngineFixtureOptions = {}) {
   writeConfig(opts)
@@ -300,6 +162,7 @@ export async function setupEngine(opts: EngineFixtureOptions = {}) {
   const driver = opts.driver ?? createGuestDriver(opts, log)
   const created = createEngine(driver, {
     host: opts.host,
+    onHostRun: opts.onHostRun,
     maxConcurrent: opts.implementation?.sandbox?.maxConcurrent
   })
   let root = repo

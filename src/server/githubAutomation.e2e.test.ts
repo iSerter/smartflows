@@ -7,17 +7,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runTriggerCommand } from '../cli/trigger'
 import { saveProjectConfig } from '../engine/configLoader'
 import type { GitExecSync } from '../engine/gitPolicy'
+import { node, setupEngine } from '../engine/implementation/testing/fixtures'
+import {
+  installLandingFixture,
+  put,
+  repo,
+  sh,
+  SLUG,
+  tmp
+} from '../engine/implementation/testing/landingFixture'
 import { ensureTaskWorktree, readIndex, type GitAsyncRunner } from '../engine/taskWorktrees'
 import { computeRepoId } from '../engine/utils'
+import { SmartFlowsEngine } from '../engine/workflows'
 import { FakeGhTransport } from '../github/ghTransport'
 import { createGithubManagerIfNeeded } from '../github/manager'
-import { getGithubStateDir } from '../github/state'
+import { getGithubStateDir, GithubStateStore } from '../github/state'
 import {
   createPrimaryRepoWithBareRemote,
   makeDirty,
   snapshotPrimaryState
 } from '../github/testing/gitFixtures'
 import { GhTransportError, TRIGGER_EXIT } from '../github/types'
+import { SecretPayload } from '../sandbox/types'
 import { createSmartFlowsApp, startSmartFlowsServer } from './app'
 
 const VALID_PLAN_MD = `# Plan
@@ -141,6 +152,9 @@ async function waitUntil(
   }
   throw new Error('Timed out waiting for condition')
 }
+
+// These tests start many git processes, which takes long on a busy machine.
+vi.setConfig({ testTimeout: 120_000 })
 
 describe('GitHub Automation End-to-End (M4A + M4B 14-scenario verification matrix)', () => {
   let tmpDir: string
@@ -777,5 +791,96 @@ describe('GitHub Automation End-to-End (M4A + M4B 14-scenario verification matri
       expect(() => JSON.parse(fs.readFileSync(statePath, 'utf-8'))).not.toThrow()
     }
     assertGlobalInvariants(fake, running.bootstrapToken)
+  })
+})
+
+describe('GitHub milestones of an implementation run', () => {
+  installLandingFixture()
+
+  it('keeps the issue and the draft PR up to date, and never starts building by itself', async () => {
+    const t = await setupEngine({
+      worktree: true,
+      tasks: [node('T01', 0), node('T02', 1, ['T01'])]
+    })
+    const remote = path.join(tmp, 'remote.git')
+    sh(['init', '-q', '--bare', '-b', 'main', remote])
+    sh(['remote', 'add', 'origin', remote])
+    sh(['push', '-q', 'origin', 'main'])
+    const config = JSON.parse(fs.readFileSync(path.join(repo, 'smartflows.json'), 'utf-8'))
+    const github = { enabled: true, repo: 'acme/app', allowedActors: ['alice'], createDraftPr: true }
+    put('smartflows.json', JSON.stringify({ ...config, github }))
+
+    const projectId = computeRepoId(repo)
+    await new GithubStateStore({
+      homeDir: t.homeDir, parentRepoId: projectId, repo: 'acme/app'
+    }).update((s) => {
+      s.issues['7'] = {
+        slug: SLUG, triggerId: 'label:1', actor: 'alice', stage: 'closed', queuedAt: '2026-12-21T00:00:00Z'
+      }
+    })
+    const fake = new FakeGhTransport({ login: 'alice', defaultBranch: 'main' })
+    fake.addIssue('acme/app', { number: 7, title: 'Build it', author: 'alice' })
+    const plainGit: string[][] = []
+    const created = createSmartFlowsApp({
+      defaultRepoRoot: repo,
+      homeDir: t.homeDir,
+      registry: t.engine.registry,
+      githubTransportFactory: () => fake,
+      gitSync: (args, { cwd }) => {
+        plainGit.push(args)
+        return sh(args, cwd)
+      },
+      gitAsync: async (args, { cwd }) => {
+        plainGit.push(args)
+        return { stdout: sh(args, cwd), stderr: '' }
+      },
+      sandbox: {
+        sandboxRegistry: t.engine.getSandboxRegistry(),
+        credentialBridge: {
+          stage: async () => ({
+            available: true,
+            payload: new SecretPayload(JSON.stringify({ files: [], env: {} }))
+          }),
+          restage: async () => ({
+            available: false, reason: 'expired', detail: 'Expired.', remediation: 'Log in.'
+          }),
+          allowedHosts: () => ['vendor.example']
+        }
+      }
+    })
+    const mgr = created.getGithubManager()!
+    await waitUntil(
+      () => mgr.getProjectStoreForTest(projectId)?.read().endpoints.issueEvents.seededAt !== undefined
+    )
+
+    // Triggers on the issue of an approved and split task.
+    const implement = vi.spyOn(SmartFlowsEngine.prototype, 'runImplement')
+    fake.addLabelEvent('acme/app', { id: 9001, issueNumber: 7, label: 'smartflows:plan', actor: 'alice' })
+    fake.addComment('acme/app', { id: 9002, issueNumber: 7, actor: 'alice', body: '/smartflows plan' })
+    fake.addComment('acme/app', { id: 9003, issueNumber: 7, actor: 'alice', body: '/smartflows implement' })
+    await mgr.tickProjectNow(projectId)
+    await mgr.waitForProjectIdle(projectId)
+    expect(implement).not.toHaveBeenCalled()
+    implement.mockRestore()
+
+    const human = fake.getComments('acme/app', 7).length
+    const { engine } = created.getEngineForProject(projectId)
+    expect(await engine.runImplement({ slug: SLUG })).toMatchObject({ outcome: 'ready-to-merge', warnings: [] })
+    await mgr.waitForProjectIdle(projectId)
+
+    const comments = fake.getComments('acme/app', 7).slice(human).map((c) => c.body)
+    expect(comments).toHaveLength(2)
+    expect(comments[0]).toContain('2 of 2 tasks landed, 2 of 2 waves complete')
+    expect(comments[1]).toContain('Needs your input: `READY_TO_MERGE`')
+    const waves = fake.calls.filter((c) => /Wave \d is complete/.test(JSON.stringify(c.body ?? '')))
+    expect(waves).toHaveLength(2)
+    const pulls = fake.getPulls('acme/app')
+    expect(pulls).toMatchObject([{ draft: true }])
+    expect(fake.calls.filter((c) => c.path.includes('/pulls/'))).toEqual([])
+    expect(sh(['rev-parse', `refs/heads/smartflows/${SLUG}`], remote)).toBe(t.tip())
+    expect(plainGit).toEqual([])
+    expect(JSON.stringify(fake.calls)).not.toContain(tmp)
+
+    await created.shutdown()
   })
 })

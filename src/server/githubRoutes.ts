@@ -8,7 +8,7 @@ import type { HeadlessProbeResult } from '../engine/headless'
 import { removeTaskWorktree, type GitAsyncRunner } from '../engine/taskWorktrees'
 import { computeRepoId } from '../engine/utils'
 import type { SmartFlowsEngine } from '../engine/workflows'
-import type { GithubPollerManager } from '../github/manager'
+import { gitForWorktreeRemoval, type GithubPollerManager } from '../github/manager'
 import { TriggerRequestSchema, type GhAuthStatus } from '../github/types'
 import {
   alertSeverityRank,
@@ -205,7 +205,12 @@ export function registerGithubRoutes(
           homeDir: deps.homeDir,
           parentRepoId: computeRepoId(engine.repoRoot),
           slug,
-          gitExec: deps.gitAsync
+          gitExec: await gitForWorktreeRemoval({
+            engine,
+            homeDir: deps.homeDir,
+            slug,
+            gitAsync: deps.gitAsync
+          })
         })
 
     if (!res.ok) {

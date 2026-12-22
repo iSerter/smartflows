@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess, type StdioOptions } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline/promises'
@@ -13,7 +13,15 @@ import {
 import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../engine/workflows'
 import type { PresetName } from '../schemas/config'
 import { startSmartFlowsServer } from '../server/app'
+import {
+  createCliContext,
+  describeImplementation,
+  describeSandbox,
+  registerImplementCommands,
+  runAction
+} from './implementCommands'
 import { runGlobalInstall, runProjectInit } from './installer'
+import { registerSandboxCommands } from './sandboxCommands'
 import { delegateActionToServer } from './serverClient'
 import { renderSystemdUnit } from './systemdUnit'
 import { runTriggerCommand } from './trigger'
@@ -80,22 +88,27 @@ async function confirmBatchIfRequired(
   }
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr })
+  // Ctrl-C or Ctrl-D closes the prompt. Without this the process would end with exit code 0.
+  const closed = new AbortController()
+  rl.once('close', () => closed.abort())
   try {
     const ans = await rl.question(
-      `Planned runs (${preview.totalPlannedRuns}) exceed threshold (${preview.confirmThreshold}). Proceed? [y/N] `
+      `Planned runs (${preview.totalPlannedRuns}) exceed threshold (${preview.confirmThreshold}). Proceed? [y/N] `,
+      { signal: closed.signal }
     )
     if (!/^y(?:es)?$/i.test(ans.trim())) {
       throw new Error('Aborted by user.')
     }
+  } catch (err) {
+    throw closed.signal.aborted ? new Error('Aborted by user.') : err
   } finally {
     rl.close()
   }
 }
 
-function maybeDetachCurrentCommand(slug: string): boolean {
+/** Runs this command line again in the background. The caller has to confirm it first. */
+function spawnDetached(logFile?: string): ChildProcess {
   const rawArgs = process.argv.slice(2)
-  if (!rawArgs.includes('--detach')) return false
-
   const filtered = rawArgs.filter((a) => a !== '--detach')
   if (!filtered.includes('--yes') && !filtered.includes('-y')) {
     filtered.push('--yes')
@@ -109,13 +122,21 @@ function maybeDetachCurrentCommand(slug: string): boolean {
     ? ['--import', 'tsx', scriptArg, ...filtered]
     : [scriptArg, ...filtered]
 
+  const logFd = logFile === undefined ? undefined : fs.openSync(logFile, 'a', 0o600)
+  const stdio: StdioOptions = logFd === undefined ? 'ignore' : ['ignore', logFd, logFd]
   const child = spawn(process.execPath, execArgs, {
     cwd: process.cwd(),
     detached: true,
-    stdio: 'ignore',
+    stdio,
     env: process.env
   })
+  if (logFd !== undefined) fs.closeSync(logFd)
   child.unref()
+  return child
+}
+
+function detachCurrentCommand(slug: string): void {
+  const child = spawnDetached()
   console.log(
     JSON.stringify(
       {
@@ -128,6 +149,11 @@ function maybeDetachCurrentCommand(slug: string): boolean {
       2
     )
   )
+}
+
+function maybeDetachCurrentCommand(slug: string): boolean {
+  if (!process.argv.slice(2).includes('--detach')) return false
+  detachCurrentCommand(slug)
   return true
 }
 
@@ -141,6 +167,11 @@ export async function runCli(argv = process.argv): Promise<void> {
     .version('0.1.0')
     .option('-C, --repo <dir>', 'Target repository root', process.cwd())
     .option('--direct', 'Run directly in this process without delegating to smartflows serve', false)
+  const ctx = createCliContext(program, {
+    confirm: confirmBatchIfRequired,
+    spawnDetached,
+    onEvent: printLiveEvent
+  })
 
   // ── smartflows install (global skills + ~/.local/bin + optional repo init) ──
   program
@@ -235,6 +266,9 @@ export async function runCli(argv = process.argv): Promise<void> {
       console.log(
         `\nTools: git=${report.tools.git ?? 'MISSING'} · gh=${report.tools.gh ?? 'MISSING'} · ffmpeg=${report.tools.ffmpeg ?? 'MISSING'} · ffprobe=${report.tools.ffprobe ?? 'MISSING'}`
       )
+      if (report.sandbox) {
+        console.log(`\n${describeSandbox(report.sandbox).join('\n')}`)
+      }
       if (report.prunedOrphanSnapshots.length > 0) {
         console.log(`Pruned ${report.prunedOrphanSnapshots.length} orphaned worktree snapshot(s).`)
       }
@@ -474,6 +508,7 @@ export async function runCli(argv = process.argv): Promise<void> {
     .option('--approve-if-clean', 'Record APPROVED_AUTO when all passes approve', false)
     .option('--passes <ids>', 'Comma-separated subset of pass IDs to run')
     .option('--only-passes', 'Re-run passes on current 02-master-plan.md without re-synthesizing first', false)
+    .option('--from-escalation', 'Revise the plan from the open implementation escalations', false)
     .option('--force', 'Proceed even if parallel suggest/review runs are in flight', false)
     .option('--no-include-working-tree', 'Exclude uncommitted working tree changes')
     .option('--detach', 'Run in background', false)
@@ -507,7 +542,8 @@ export async function runCli(argv = process.argv): Promise<void> {
             force: opts.force,
             onlyPassIds,
             skipInitialSynthesis: opts.onlyPasses,
-            includeWorkingTree: opts.includeWorkingTree
+            includeWorkingTree: opts.includeWorkingTree,
+            fromEscalation: opts.fromEscalation
           }
         })
         if (delegated.delegated) {
@@ -525,7 +561,8 @@ export async function runCli(argv = process.argv): Promise<void> {
         force: opts.force,
         onlyPassIds,
         skipInitialSynthesis: opts.onlyPasses,
-        includeWorkingTree: opts.includeWorkingTree
+        includeWorkingTree: opts.includeWorkingTree,
+        fromEscalation: opts.fromEscalation
       })
 
       if (res.status === 'conflict') {
@@ -751,17 +788,13 @@ export async function runCli(argv = process.argv): Promise<void> {
   // ── smartflows run <slug> ───────────────────────────────────────────
   program
     .command('run <slug>')
-    .description('Drive task forward until next human pause (exits 42 when paused)')
+    .description('Drive task forward until next human pause, including implementation when it is enabled (exits 42 when paused)')
     .option('--detach', 'Run in background', false)
     .option('-y, --yes', 'Confirm large batches automatically', false)
-    .action(async (slug: string) => {
-      if (maybeDetachCurrentCommand(slug)) return
-      const repoRoot = path.resolve(program.opts().repo)
-      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
-      const res = await engine.runUntilPause(slug)
-      console.log(`[${res.state.badge}] ${res.reason}`)
-      process.exitCode = res.exitCode
-    })
+    .action((slug: string, opts) => runAction(ctx, slug, opts, detachCurrentCommand))
+
+  registerImplementCommands(program, ctx)
+  registerSandboxCommands(program, ctx)
 
   // ── smartflows status [slug] ────────────────────────────────────────
   program
@@ -772,7 +805,7 @@ export async function runCli(argv = process.argv): Promise<void> {
       const repoRoot = path.resolve(program.opts().repo)
       const engine = new SmartFlowsEngine({ repoRoot })
       if (slug) {
-        const { manifest, state } = await engine.getTaskStatus(slug)
+        const { manifest, state, taskDir } = await engine.getTaskStatus(slug)
         if (opts.json) {
           console.log(JSON.stringify({ manifest, state }, null, 2))
           return
@@ -803,6 +836,9 @@ export async function runCli(argv = process.argv): Promise<void> {
             `Resolution: ${state.resolution.status} by ${state.resolution.resolvedBy} at ${state.resolution.resolvedAt}${state.resolution.note ? ` — "${state.resolution.note}"` : ''}`
           )
         }
+        for (const line of describeImplementation({ repoRoot, slug: state.slug, taskDir }, state)) {
+          console.log(line)
+        }
         return
       }
 
@@ -824,7 +860,7 @@ export async function runCli(argv = process.argv): Promise<void> {
       }
       for (const { state } of items) {
         console.log(
-          `${state.slug.padEnd(26)} [${state.badge}] — suggestions=${state.activeSuggestionCount}, inFlight=${state.inFlightRuns.length}`
+          `${state.slug.padEnd(26)} [${state.badge}] — suggestions=${state.activeSuggestionCount}, inFlight=${state.inFlightRuns.length}${state.implementation?.started ? `, landed=${state.implementation.landedTaskIds.length}/${state.implementation.tasks.length}` : ''}`
         )
       }
     })
@@ -846,17 +882,22 @@ export async function runCli(argv = process.argv): Promise<void> {
       await new Promise((r) => setTimeout(r, 400))
 
       while (true) {
-        const { state } = await engine.getTaskStatus(slug)
+        const { state, taskDir } = await engine.getTaskStatus(slug)
         if (state.inFlightRuns.length === 0) {
           if (opts.json) {
             console.log(JSON.stringify(state, null, 2))
           } else {
             console.log(`Task '${slug}' settled at [${state.badge}].`)
+            if (state.badge === 'IMPLEMENTATION_PAUSED' || state.badge === 'PLAN_INVALIDATED') {
+              const ref = { repoRoot, slug: state.slug, taskDir }
+              for (const line of describeImplementation(ref, state, 'pause')) console.log(line)
+            }
           }
           if (
             opts.untilPause &&
             state.badge !== 'APPROVED' &&
             state.badge !== 'SPLIT_COMPLETE' &&
+            state.badge !== 'READY_TO_MERGE' &&
             state.badge !== 'COMPLETED' &&
             state.badge !== 'CANCELLED'
           ) {

@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { installLandingFixture, sh } from './testing/landingFixture'
 import { fixes, gateFailure, pass } from './testing/runnerFixture'
 import { setupSchedule } from './testing/scheduleFixture'
 
 installLandingFixture()
+// Each test starts hundreds of git processes, which takes long on a busy machine.
+vi.setConfig({ testTimeout: 120_000 })
 
 const WAVE_0 = { selection: { wave: 0 } }
 

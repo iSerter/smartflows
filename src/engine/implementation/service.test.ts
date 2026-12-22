@@ -14,6 +14,8 @@ import {
 } from './testing/fixtures'
 
 installLandingFixture()
+// Each test starts hundreds of git processes, which takes long on a busy machine.
+vi.setConfig({ testTimeout: 120_000 })
 
 const slug = SLUG
 const own = (id: string): [string, string] => [`src/${id}.ts`, `${id}\n`]
@@ -213,7 +215,8 @@ describe('reads', () => {
     const open = vi.spyOn(HardenedGit, 'open')
     await t.engine.getTaskStatus(slug)
     expect(await t.engine.getImplementation(slug)).toEqual({
-      state: null, records: [], ledgerEntries: [], openEscalations: []
+      state: null, records: [], ledgerEntries: [], openFindings: [],
+      unresolvedAnchorFindingIds: [], openEscalations: []
     })
     expect(open).not.toHaveBeenCalled()
     writeConfig({ implementation: { enabled: false } })
@@ -222,6 +225,24 @@ describe('reads', () => {
     expect(state).not.toHaveProperty('canImplement')
     expect(state.nextRunStep.action).toBe('done')
     open.mockRestore()
+  })
+
+  it('lists findings that block the build, and marks those that point nowhere', async () => {
+    const t = await setupEngine({
+      tasks: [node('T01', 0)],
+      review: () => [finding('F-1', 'src/T01.ts'), finding('F-2', 'src/nowhere.ts')],
+      build: ({ attempt, write }) => {
+        write('src/T01.ts', `T01 ${attempt}\n`)
+        if (attempt > 1) throw new Error('the container vanished')
+      }
+    })
+    await t.engine.runImplement({ slug })
+    const { openFindings, unresolvedAnchorFindingIds } = await t.engine.getImplementation(slug)
+    expect(openFindings).toMatchObject([
+      { scopeId: 'T01', anchor: { file: 'src/T01.ts' } },
+      { scopeId: 'T01', anchor: { file: 'src/nowhere.ts' } }
+    ])
+    expect(unresolvedAnchorFindingIds).toEqual([openFindings[1]!.id])
   })
 
   it('returns record summaries, answered findings and a capped diff', async () => {
@@ -236,6 +257,7 @@ describe('reads', () => {
     expect(detail.records[0]).toMatchObject({ kind: 'run', id: 'run-01', path: 'runs/run-01.json' })
     expect(detail.records.map((r) => r.kind)).toEqual(expect.arrayContaining(['build', 'review', 'landing', 'gate']))
     expect(detail.ledgerEntries).toMatchObject([{ scopeId: 'T01', resolution: 'fixed' }])
+    expect(detail.openFindings).toEqual([])
     expect(await t.engine.getImplementationDiff(slug, 'T01', 40)).toMatchObject({ truncated: true })
     await expect(t.engine.getImplementationDiff(slug, 'HEAD')).rejects.toThrow(/Unknown task/)
   })

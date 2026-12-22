@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { clearStopRequest, loadImplementationRecords, writeImplementationRecord, writeStopRequest } from './records'
 import { createLandingQueue, sortReasons } from './scheduler'
 import type { Lander, LandingRequest } from './contracts'
@@ -9,6 +9,8 @@ import { gateFailure } from './testing/runnerFixture'
 import { setupSchedule } from './testing/scheduleFixture'
 
 installLandingFixture()
+// Each test starts hundreds of git processes, which takes long on a busy machine.
+vi.setConfig({ testTimeout: 120_000 })
 
 const own = (id: string) => ({ files: { [`src/${id}.ts`]: `${id}\n` } })
 const landedOrder = () =>

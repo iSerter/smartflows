@@ -4,11 +4,14 @@ import path from 'node:path'
 import { CliAgentRegistry, FakeProvider } from '@iserter/cli-agents'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { saveProjectConfig } from '../engine/configLoader'
+import type { MilestoneEvent } from '../engine/implementation/contracts'
+import { node, setupEngine } from '../engine/implementation/testing/fixtures'
+import { installLandingFixture, put, repo, sh, SLUG, tmp } from '../engine/implementation/testing/landingFixture'
 import { computeRepoId } from '../engine/utils'
 import { SmartFlowsEngine } from '../engine/workflows'
 import { FakeGhTransport } from './ghTransport'
 import { createGithubManagerIfNeeded, GithubPollerManager } from './manager'
-import { getGithubStateDir } from './state'
+import { getGithubStateDir, GithubStateStore } from './state'
 import { createPrimaryRepoWithBareRemote } from './testing/gitFixtures'
 import { GhTransportError } from './types'
 
@@ -303,5 +306,107 @@ describe('GithubPollerManager', () => {
     const store = mgr.getProjectStoreForTest(projectId)
     expect(store).toBeDefined()
     expect(store!.read().version).toBe(1)
+  })
+})
+
+describe('GithubPollerManager and implementation', () => {
+  installLandingFixture()
+  // These tests start many git processes, which takes long on a busy machine.
+  vi.setConfig({ testTimeout: 120_000 })
+
+  async function setup() {
+    const t = await setupEngine({ worktree: true, tasks: [node('T01', 0)] })
+    const remote = path.join(tmp, 'remote.git')
+    sh(['init', '-q', '--bare', '-b', 'main', remote])
+    sh(['remote', 'add', 'origin', remote])
+    const projectId = computeRepoId(repo)
+    const { github: _, ...config } = JSON.parse(fs.readFileSync(path.join(repo, 'smartflows.json'), 'utf-8'))
+    const configure = (enabled: boolean) =>
+      put(
+        'smartflows.json',
+        JSON.stringify({
+          ...config,
+          github: { enabled, repo: 'acme/app', allowedActors: ['alice'], pollerHosts: ['other-box'] }
+        })
+      )
+    configure(true)
+    const store = new GithubStateStore({ homeDir: t.homeDir, parentRepoId: projectId, repo: 'acme/app' })
+    await store.update((s) => {
+      s.issues['7'] = {
+        slug: SLUG, triggerId: 'label:7', actor: 'alice', stage: 'running', queuedAt: '2026-12-21T00:00:00Z'
+      }
+    })
+    const fake = new FakeGhTransport({ login: 'alice', defaultBranch: 'main' })
+    fake.addIssue('acme/app', { number: 7, title: 'Build it', author: 'alice' })
+    const mgr = new GithubPollerManager({
+      homeDir: t.homeDir,
+      getEngineForProject: () => ({ projectId, engine: t.engine }),
+      listProjects: () => [{ id: projectId, path: repo }],
+      transportFactory: () => fake,
+      hostname: 'my-laptop',
+      workbenchDefaultBaseUrl: () => 'http://127.0.0.1:4317'
+    })
+    const setHandler = vi.spyOn(t.engine, 'setMilestoneHandler')
+    await mgr.reconcileProject(projectId)
+    return { ...t, projectId, configure, store, fake, mgr, setHandler }
+  }
+
+  it('connects the milestone handler while GitHub is enabled only', async () => {
+    const t = await setup()
+    const handler = t.setHandler.mock.lastCall![0]!
+    const event: MilestoneEvent = {
+      kind: 'wave-complete', slug: SLUG, runId: 'run-01', leaseRunId: 'l', escalationIds: [], tipSha: null, message: 'm'
+    }
+    // Disabled in the file, but the server has not noticed yet.
+    t.configure(false)
+    await handler(event)
+    expect(t.fake.calls).toEqual([])
+    await t.mgr.reconcileProject(t.projectId)
+    expect(t.setHandler.mock.lastCall).toEqual([undefined])
+    // An event that was already on its way.
+    t.configure(true)
+    await handler(event)
+    expect(await t.engine.runImplement({ slug: SLUG })).toMatchObject({ outcome: 'ready-to-merge', warnings: [] })
+    expect(t.fake.calls).toEqual([])
+
+    await t.mgr.reconcileProject(t.projectId)
+    expect(t.setHandler.mock.lastCall).toEqual([expect.any(Function)])
+    await t.mgr.stopAll()
+    expect(t.setHandler.mock.lastCall).toEqual([undefined])
+  })
+
+  it('leaves a clean worktree after a synced run', async () => {
+    const t = await setup()
+    expect(await t.engine.runImplement({ slug: SLUG })).toMatchObject({ outcome: 'ready-to-merge', warnings: [] })
+    expect(await t.mgr.removeTask(t.projectId, SLUG)).toEqual({ ok: true, removed: true })
+  })
+
+  it('reports a failed milestone without failing the build, then removes the worktree without built code', async () => {
+    const t = await setup()
+    const api = vi.spyOn(t.fake, 'api').mockRejectedValue(new GhTransportError('spawn', 'gh is broken'))
+    const result = await t.engine.runImplement({ slug: SLUG })
+    expect(result.outcome).toBe('ready-to-merge')
+    expect(result.warnings).toEqual([
+      expect.stringContaining('gh is broken'),
+      expect.stringContaining('gh is broken')
+    ])
+    const syncAlerts = () => t.mgr.getAutomationAlerts(t.projectId).filter((a) => a.id.includes('sync-error'))
+    expect(syncAlerts()).toHaveLength(1)
+    api.mockRestore()
+    expect(await t.mgr.retrySync(t.projectId, SLUG)).toEqual({ synced: true })
+    expect(syncAlerts()).toEqual([])
+
+    const sentinel = path.join(tmp, 'sentinel')
+    sh(['config', 'filter.evil.clean', `touch '${sentinel}'; cat`])
+    sh(['config', 'core.fsmonitor', `touch '${sentinel}'; false`])
+    put('.git/info/attributes', '* filter=evil\n')
+    put('src/T01.ts', 'my edit\n', t.root)
+    expect(await t.mgr.removeTask(t.projectId, SLUG)).toMatchObject({ ok: false, reason: 'dirty' })
+    put('src/T01.ts', 'T01\n', t.root)
+    expect(await t.mgr.removeTask(t.projectId, SLUG)).toEqual({ ok: true, removed: true })
+    expect(fs.existsSync(t.root)).toBe(false)
+    expect(fs.existsSync(sentinel)).toBe(false)
+    expect(t.tip()).toBeTruthy()
+    await t.mgr.stopAll()
   })
 })

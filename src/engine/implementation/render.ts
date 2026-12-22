@@ -48,7 +48,11 @@ function overallStatus(state: ImplementationStateWire): string {
   return state.started ? 'In progress' : 'Not started'
 }
 
-/** `04-implementation.md`. Contains no timestamp, so equal state renders equal bytes. */
+/**
+ * `04-implementation.md`. Contains no timestamp, so equal state renders equal bytes. Nor does
+ * it name the branch tip: for GitHub tasks the file is committed to that very branch, so it
+ * would be out of date at once and leave the worktree dirty.
+ */
 export function renderImplementationMarkdown(state: ImplementationStateWire): string {
   const lines: string[] = [
     '# Implementation',
@@ -59,7 +63,6 @@ export function renderImplementationMarkdown(state: ImplementationStateWire): st
   if (state.currentWave !== null) lines.push(`- **Current wave:** ${state.currentWave}`)
   if (state.branch) lines.push(`- **Branch:** ${code(state.branch)}`)
   if (state.baseSha) lines.push(`- **Base:** ${code(state.baseSha)}`)
-  if (state.tipSha) lines.push(`- **Tip:** ${code(state.tipSha)}`)
   if (state.backend) lines.push(`- **Sandbox:** ${code(state.backend)}`)
   if (state.latestRunId) lines.push(`- **Latest run:** ${code(state.latestRunId)}`)
   if (state.pause) lines.push(`- **Paused:** ${pauseLine(state.pause)}`)

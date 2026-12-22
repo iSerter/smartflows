@@ -3,16 +3,28 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { CliAgentRegistry, FakeProvider } from '@iserter/cli-agents'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MilestoneEvent, PauseReason } from '../engine/implementation/contracts'
+import { withLandingLock } from '../engine/implementation/integrationBranch'
+import { loadImplementationRecords, writeImplementationRecord } from '../engine/implementation/records'
+import { node, setupEngine, type EngineFixtureOptions } from '../engine/implementation/testing/fixtures'
+import {
+  installLandingFixture,
+  put,
+  repo,
+  sh,
+  SLUG,
+  tmp
+} from '../engine/implementation/testing/landingFixture'
 import { registerInFlightCommand, withTaskLock } from '../engine/locks'
 import { ensureTaskWorktree, type GitAsyncRunner } from '../engine/taskWorktrees'
 import { computeRepoId, writeJsonAtomic, writeTextAtomic } from '../engine/utils'
 import { SmartFlowsEngine } from '../engine/workflows'
 import { resolveEffectiveConfig } from '../schemas/presets'
-import type { DoctorAlert } from '../schemas/wireTypes'
+import type { DoctorAlert, ImplementationStateWire } from '../schemas/wireTypes'
 import { FakeGhTransport } from './ghTransport'
 import { GithubStateStore } from './state'
-import { GateSyncer } from './sync'
+import { computeSyncFingerprint, GateSyncer, type SyncOutcome } from './sync'
 import { createPrimaryRepoWithBareRemote } from './testing/gitFixtures'
 
 function git(cwd: string, args: string[]): string {
@@ -22,6 +34,9 @@ function git(cwd: string, args: string[]): string {
     stdio: ['ignore', 'pipe', 'pipe']
   }).trim()
 }
+
+// These tests start many git processes, which takes long on a busy machine.
+vi.setConfig({ testTimeout: 120_000 })
 
 describe('GateSyncer', () => {
   let tmpDir: string
@@ -384,5 +399,409 @@ describe('GateSyncer', () => {
       expect(argv).not.toContain('-B')
     }
     expect(entry.branch).toBe('smartflows/gh-12-hooks')
+  })
+})
+
+describe('computeSyncFingerprint', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-fp-'))
+    writeTextAtomic(path.join(dir, '00-task-brief.md'), '# Brief\n')
+    writeTextAtomic(path.join(dir, 'data', '00-clarifications.json'), '{}\n')
+    writeTextAtomic(path.join(dir, '02-master-plan.md'), '# Plan\n')
+  })
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+  const manifest = {
+    suggestions: [
+      { id: 'S02', sha256: 'b' },
+      { id: 'S01', status: 'active', sha256: 'a' },
+      { id: 'S03', status: 'inactive' }
+    ],
+    suggestionReviews: [{ id: 'S01-R01', sha256: 'c' }],
+    masterReviews: [{ id: 'M01', sha256: 'd' }]
+  }
+  const started = {
+    started: true,
+    running: false,
+    tipSha: 'a'.repeat(40),
+    waves: [{ wave: 0, status: 'open' }],
+    pause: { reason: 'checks-failed', scopeId: 'T01', message: 'x', evidencePaths: [] },
+    openEscalations: []
+  } as unknown as ImplementationStateWire
+  const fingerprint = (
+    implementation?: ImplementationStateWire,
+    badge: 'SPLIT_COMPLETE' | 'IMPLEMENTATION_PAUSED' = 'SPLIT_COMPLETE',
+    taskDir = dir
+  ) =>
+    computeSyncFingerprint(
+      { manifest, state: { badge, unansweredClarificationsCount: 2, implementation } },
+      taskDir
+    )
+
+  it('is unchanged for tasks that were never built', () => {
+    // Computed with the code from before implementation existed. Never update these.
+    const legacy = 'dafc52dc5a31043d2e957a794823851bc23225afb7d6f9ab078458c1dc533ad0'
+    expect(fingerprint()).toBe(legacy)
+    expect(fingerprint({ ...started, started: false })).toBe(legacy)
+    expect(fingerprint(undefined, 'SPLIT_COMPLETE', path.join(dir, 'missing'))).toBe(
+      'c5836ab24b0dcf8a4016a7d83492e3530477b32ce1d640e606048186d678dcf5'
+    )
+  })
+
+  it('changes with the tip, wave status, pause reason and escalations only', () => {
+    const paused = (over: Partial<ImplementationStateWire> = {}) =>
+      fingerprint({ ...started, ...over }, 'IMPLEMENTATION_PAUSED')
+    const variants = [
+      paused(),
+      paused({ tipSha: 'b'.repeat(40) }),
+      paused({ waves: [{ ...started.waves[0]!, status: 'passed' }] }),
+      paused({ pause: { ...started.pause!, reason: 'stopped' } }),
+      paused({ openEscalations: [{ id: 'E01' } as never] })
+    ]
+    expect(new Set(variants).size).toBe(variants.length)
+    expect(paused({ running: true, warnings: ['w'] })).toBe(paused())
+  })
+})
+
+describe('GateSyncer.syncMilestone', () => {
+  installLandingFixture()
+
+  const branch = `smartflows/${SLUG}`
+  const status = (body: string) => body.includes('smartflows:status')
+
+  async function setup(
+    opts: EngineFixtureOptions & {
+      syncer?: { timeoutMs?: number; lockTimeoutMs?: number }
+      /** Stands in for a `pre-push` hook in the sandbox. */
+      prePush?: () => number
+    } = {}
+  ) {
+    const t = await setupEngine({
+      worktree: true,
+      tasks: [node('T01', 0), node('T02', 1, ['T01'])],
+      shell: (command) => (command.includes('pre-push') ? (opts.prePush?.() ?? 0) : 0),
+      ...opts
+    })
+    const remote = path.join(tmp, 'remote.git')
+    sh(['init', '-q', '--bare', '-b', 'main', remote])
+    sh(['remote', 'add', 'origin', remote])
+    sh(['push', '-q', 'origin', 'main'])
+
+    const fake = new FakeGhTransport({ login: 'alice', defaultBranch: 'main' })
+    fake.addIssue('acme/app', { number: 7, title: 'Build it', author: 'alice' })
+    const parentRepoId = computeRepoId(repo)
+    const store = new GithubStateStore({ homeDir: t.homeDir, parentRepoId, repo: 'acme/app' })
+    await store.update((s) => {
+      s.ghLogin = 'alice'
+      s.issues['7'] = {
+        slug: SLUG, triggerId: 'label:7', actor: 'alice', stage: 'running', queuedAt: '2026-12-21T00:00:00Z'
+      }
+    })
+    const alerts: DoctorAlert[] = []
+    /** Ordinary git commands that sync ran in the worktree. */
+    const plainGit: string[][] = []
+    const syncer = new GateSyncer({
+      projectId: parentRepoId,
+      parentEngine: t.engine,
+      parentRepoId,
+      homeDir: t.homeDir,
+      coords: { owner: 'acme', name: 'app', fullName: 'acme/app' },
+      transport: fake,
+      store,
+      getConfig: () =>
+        resolveEffectiveConfig({
+          version: 1,
+          github: { enabled: true, allowedActors: ['alice'], createDraftPr: true }
+        }).github,
+      onAlert: (a) => alerts.push(a),
+      workbenchBaseUrl: () => 'https://devbox.tail.ts.net',
+      gitSync: (args, { cwd }) => {
+        plainGit.push(args)
+        return sh(args, cwd)
+      },
+      gitAsync: async (args, { cwd }) => {
+        plainGit.push(args)
+        return { stdout: sh(args, cwd), stderr: '' }
+      },
+      ...opts.syncer
+    })
+    const outcomes: Array<[MilestoneEvent['kind'], SyncOutcome]> = []
+    t.engine.setMilestoneHandler(async (event) => {
+      outcomes.push([event.kind, await syncer.syncMilestone(event)])
+    })
+    const comments = () => fake.getComments('acme/app', 7).map((c) => c.body)
+    return {
+      ...t, fake, store, syncer, alerts, plainGit, outcomes, comments,
+      record: () => store.read().issues['7']!,
+      statusComments: () => comments().filter(status),
+      pings: () => comments().filter((b) => !status(b)),
+      /** Writes of the status comment on the issue. */
+      updates: () =>
+        fake.calls.filter(
+          (c) =>
+            (c.method === 'POST' && c.path.endsWith('/issues/7/comments') && status(JSON.stringify(c.body))) ||
+            (c.method === 'PATCH' && c.path.endsWith(`/comments/${store.read().issues['7']!.statusCommentId}`))
+        ).length,
+      remoteTip: () => sh(['for-each-ref', '--format=%(objectname)', `refs/heads/${branch}`], remote)
+    }
+  }
+  type Setup = Awaited<ReturnType<typeof setup>>
+
+  /** Records a run that is still live, without building anything. */
+  async function startRun(t: Setup) {
+    const lease = await registerInFlightCommand({ taskDir: t.taskDir, command: 'implement' })
+    const { manifest } = await t.engine.getTaskStatus(SLUG)
+    const baseSha = sh(['rev-parse', 'main'])
+    const { record: run } = await writeImplementationRecord(t.taskDir, 'run', {
+      mode: 'github', baseSha, startTipSha: t.tip(), branch, backend: 'fake', imageDigest: null,
+      graphSha256: manifest.taskGraph!.sha256,
+      masterSha256: manifest.masterPlan!.sha256,
+      configHash: 'c'.repeat(64),
+      selection: {}
+    })
+    const event = (over: Partial<MilestoneEvent>): MilestoneEvent => ({
+      kind: 'wave-complete', slug: SLUG, runId: run.id, leaseRunId: lease.runId,
+      escalationIds: [], tipSha: t.tip(), message: 'm', ...over
+    })
+    const pause = async (reason: PauseReason, scopeId = 'T01') => {
+      const message = `raw output in ${t.root}`
+      await writeImplementationRecord(t.taskDir, 'run-end', {
+        runId: run.id, outcome: 'paused', tipSha: t.tip(),
+        reasons: [{ reason, scopeId, message, evidencePaths: [] }]
+      })
+      const outcome = await t.syncer.syncMilestone(event({ kind: 'paused', pauseReason: reason, message }))
+      await lease.complete({ status: 'completed' })
+      return outcome
+    }
+    return { lease, event, pause }
+  }
+
+  it('posts one update per milestone, resumes after its own commits, and runs no plain git once code landed', async () => {
+    const t = await setup()
+    const sentinel = path.join(tmp, 'sentinel')
+    const bait = `touch '${sentinel}'; cat`
+    sh(['config', 'filter.evil.clean', bait])
+    sh(['config', 'filter.evil.smudge', bait])
+    sh(['config', 'core.fsmonitor', `touch '${sentinel}'; false`])
+    put('.git/info/attributes', '* filter=evil\n')
+    for (const hook of ['pre-commit', 'pre-push', 'post-commit']) {
+      put(`.git/hooks/${hook}`, `#!/bin/sh\ntouch '${sentinel}'\n`)
+      fs.chmodSync(path.join(repo, '.git/hooks', hook), 0o755)
+    }
+    fs.rmSync(sentinel, { force: true })
+
+    expect(await t.engine.runImplement({ slug: SLUG, wave: 0 })).toMatchObject({ outcome: 'paused', warnings: [] })
+    expect(t.outcomes).toEqual([
+      ['wave-complete', { synced: true }],
+      ['paused', { synced: true }]
+    ])
+    expect(t.updates()).toBe(2)
+    expect(t.statusComments()).toHaveLength(1)
+    expect(t.statusComments()[0]).toContain('1 of 2 tasks landed, 1 of 2 waves complete')
+    expect(t.pings()).toHaveLength(1)
+    expect(t.record().stage).toBe('paused')
+    expect(t.remoteTip()).toBe(t.tip())
+    expect(sh(['log', '--format=%s', '-1', branch])).toBe(`smartflows(${SLUG}): IMPLEMENTATION_PAUSED`)
+
+    // What the server does when the run's lease is gone.
+    const calls = t.fake.calls.length
+    expect(await t.syncer.enqueue(SLUG)).toEqual({ synced: false, skipped: 'unchanged' })
+    expect(t.fake.calls).toHaveLength(calls)
+
+    expect(await t.engine.runImplement({ slug: SLUG })).toMatchObject({ outcome: 'ready-to-merge', warnings: [] })
+    expect(t.outcomes.slice(2)).toEqual([
+      ['wave-complete', { synced: true }],
+      ['ready-to-merge', { synced: true }]
+    ])
+    expect(t.builds()).toEqual(['T01', 'T02'])
+    expect(t.updates()).toBe(4)
+    expect(t.statusComments()).toHaveLength(1)
+    expect(t.statusComments()[0]).toContain('READY_TO_MERGE')
+    expect(t.pings()).toHaveLength(2)
+    expect(t.record().stage).toBe('closed')
+    expect(await t.syncer.enqueue(SLUG)).toEqual({ synced: false, skipped: 'unchanged' })
+
+    expect(t.remoteTip()).toBe(t.tip())
+    expect(t.fake.getPulls('acme/app')).toMatchObject([{ draft: true }])
+    expect(t.plainGit).toEqual([])
+    expect(fs.existsSync(sentinel)).toBe(false)
+    expect(t.log).toContain('hooks')
+    expect(JSON.stringify(t.fake.calls)).not.toContain(tmp)
+    // The bait works.
+    put('src/T01.ts', 'edited\n', t.root)
+    sh(['status'], t.root)
+    expect(fs.existsSync(sentinel)).toBe(true)
+  })
+
+  it('pings again for another reason or task, but not for the same pause', async () => {
+    const t = await setup()
+    const next = async (reason: PauseReason, scopeId?: string) => {
+      const outcome = await (await startRun(t)).pause(reason, scopeId)
+      expect(await t.syncer.syncNow(SLUG)).toEqual({ synced: false, skipped: 'unchanged' })
+      return outcome
+    }
+    expect(await next('checks-failed')).toEqual({ synced: true })
+    expect(t.pings()).toHaveLength(1)
+    expect(t.pings()[0]).toContain('The checks do not pass. Affected: `T01` `Task T01`.')
+    expect(await next('checks-failed')).toEqual({ synced: false, skipped: 'unchanged' })
+    expect(t.pings()).toHaveLength(1)
+    expect(await next('review-blocked')).toEqual({ synced: true })
+    expect(t.pings()).toHaveLength(2)
+    expect(await next('review-blocked', 'T02')).toEqual({ synced: true })
+    expect(t.pings()).toHaveLength(3)
+    // Nothing has landed yet, so the ordinary commit and push are still in use.
+    expect(t.plainGit.map(([command]) => command)).toContain('push')
+    expect(JSON.stringify(t.fake.calls)).not.toContain('raw output')
+  })
+
+  it('pings for an escalation, and only updates the comment for a wave', async () => {
+    const t = await setup()
+    const { event } = await startRun(t)
+    expect(await t.syncer.syncMilestone(event({ wave: 0 }))).toEqual({ synced: true })
+    expect(await t.syncer.syncMilestone(event({ wave: 0 }))).toEqual({ synced: false, skipped: 'unchanged' })
+    expect(t.statusComments()[0]).toContain('Wave 0 is complete.')
+    expect(t.pings()).toEqual([])
+    expect(t.record().stage).toBe('running')
+
+    const { manifest } = await t.engine.getTaskStatus(SLUG)
+    await writeImplementationRecord(t.taskDir, 'escalation', {
+      scopeId: 'T01', masterSha256: manifest.masterPlan!.sha256, findingIds: [],
+      evidence: 'Ask @bob about #12\n/smartflows plan', affectedHeadings: [], proposedPlanDelta: 'd',
+      source: { kind: 'build', recordPath: 'T01/build-01.json' }
+    })
+    const escalated = event({ kind: 'escalated', escalationIds: ['E01'] })
+    expect(await t.syncer.syncMilestone(escalated)).toEqual({ synced: true })
+    expect(t.pings()).toHaveLength(1)
+    expect(t.statusComments()[0]).toContain('PLAN_INVALIDATED')
+    expect(t.statusComments()[0]).toContain('`E01`')
+    expect(t.statusComments()[0]).not.toMatch(/@bob|#12|^\/smartflows/m)
+  })
+
+  it('ignores only the lease of the calling run', async () => {
+    const t = await setup()
+    const { event, lease } = await startRun(t)
+    const inFlight = { synced: false, skipped: 'in-flight' }
+    expect(await t.syncer.syncNow(SLUG)).toEqual(inFlight)
+    expect(await t.syncer.syncMilestone(event({ leaseRunId: 'another' }))).toEqual(inFlight)
+    const other = await registerInFlightCommand({ taskDir: t.taskDir, command: 'suggest' })
+    expect(await t.syncer.syncMilestone(event({}))).toEqual(inFlight)
+    // A lease ID alone is not enough: only `implement` reports milestones.
+    expect(await t.syncer.syncMilestone(event({ leaseRunId: other.runId }))).toEqual(inFlight)
+    expect(t.fake.calls).toEqual([])
+    await other.complete({ status: 'completed' })
+    expect(await t.syncer.syncMilestone(event({}))).toEqual({ synced: true })
+    await lease.complete({ status: 'completed' })
+  })
+
+  it('cannot deadlock when a queued sync waits for the lock that a wave boundary holds', async () => {
+    const t = await setup()
+    let queued: Promise<SyncOutcome> | undefined
+    await withLandingLock({ taskDir: t.taskDir, slug: SLUG }, async (landingLock) => {
+      queued = t.syncer.enqueue(SLUG)
+      // It has decided to sync, and now waits for the lock.
+      await vi.waitFor(() =>
+        expect(fs.readdirSync(path.join(t.taskDir, '.smartflows')).some((f) => f.startsWith('.landing-'))).toBe(true)
+      , { timeout: 30_000 })
+      const { event } = await startRun(t)
+      expect(await t.syncer.syncMilestone(event({ wave: 0, landingLock }))).toEqual({ synced: true })
+      expect(landingLock.isHeld()).toBe(true)
+      expect(t.updates()).toBe(1)
+    })
+    // The run started during the wait, so the queued sync leaves the task to it.
+    expect(await queued).toEqual({ synced: false, skipped: 'in-flight' })
+    expect(t.updates()).toBe(1)
+  })
+
+  it('refuses a lock token that is no longer held', async () => {
+    const t = await setup()
+    const { event } = await startRun(t)
+    const landingLock = await withLandingLock({ taskDir: t.taskDir, slug: SLUG }, async (token) => token)
+    await expect(t.syncer.syncMilestone(event({ landingLock }))).rejects.toThrow('is not held')
+    expect(t.fake.calls).toEqual([])
+  })
+
+  it('gives up when the lock stays taken', async () => {
+    const t = await setup({ syncer: { lockTimeoutMs: 0 } })
+    const { event } = await startRun(t)
+    await withLandingLock({ taskDir: t.taskDir, slug: SLUG }, async () => {
+      await expect(t.syncer.syncMilestone(event({}))).rejects.toThrow('still updating the branch')
+    })
+    expect(t.fake.calls).toEqual([])
+  })
+
+  it('gives up in time when GitHub hangs, and releases the lock', async () => {
+    const t = await setup({ syncer: { timeoutMs: 3000 } })
+    const { event } = await startRun(t)
+    vi.spyOn(t.fake, 'api').mockImplementation(() => new Promise(() => {}))
+    await expect(t.syncer.syncMilestone(event({}))).rejects.toThrow('did not finish within')
+    await withLandingLock({ taskDir: t.taskDir, slug: SLUG, timeoutMs: 10_000 }, async () => {})
+    t.syncer.stop()
+    await expect(t.syncer.syncMilestone(event({}))).rejects.toThrow('was stopped')
+  })
+
+  it('reports a blocked pre-push hook with a command to copy, and recovers on retry', async () => {
+    let exitCode = 1
+    const t = await setup({ tasks: [node('T01', 0)], prePush: () => exitCode })
+    put('.git/hooks/pre-push', '#!/bin/sh\nexit 0\n')
+    fs.chmodSync(path.join(repo, '.git/hooks/pre-push'), 0o755)
+    expect(await t.engine.runImplement({ slug: SLUG })).toMatchObject({ outcome: 'ready-to-merge' })
+    const blocked = { synced: false, skipped: 'push-blocked' }
+    expect(t.outcomes.map(([, outcome]) => outcome)).toEqual([blocked, blocked])
+    const command = `git -C '${repo}' push -- 'origin' '${t.tip()}:refs/heads/${branch}'`
+    expect(t.record()).toMatchObject({ stage: 'push-blocked', syncError: expect.stringContaining(command) })
+    expect(t.alerts.at(-1)).toMatchObject({ detail: expect.stringContaining(command) })
+    expect(t.statusComments()).toHaveLength(1)
+    expect(t.statusComments()[0]).toContain('blocked by a local git hook')
+    expect(t.pings()).toEqual([])
+    expect(t.remoteTip()).toBe('')
+
+    // The run updated its summary file after the milestone. This commits it, but cannot push.
+    expect(await t.syncer.enqueue(SLUG, { force: true })).toEqual(blocked)
+    exitCode = 0
+    const tip = t.tip()
+    expect(await t.syncer.enqueue(SLUG, { force: true })).toEqual({ synced: true })
+    // The commit was already made. Only the push was missing.
+    expect(t.tip()).toBe(tip)
+    expect(t.remoteTip()).toBe(tip)
+    expect(t.record()).toMatchObject({ stage: 'closed' })
+    expect(t.record().syncError).toBeUndefined()
+    expect(t.pings()).toHaveLength(1)
+    expect(JSON.stringify(t.fake.calls)).not.toContain(tmp)
+    expect(t.plainGit).toEqual([])
+  })
+
+  it('turns a missing sandbox, an unfinished merge and foreign remote commits into the right stage', async () => {
+    const t = await setup({ tasks: [node('T01', 0)] })
+    t.engine.setMilestoneHandler(undefined)
+    await t.engine.runImplement({ slug: SLUG })
+    expect(loadImplementationRecords(t.taskDir).landing).toHaveLength(1)
+
+    const open = t.engine.openArtifactGates.bind(t.engine)
+    const gates = vi.spyOn(t.engine, 'openArtifactGates').mockImplementation(async (slug) => {
+      const res = await open(slug)
+      if (!res.ok) return res
+      const unavailable = () => Promise.reject(new Error('Docker is not running. Start Docker.'))
+      return { ...res, hooks: { ...res.hooks, runArtifactCommitHooks: unavailable } }
+    })
+    expect(await t.syncer.syncNow(SLUG)).toEqual({ synced: false, skipped: 'push-blocked' })
+    expect(t.record()).toMatchObject({ stage: 'push-blocked', syncError: 'Docker is not running. Start Docker.' })
+    expect(t.statusComments()[0]).not.toContain('Docker')
+    gates.mockRestore()
+
+    const mergeHead = path.join(repo, '.git/worktrees', SLUG, 'MERGE_HEAD')
+    fs.writeFileSync(mergeHead, `${t.tip()}\n`)
+    expect(await t.syncer.syncNow(SLUG)).toEqual({ synced: false, skipped: 'push-blocked' })
+    expect(t.record().syncError).toContain('A merge is in progress')
+    fs.rmSync(mergeHead)
+
+    const clone = path.join(tmp, 'clone')
+    sh(['clone', '-q', path.join(tmp, 'remote.git'), clone])
+    sh(['-c', 'user.name=C', '-c', 'user.email=c@x', 'commit', '-q', '--allow-empty', '-m', 'c'], clone)
+    sh(['push', '-q', 'origin', `HEAD:refs/heads/${branch}`], clone)
+    expect(await t.syncer.syncNow(SLUG)).toEqual({ synced: false, skipped: 'diverged' })
+    expect(await t.syncer.syncNow(SLUG)).toEqual({ synced: false, skipped: 'diverged' })
+    expect(t.record().stage).toBe('diverged')
+    expect(t.plainGit).toEqual([])
   })
 })

@@ -1,4 +1,10 @@
+import { redactAndBound } from '../engine/implementation/records'
 import { sha256Text } from '../engine/utils'
+import type {
+  ImplementationStateWire,
+  ImplementationWaveStateWire,
+  PauseReasonWire
+} from '../schemas/wireTypes'
 
 const MAX_ISSUE_TEXT_BYTES = 64 * 1024
 
@@ -85,13 +91,107 @@ export function renderQueuedNote(params: { slug?: string; issueNumber: number })
   return lines.join('\n')
 }
 
+// ── Implementation Progress ─────────────────────────────────────────────
+
+const MAX_AGENT_TEXT_CHARS = 280
+const MAX_WAVE_LINES = 12
+const MAX_ESCALATION_LINES = 5
+
+/**
+ * Shows text from an agent as one inline code span. GitHub makes no mentions, references,
+ * links or markup inside one, and a single line can never look like a slash command.
+ */
+export function agentText(value: string, maxChars = MAX_AGENT_TEXT_CHARS): string {
+  const clean = redactAndBound(value, Number.MAX_SAFE_INTEGER)
+    .replace(/[\p{C}\p{Z}]+/gu, ' ')
+    .replace(/(?<![\w/])\/(?:Users|home|root|private|tmp|var)\/\S*/g, '[path]')
+    .replaceAll('`', "'")
+    .trim()
+  const chars = [...clean]
+  const short = chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('')}…` : clean
+  // Also harmless where the code span is lost, such as in a notification or a marker scan.
+  return short ? `\`${short.replace(/[@#<]/g, '$&\u200b')}\`` : ''
+}
+
+const PAUSE_TEXT: Record<PauseReasonWire, string> = {
+  'checks-failed': 'The checks do not pass.',
+  'scope-violation': 'A change touches files that its task does not own.',
+  'protected-path': 'A change touches protected files and needs your acknowledgement.',
+  'rebase-conflict': 'A finished task conflicts with work that landed before it.',
+  'review-blocked': 'The code review still has open findings.',
+  'hook-blocked': 'A git hook of this repository rejected a change.',
+  'baseline-red': 'The checks already failed before anything was built.',
+  'approval-changed': 'The approved plan or its tasks changed.',
+  'branch-diverged': 'The task branch or its worktree needs a manual fix.',
+  'sandbox-unavailable': 'No sandbox is available on the SmartFlows host.',
+  'agent-unavailable': 'A coding agent that is needed is not available.',
+  'resource-limit': 'A step used too much time or memory.',
+  'wave-complete': 'The requested part is complete. Resume to build the rest.',
+  'batch-time-limit': 'The run reached its time limit. Resume to continue.',
+  stopped: 'The last run was stopped. Resume to continue.',
+  interrupted: 'The last run ended unexpectedly. Resume to continue.'
+}
+
+/**
+ * The recorded message is left out on purpose: it can hold local paths and raw output.
+ */
+export function pauseReasonText(state: ImplementationStateWire | undefined): string {
+  const pause = state?.pause
+  if (!pause) return 'Building is paused.'
+  const title = state.tasks.find((t) => t.taskId === pause.scopeId)?.title
+  const scope = pause.scopeId
+    ? ` Affected: ${[agentText(pause.scopeId, 40), agentText(title ?? '', 100)].filter(Boolean).join(' ')}.`
+    : ''
+  return `Building is paused. ${PAUSE_TEXT[pause.reason]}${scope}`
+}
+
+const WAVE_TEXT: Record<ImplementationWaveStateWire['status'], string> = {
+  passed: 'complete',
+  'gate-pending': 'being checked',
+  open: 'in progress',
+  blocked: 'waiting'
+}
+
+function renderProgress(state: ImplementationStateWire): string[] {
+  const landed = new Set(state.landedTaskIds)
+  const passed = state.waves.filter((w) => w.status === 'passed').length
+  const lines = [
+    `**Progress:** ${landed.size} of ${state.tasks.length} tasks landed, ${passed} of ${state.waves.length} waves complete`,
+    '',
+    ...state.waves.slice(0, MAX_WAVE_LINES).map((w) => {
+      const done = w.taskIds.filter((id) => landed.has(id)).length
+      return `- Wave ${w.wave}: ${WAVE_TEXT[w.status]}, ${done} of ${w.taskIds.length} tasks landed`
+    })
+  ]
+  if (state.waves.length > MAX_WAVE_LINES) {
+    lines.push(`- ${state.waves.length - MAX_WAVE_LINES} more waves`)
+  }
+  const { openEscalations } = state
+  if (openEscalations.length > 0) {
+    lines.push(
+      '',
+      '**Decisions needed:**',
+      '',
+      ...openEscalations
+        .slice(0, MAX_ESCALATION_LINES)
+        .map((e) => `- ${agentText(e.id, 40)} (${agentText(e.scopeId, 40)}): ${agentText(e.evidence)}`)
+    )
+    if (openEscalations.length > MAX_ESCALATION_LINES) {
+      lines.push(`- ${openEscalations.length - MAX_ESCALATION_LINES} more in the Workbench`)
+    }
+  }
+  return lines
+}
+
 export function renderStatusComment(params: {
   slug: string
   badge: string
   reason: string
   deepLink: string
   prUrl?: string
-  variant?: 'normal' | 'push-blocked' | 'diverged'
+  /** Given once building has started. */
+  implementation?: ImplementationStateWire
+  variant?: 'normal' | 'push-blocked' | 'diverged' | 'branch-blocked'
 }): string {
   const lines: string[] = [
     `**SmartFlows status:** \`${params.badge}\``,
@@ -106,9 +206,15 @@ export function renderStatusComment(params: {
     lines.push(
       'Branch diverged from remote (non-fast-forward). Automatic pushing is paused; inspect in Workbench.'
     )
+  } else if (params.variant === 'branch-blocked') {
+    lines.push(
+      'SmartFlows could not update the branch of this task. See Workbench for the cause, then retry sync.'
+    )
   } else {
     lines.push(params.reason)
   }
+
+  if (params.implementation) lines.push('', ...renderProgress(params.implementation))
 
   lines.push('', `- **Workbench:** ${params.deepLink}`)
   if (params.prUrl) {
@@ -123,9 +229,11 @@ export function renderGatePing(params: {
   badge: string
   fp8: string
   deepLink: string
+  reason?: string
 }): string {
   return [
     `Needs your input: \`${params.badge}\` → ${params.deepLink}`,
+    ...(params.reason ? ['', params.reason] : []),
     '',
     gateMarker({ slug: params.slug, badge: params.badge, fp8: params.fp8 })
   ].join('\n')

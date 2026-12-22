@@ -616,4 +616,22 @@ describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) 
     expect(reopenRes.status).toBe(200)
     expect(((await reopenRes.json()) as any).result.badge).toBe('NEW')
   })
+
+  it('lists the path of every invalid config value and keeps the file', async () => {
+    const { app, bootstrapToken } = createSmartFlowsApp({ defaultRepoRoot: repoRoot, homeDir })
+    const res = await app.request('http://127.0.0.1:4317/api/config', {
+      method: 'PUT',
+      headers: {
+        Host: '127.0.0.1:4317',
+        'X-SmartFlows-Token': bootstrapToken,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ config: { version: 1, implementation: { enabled: 'yes' } } })
+    })
+    expect(res.status).toBe(400)
+    const body = (await res.json()) as any
+    expect(body.issues).toEqual([{ path: 'implementation.enabled', message: expect.any(String) }])
+    expect(body.error).toContain('implementation.enabled: ')
+    expect(fs.existsSync(path.join(repoRoot, 'smartflows.json'))).toBe(false)
+  })
 })

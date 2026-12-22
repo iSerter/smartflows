@@ -1,6 +1,10 @@
+import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 import { loadProjectConfig } from '../engine/configLoader'
 import type { GitExecSync } from '../engine/gitPolicy'
+import type { MilestoneEvent } from '../engine/implementation/contracts'
+import type { HardenedGit } from '../engine/implementation/gitPlumbing'
 import {
   readIndex,
   removeTaskWorktree,
@@ -16,7 +20,7 @@ import { IntakeWorker } from './intake'
 import { ProjectPoller } from './poller'
 import { resolveRepoCoords } from './repoCoords'
 import { GithubStateStore, setIssueStage } from './state'
-import { GateSyncer, type SyncOutcome } from './sync'
+import { GateSyncer, openBuiltRepository, type SyncOutcome } from './sync'
 import {
   matchesSlashCommand,
   parseIssueNumberFromUrl,
@@ -52,6 +56,7 @@ export interface GithubPollerManagerOptions {
 
 interface ManagedProjectRuntime {
   projectId: string
+  engine: SmartFlowsEngine
   repoRoot: string
   parentRepoId: string
   coords: RepoCoords
@@ -71,6 +76,38 @@ function normalizeNextLinkPath(nextUrl: string): string {
   } catch {
     return nextUrl
   }
+}
+
+/** Runs git without hooks and filters, but with the worktree's own index for its status. */
+function hardenedRemoval(git: HardenedGit, worktreeDir: string): GitAsyncRunner {
+  const pointer = fs.readFileSync(path.join(worktreeDir, '.git'), 'utf-8')
+  const gitDir = path.resolve(worktreeDir, /^gitdir: (.+)$/m.exec(pointer)?.[1] ?? '')
+  return async (args, { signal }) => {
+    const res = await git.run(args, { indexFile: path.join(gitDir, 'index'), signal })
+    return { stdout: res.stdout.toString('utf-8'), stderr: res.stderr }
+  }
+}
+
+/** `git worktree remove` runs `git status` inside the worktree, which may hold built code. */
+export async function gitForWorktreeRemoval(params: {
+  engine: SmartFlowsEngine
+  homeDir: string
+  slug: string
+  gitAsync?: GitAsyncRunner
+}): Promise<GitAsyncRunner | undefined> {
+  const { engine, homeDir, slug, gitAsync } = params
+  const entry = readIndex({
+    homeDir,
+    parentRepoId: computeRepoId(engine.repoRoot)
+  }).entries.find((e) => e.slug === slug)
+  // Without its `.git` file, git refuses before it looks at any file.
+  if (!entry || !fs.existsSync(path.join(entry.worktreeDir, '.git'))) return gitAsync
+  const git = await openBuiltRepository({
+    repoRoot: engine.repoRoot,
+    branch: entry.branch,
+    taskDir: path.join(entry.worktreeDir, engine.getConfig().tasksDir, slug)
+  })
+  return git ? hardenedRemoval(git, entry.worktreeDir) : gitAsync
 }
 
 export class GithubPollerManager {
@@ -113,12 +150,9 @@ export class GithubPollerManager {
     if (this.repoOwners.get(repoKey) === projectId) {
       this.repoOwners.delete(repoKey)
     }
-    try {
-      const { engine } = this.opts.getEngineForProject(projectId)
-      engine.setOriginEnricher(undefined)
-    } catch {
-      /* project may already be removed */
-    }
+    rt.syncer.stop()
+    rt.engine.setMilestoneHandler(undefined)
+    rt.engine.setOriginEnricher(undefined)
     await rt.poller?.stop().catch(() => {})
     await rt.worker.stop().catch(() => {})
   }
@@ -257,6 +291,7 @@ export class GithubPollerManager {
 
       rt = {
         projectId,
+        engine,
         repoRoot: proj.path,
         parentRepoId,
         coords,
@@ -289,6 +324,8 @@ export class GithubPollerManager {
       }
       return undefined
     })
+
+    engine.setMilestoneHandler((event) => this.onMilestone(boundRt, event))
 
     // 4. pollerHosts check
     const hostAllowed =
@@ -344,6 +381,36 @@ export class GithubPollerManager {
     this.inactiveStatusByProject.delete(projectId)
   }
 
+  /** Awaited by a live run. A rejection becomes a warning of that run and never fails it. */
+  private async onMilestone(rt: ManagedProjectRuntime, event: MilestoneEvent): Promise<void> {
+    if (this.stopped || this.runtimes.get(rt.projectId) !== rt) return
+    // The settings may have changed since the last reconcile.
+    if (!effectiveGithubEnabled(loadProjectConfig(rt.repoRoot).effective.github)) return
+    let outcome: SyncOutcome
+    try {
+      outcome = await rt.syncer.syncMilestone(event)
+    } catch (err) {
+      this.reportSyncError(rt, event.slug, err)
+      throw err
+    }
+    if (outcome.skipped === 'push-blocked' || outcome.skipped === 'diverged') {
+      throw new Error(
+        `The branch of '${event.slug}' was not pushed to GitHub (${outcome.skipped}). See the alerts in the Workbench.`
+      )
+    }
+  }
+
+  private reportSyncError(rt: ManagedProjectRuntime, slug: string, err: unknown): void {
+    if (this.stopped || this.runtimes.get(rt.projectId) !== rt) return
+    this.setAlert(rt.projectId, {
+      id: `github-sync-error-${rt.projectId}-${slug}`,
+      severity: 'warning',
+      source: 'automation',
+      title: `GitHub gate sync failed for '${slug}'`,
+      detail: err instanceof Error ? err.message : String(err)
+    })
+  }
+
   onBroadcast(event: SmartFlowsLiveEvent & { projectId: string }): void {
     if (this.stopped) return
     const rt = this.runtimes.get(event.projectId)
@@ -352,15 +419,9 @@ export class GithubPollerManager {
     if (event.type === 'task-updated') {
       const idx = readIndex({ homeDir: this.opts.homeDir, parentRepoId: rt.parentRepoId })
       if (idx.entries.some((e) => e.slug === event.taskSlug)) {
-        void rt.syncer.enqueue(event.taskSlug).catch((err) => {
-          this.setAlert(event.projectId, {
-            id: `github-sync-error-${event.projectId}-${event.taskSlug}`,
-            severity: 'warning',
-            source: 'automation',
-            title: `GitHub gate sync failed for '${event.taskSlug}'`,
-            detail: err instanceof Error ? err.message : String(err)
-          })
-        })
+        void rt.syncer
+          .enqueue(event.taskSlug)
+          .catch((err) => this.reportSyncError(rt, event.taskSlug, err))
       }
       rt.worker.kick()
     } else if (event.type === 'agent-run-finished') {
@@ -534,7 +595,12 @@ export class GithubPollerManager {
       homeDir: this.opts.homeDir,
       parentRepoId,
       slug,
-      gitExec: this.opts.gitAsync
+      gitExec: await gitForWorktreeRemoval({
+        engine: this.opts.getEngineForProject(projectId).engine,
+        homeDir: this.opts.homeDir,
+        slug,
+        gitAsync: this.opts.gitAsync
+      })
     })
 
     if (!res.ok) {
@@ -635,6 +701,10 @@ export class GithubPollerManager {
   async stopAll(): Promise<void> {
     this.stopped = true
     const runtimes = [...this.runtimes.values()]
+    for (const rt of runtimes) {
+      rt.syncer.stop()
+      rt.engine.setMilestoneHandler(undefined)
+    }
     await Promise.allSettled(
       runtimes.map(async (rt) => {
         await rt.poller?.stop()

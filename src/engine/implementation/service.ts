@@ -34,7 +34,7 @@ import { hasLandedCode } from './artifactCommit'
 import { createBuilderInvoker } from './builder'
 import { auditTree } from './candidates'
 import { combineCheckCommands, createCheckRunner, resolveCheckTarget } from './checks'
-import { createReviewInvoker, isRestoredPath } from './codeReview'
+import { createReviewInvoker, isRestoredPath, listOpenCodeFindings } from './codeReview'
 import type {
   CheckOptions,
   GateFailure,
@@ -664,6 +664,10 @@ export interface ImplementationDetail {
   records: ImplementationRecordSummary[]
   /** Newest answer to each finding. */
   ledgerEntries: Array<CodeLedgerEntry & { scopeId: string }>
+  /** Blocking review findings that nobody has answered yet. */
+  openFindings: Array<ReturnType<typeof listOpenCodeFindings>[number] & { scopeId: string }>
+  /** Findings that point at a file or line the reviewed code does not have. */
+  unresolvedAnchorFindingIds: string[]
   openEscalations: ImplementationEscalationWire[]
 }
 
@@ -700,7 +704,10 @@ export function describeRecords(
   current: { state: ImplementationState; records: ImplementationRecords } | undefined
 ): ImplementationDetail {
   if (!current || !hasRecords(current.records)) {
-    return { state: null, records: [], ledgerEntries: [], openEscalations: [] }
+    return {
+      state: null, records: [], ledgerEntries: [], openFindings: [],
+      unresolvedAnchorFindingIds: [], openEscalations: []
+    }
   }
   const { state, records } = current
   const summaries = RECORD_KINDS.flatMap((kind) =>
@@ -715,10 +722,19 @@ export function describeRecords(
       answers.set(key, { ...entry, scopeId })
     }
   }
+  const ledgerEntries = [...answers.values()].slice(-MAX_LEDGER_ENTRIES)
+  const openFindings = [...new Set(records.review.map((r) => r.scopeId))]
+    .flatMap((scopeId) => listOpenCodeFindings(records, scopeId).map((f) => ({ ...f, scopeId })))
+    .slice(-MAX_LEDGER_ENTRIES)
+  const shown = new Set([...ledgerEntries.map((e) => e.findingId), ...openFindings.map((f) => f.id)])
   return {
     state,
     records: summaries.slice(-MAX_RECORD_SUMMARIES).map((s) => s.summary),
-    ledgerEntries: [...answers.values()].slice(-MAX_LEDGER_ENTRIES),
+    ledgerEntries,
+    openFindings,
+    unresolvedAnchorFindingIds: records.review
+      .flatMap((r) => r.unresolvedAnchorFindingIds)
+      .filter((id) => shown.has(id)),
     openEscalations: state.openEscalations
   }
 }

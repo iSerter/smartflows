@@ -1,17 +1,20 @@
 ---
 name: smartflows
-description: Orchestrate multi-agent blind planning, cross-family code/plan reviews, verified Master Plan synthesis, and task DAG decomposition over subscription coding CLIs (claude, agy, codex, opencode) using SmartFlows.
+description: Orchestrate multi-agent blind planning, cross-family code/plan reviews, verified Master Plan synthesis, task DAG decomposition, and sandboxed implementation over subscription coding CLIs (claude, agy, codex, opencode) using SmartFlows.
 ---
 
 # SmartFlows Agent Skill
 
-Use `smartflows` whenever the user asks for airtight multi-agent planning, cross-family plan reviews, Master Plan synthesis with 100% ledger verification, or task DAG decomposition.
+Use `smartflows` whenever the user asks for airtight multi-agent planning, cross-family plan reviews, Master Plan synthesis with 100% ledger verification, or task DAG decomposition. It can also build an approved task graph in sandboxes (`implement`, experimental).
 
 ## Core Guardrails
 
 1. **Subscriptions Only:** `smartflows` spawns vendor CLIs (`claude`, `agy`, `codex`, `opencode`) using existing subscriptions and strips ambient `*_API_KEY` variables automatically. Never inject raw AI API keys.
 2. **Never Block Foreground Shell Tool Timeouts:** Multi-agent planning and synthesis batches take several minutes. Always launch long batches with `--detach` and wait via `smartflows wait <slug> --until-pause`.
-3. **Exit Code `42` Means Human Gate Reached (Not a Crash):** `smartflows plan`, `smartflows run`, `smartflows master`, and `smartflows wait --until-pause` exit with code `42` when cleanly paused at the **Clarify Gate**, a **CAS Conflict**, or the **Planning Workbench**.
+3. **Exit Code `42` Means Human Gate Reached (Not a Crash):** `smartflows plan`, `smartflows run`, `smartflows master`, `smartflows implement`, and `smartflows wait --until-pause` exit with code `42` when cleanly paused at the **Clarify Gate**, a **CAS Conflict**, the **Planning Workbench**, a **paused implementation**, or an **invalidated plan**.
+4. **Ask Before Building:** Ask the human before you start `smartflows implement`, and before `smartflows run` on an approved and split task when implementation is enabled, because both use many agent runs. Show them the run counts that the command prints. Add `--yes` only after they agreed. `--detach` still asks: without a terminal, a large batch needs `--yes`.
+5. **Human Decisions Stay Human:** Never run `approve`, `ack-protected-paths`, `ack-baseline` or `dismiss-escalation` on your own. Show the reason and the evidence, and run the command only when the human tells you to.
+6. **Never Use `--sandbox unsafe-local` Unasked:** It runs model-written code directly on the human's machine. Do not set `allowUnsafeLocal` either.
 
 ## Standard Workflow Commands
 
@@ -56,6 +59,53 @@ smartflows cancel <slug> --note "Superseded"
 smartflows reopen <slug>
 ```
 
+## Implementation (Experimental)
+
+Needs `implementation.enabled: true` in `smartflows.json`, a plan that a human approved, a task graph (`split`), and a sandbox (Docker or Tart). The result is a separate branch. The human's checkout and current branch do not change, and SmartFlows never merges.
+
+```bash
+# 1. Check the sandbox, and build its image once if it is missing (downloads several hundred MB)
+smartflows doctor
+smartflows sandbox build
+
+# 2. After the human agreed: build, check, review and land all tasks
+smartflows implement <slug> --detach --yes
+smartflows wait <slug> --until-pause --timeout-minutes 600
+
+#    Narrow it down, or guide the builders:
+smartflows implement <slug> --wave 0
+smartflows implement <slug> --task T03 --note "Use the existing parser"
+smartflows implement <slug> --resume            # continue all remaining work
+smartflows implement <slug> --task T03 --fresh  # discard its unlanded work and build again
+
+# 3. Look at wave progress, the pause reason, its evidence and the suggested next command
+smartflows status <slug>
+
+# 4. Run only the deterministic checks, without AI
+smartflows check <slug> --task T03
+
+# 5. Stop after the current step. `cancel` would close the whole task
+smartflows stop <slug>
+
+# 6. Only when the human decided so:
+smartflows ack-protected-paths <slug> --task T03          # accept changes to protected files
+smartflows ack-baseline <slug>                            # accept checks that failed before any task was built
+smartflows master <slug> --from-escalation --detach       # revise a plan that turned out wrong, then approve --split again
+smartflows dismiss-escalation <slug> E01 --rationale "…"  # keep the plan (at least 20 characters)
+
+# 7. Remove leftover sandboxes and unused dependency caches. Live runs are never touched
+smartflows sandbox prune
+```
+
+When the branch is ready, the command prints its name, its commit and merge commands. Give them to the human, and do not merge on your own.
+
+| Exit code | `implement`, `run` | `wait` | `check` |
+|---|---|---|---|
+| `0` | `READY_TO_MERGE` (`run` also when nothing is left to do) | `READY_TO_MERGE`, `APPROVED`, `SPLIT_COMPLETE`, `COMPLETED` or `CANCELLED` | Checks passed |
+| `42` | Paused, cancelled, or plan invalidated | Any other badge, such as `IMPLEMENTATION_PAUSED` or `PLAN_INVALIDATED` | — |
+| `1` | Refused, or an error | Error or timeout | Checks failed, or an error |
+| `130` | The terminal stopped watching a run that `smartflows serve` continues | — | Same as `implement` |
+
 ## Reading Canonical Task Artifacts
 
 - **Executive 1-page digest:** `tasks/<slug>/02-decision-summary.md`
@@ -63,3 +113,4 @@ smartflows reopen <slug>
 - **100% Adoption/Rejection Ledger:** `tasks/<slug>/02-ledger.md` (`data/02-ledger.json`)
 - **Artifact-hash manifest:** `tasks/<slug>/data/manifest.json`
 - **Decomposed Task DAG:** `tasks/<slug>/data/03-task-graph.json` and `tasks/<slug>/tasks/NN-*.md`
+- **Implementation summary:** `tasks/<slug>/04-implementation.md` (records in `data/04-implementation/`)

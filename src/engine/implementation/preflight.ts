@@ -190,6 +190,21 @@ async function collectRepositoryWarnings(input: PreflightInput): Promise<string[
     }
   }
 
+  const dirty = await findUncommittedOwnedPaths(git, tasks)
+  if (dirty.length > 0) {
+    const more = dirty.length > 5 ? ` and ${dirty.length - 5} more` : ''
+    warnings.push(
+      `Uncommitted changes are not part of the build, but this task owns these paths: ${dirty.slice(0, 5).join(', ')}${more}`
+    )
+  }
+  return warnings
+}
+
+/** Changes in the checkout that no builder will see, although one of `tasks` owns the file. */
+export async function findUncommittedOwnedPaths(
+  git: HardenedGit,
+  tasks: Array<Pick<TaskNode, 'ownedPaths'>>
+): Promise<string[]> {
   // A linked worktree has its own index and HEAD.
   const dotGit = path.join(git.repoRoot, '.git')
   const gitDir = fs.statSync(dotGit).isDirectory()
@@ -200,16 +215,9 @@ async function collectRepositoryWarnings(input: PreflightInput): Promise<string[
     { workTree: git.repoRoot, gitDir, indexFile: path.join(gitDir, 'index') }
   )
   const owned = tasks.flatMap((t) => t.ownedPaths)
-  const dirty = splitNul(status.stdout)
+  return splitNul(status.stdout)
     .map((line) => line.slice(3))
     .filter((p) => owned.some((pattern) => matchesQuietly(pattern, p)))
-  if (dirty.length > 0) {
-    const more = dirty.length > 5 ? ` and ${dirty.length - 5} more` : ''
-    warnings.push(
-      `Uncommitted changes are not part of the build, but this task owns these paths: ${dirty.slice(0, 5).join(', ')}${more}`
-    )
-  }
-  return warnings
 }
 
 function matchesQuietly(pattern: string, file: string): boolean {

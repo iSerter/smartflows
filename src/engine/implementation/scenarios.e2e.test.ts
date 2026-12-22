@@ -1,0 +1,194 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import type { TaskNode } from '../../schemas/artifacts'
+import { SLUG as slug, installLandingFixture, put, repo, sh, tmp } from './testing/landingFixture'
+import {
+  hashPrimaryCheckout,
+  node,
+  planMarkdown,
+  revisionSteps,
+  setupEngine,
+  threeWaves,
+  type GuestBuild
+} from './testing/fixtures'
+
+installLandingFixture()
+// Each test starts hundreds of git processes, which takes long on a busy machine.
+vi.setConfig({ testTimeout: 120_000 })
+
+const graphOf = (taskDir: string): TaskNode[] =>
+  JSON.parse(fs.readFileSync(path.join(taskDir, 'data/03-task-graph.json'), 'utf-8')).tasks
+
+/** Changes one line of the hot `package.json`, which no task owns. */
+const setVersion = ({ read, write }: GuestBuild, key: string, value: number): void =>
+  write('package.json', read('package.json')!.replace(new RegExp(`"${key}": \\d+`), `"${key}": ${value}`))
+
+describe('acceptance', () => {
+  it('goes from an approved plan to a merge, through a repair, a collision and an escalation', async () => {
+    const REVISED = planMarkdown('Revised after the escalation.')
+    let lintRuns = 0
+    const t = await setupEngine({
+      autoCommit: true,
+      implementation: { checks: ['lint'] },
+      shell: (command, spec) => {
+        // T01 first leaves out a file that its own check wants.
+        if (command === 'verify T01') return fs.existsSync(path.join(spec.treePath, 'src/T01.ts')) ? 0 : 1
+        lintRuns += command === 'lint' ? 1 : 0
+        return 0
+      },
+      build: (call) => {
+        const { scopeId, attempt, prompt, write } = call
+        if (scopeId === 'T01' && attempt === 1) return { summary: 'Forgot it.', noChangeReason: 'I think it is done.' }
+        write(`src/${scopeId}.ts`, `${scopeId}\n`)
+        if (scopeId === 'T01') expect(prompt).toContain('verify T01')
+        if (scopeId === 'T02') setVersion(call, 'a', 2)
+        if (scopeId === 'T03') setVersion(call, 'e', 2)
+        if (scopeId === 'T04' && attempt === 1) {
+          return {
+            escalation: {
+              findingIds: [], evidence: 'The data model cannot express this.',
+              affectedHeadings: ['## Proposed Architecture & Data Flow'],
+              proposedPlanDelta: 'Add a second table.'
+            }
+          }
+        }
+      },
+      host: [
+        ...revisionSteps(REVISED),
+        {
+          match: { promptIncludes: 'Amend the DAG' },
+          output: {
+            changed: [node('T04', 2, ['T02', 'T03'], { specMarkdown: 'Use a second table.' })],
+            added: [], removedIds: [], unchangedIds: []
+          }
+        }
+      ]
+    })
+    put('src/a.ts', 'my unfinished edit\n')
+    put('notes.txt', 'my untracked file\n')
+    const before = hashPrimaryCheckout()
+
+    const first = await t.engine.runImplement({ slug })
+    expect(first).toMatchObject({
+      outcome: 'escalated', escalations: [{ scopeId: 'T04' }], state: { badge: 'PLAN_INVALIDATED' }
+    })
+    expect(first.state.implementation!.landedTaskIds).toEqual(['T01', 'T02', 'T03'])
+    expect(t.records().build.find((b) => b.scopeId === 'T01' && b.cause === 'check-repair')).toBeTruthy()
+    // The second of the two landings had to combine both edits and pass its checks again.
+    expect(t.records().landing.filter((l) => l.rebased)).toMatchObject([{ scopeId: 'T03' }])
+    expect(sh(['show', 'smartflows/demo:package.json'])).toMatch(/"a": 2,[\s\S]*"e": 2/)
+    expect(lintRuns).toBeGreaterThan(0)
+    expect(hashPrimaryCheckout()).toBe(before)
+
+    const head = sh(['rev-parse', 'HEAD'])
+    await t.engine.runMaster({ slug, fromEscalation: true })
+    await t.engine.runApprove({ slug, split: true })
+    // `autoCommit` lets planning commit its own files, and only those.
+    const committed = sh(['diff', '--name-only', head, 'HEAD']).split('\n')
+    expect(committed.every((f) => f.startsWith(`tasks/${slug}/`))).toBe(true)
+    const beforeResume = hashPrimaryCheckout()
+    const landed = t.records().landing.map((l) => l.commitSha)
+    t.log.length = 0
+    const done = await t.engine.runImplement({ slug, resume: true })
+    expect(done).toMatchObject({ outcome: 'ready-to-merge', state: { badge: 'READY_TO_MERGE' } })
+    expect(t.builds()).toEqual(['T04'])
+    expect(t.records().landing.map((l) => l.commitSha)).toEqual(expect.arrayContaining(landed))
+    expect(hashPrimaryCheckout()).toBe(beforeResume)
+    expect(t.host.calls.every((c) => c.mode === 'read-only')).toBe(true)
+
+    // A human merges in another clone.
+    const clone = path.join(tmp, 'clone')
+    sh(['clone', '-q', repo, clone])
+    sh(['config', 'user.name', 'H'], clone)
+    sh(['config', 'user.email', 'h@localhost'], clone)
+    sh(['fetch', '-q', 'origin', done.branch!], clone)
+    expect(sh(['rev-parse', 'FETCH_HEAD'], clone)).toBe(done.tipSha)
+    sh(['merge', '-q', '--no-ff', '--no-edit', done.tipSha!], clone)
+    for (const id of ['T01', 'T02', 'T03', 'T04']) {
+      expect(fs.readFileSync(path.join(clone, `src/${id}.ts`), 'utf-8')).toBe(`${id}\n`)
+    }
+  })
+})
+
+describe('primary checkout', () => {
+  it.each([false, true])('stays the same after an error and a cancel (remote: %s)', async (remote) => {
+    let mode: 'crash' | 'cancel' = 'crash'
+    const t = await setupEngine({
+      autoCommit: true,
+      build: () => {
+        if (mode === 'crash') throw new Error('the container vanished')
+        t.engine.cancelTaskRuns(slug)
+      }
+    })
+    if (remote) {
+      sh(['init', '-q', '--bare', path.join(tmp, 'origin.git')], tmp)
+      sh(['remote', 'add', 'origin', path.join(tmp, 'origin.git')])
+      sh(['push', '-q', 'origin', 'main'])
+    }
+    put('src/a.ts', 'staged\n')
+    sh(['add', 'src/a.ts'])
+    put('src/a.ts', 'and edited again\n')
+    const before = hashPrimaryCheckout()
+    expect(await t.engine.runImplement({ slug })).toMatchObject({ outcome: 'paused', runId: 'run-01' })
+    mode = 'cancel'
+    expect(await t.engine.runImplement({ slug })).toMatchObject({ outcome: 'cancelled' })
+    expect(hashPrimaryCheckout()).toBe(before)
+    expect((await t.engine.getTaskStatus(slug)).taskDir).toBe(t.taskDir)
+    if (remote) expect(sh(['ls-remote', '--heads', 'origin'])).not.toContain('smartflows')
+  })
+})
+
+describe('hot files', () => {
+  it('pauses on a real conflict and recovers with a fresh build', async () => {
+    const t = await setupEngine({
+      tasks: threeWaves().slice(0, 3),
+      build: (call) => {
+        call.write(`src/${call.scopeId}.ts`, `${call.scopeId}\n`)
+        if (call.scopeId === 'T02') setVersion(call, 'c', 2)
+        if (call.scopeId === 'T03') setVersion(call, 'c', 3)
+      }
+    })
+    expect(await t.engine.runImplement({ slug })).toMatchObject({
+      outcome: 'paused',
+      reasons: [{ reason: 'rebase-conflict', scopeId: 'T03', message: expect.stringContaining('package.json') }]
+    })
+    expect(await t.engine.runImplement({ slug, taskId: 'T03' })).toMatchObject({
+      reasons: [{ reason: 'rebase-conflict' }]
+    })
+    expect(t.builds()).toEqual(expect.arrayContaining(['T01', 'T02', 'T03']))
+    expect(t.builds()).toHaveLength(3)
+    await t.engine.runImplement({ slug, taskId: 'T03', fresh: true })
+    expect(await t.engine.runImplement({ slug })).toMatchObject({ outcome: 'ready-to-merge' })
+    expect(sh(['show', 'smartflows/demo:package.json'])).toContain('"c": 3')
+  })
+})
+
+describe('amend', () => {
+  const reword = (t: TaskNode): TaskNode => ({ ...t, title: `Better ${t.title}`, specMarkdown: 'Better.' })
+
+  it.each(['split', 'approve --split'])('%s never changes landed tasks', async (route) => {
+    const tasks = threeWaves()
+    const everything = { changed: tasks.map(reword), added: [], removedIds: [], unchangedIds: [] }
+    const unlanded = { ...everything, changed: tasks.slice(1).map(reword) }
+    const t = await setupEngine({
+      host: [
+        { match: { promptIncludes: 'Your previous answer was rejected' }, output: unlanded },
+        { match: { promptIncludes: 'Amend the DAG' }, output: everything, repeat: true },
+        ...revisionSteps(planMarkdown('Better.'))
+      ]
+    })
+    await t.engine.runImplement({ slug, wave: 0 })
+    const [landed] = graphOf(t.taskDir)
+    if (route === 'split') {
+      await t.engine.runSplit({ slug })
+    } else {
+      await t.engine.runMaster({ slug })
+      await t.engine.runApprove({ slug, split: true })
+    }
+    const after = graphOf(t.taskDir)
+    expect(after[0]).toEqual(landed)
+    expect(after.slice(1).every((n) => n.title.startsWith('Better'))).toBe(true)
+    expect((await t.engine.getTaskStatus(slug)).state.implementation!.landedTaskIds).toEqual(['T01'])
+  })
+})
