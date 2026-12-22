@@ -191,6 +191,26 @@ export function loadImplementationRecords(taskDir: string): ImplementationRecord
   return scanRecords(taskDir).records
 }
 
+/**
+ * Without the reviews and ledgers of builds that a later `initial` build replaced. They
+ * judged code that was thrown away, so nobody has to answer them any more.
+ */
+export function sinceFreshStart<T extends Pick<ImplementationRecords, 'build' | 'review' | 'ledger'>>(
+  records: T,
+  scopeId: string
+): T {
+  const start = records.build.findLast((b) => b.scopeId === scopeId && b.cause === 'initial')
+  if (!start) return records
+  const first = recordNumber(start.id)
+  const counts = (r: { scopeId: string; buildId?: string }): boolean =>
+    r.scopeId !== scopeId || !r.buildId || recordNumber(r.buildId) >= first
+  return {
+    ...records,
+    review: records.review.filter(counts),
+    ledger: records.ledger.filter(counts)
+  }
+}
+
 // ── Index ──────────────────────────────────────────────────────────────
 
 function saveIndexUnsafe(taskDir: string, index: ImplementationIndex): void {

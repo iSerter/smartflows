@@ -76,7 +76,7 @@ function matchesBinding(record: CheckBinding, binding: CheckBinding): boolean {
   )
 }
 
-function evaluateChecks(
+export function evaluateChecks(
   records: ImplementationRecords,
   scopeId: string,
   binding: CheckBinding
@@ -126,7 +126,7 @@ function reviewedBuildNumber(review: CodeReviewRecord, builds: BuildRecord[]): n
  * only if every later completed build was made for a later pass. `carryOver` is false
  * when the target tree did not come from this scope's latest build.
  */
-function evaluatePasses(params: {
+export function evaluatePasses(params: {
   records: ImplementationRecords
   scopeId: string
   kind: CodeReviewRecord['kind']
