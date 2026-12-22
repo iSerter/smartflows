@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { buildCombinedFindings, filterFindings, summarizeFindings } from './findings'
+import {
+  buildCombinedFindings,
+  filterFindings,
+  findingBucket,
+  summarizeFindings,
+  toCodeAnchor
+} from './findings'
 
 describe('findings model', () => {
   const combined = buildCombinedFindings({
@@ -58,5 +64,67 @@ describe('findings model', () => {
     expect(sum.supersededCount).toBe(1)
     expect(sum.rejectedCount).toBe(1)
     expect(sum.resolvedPercent).toBe(75)
+  })
+
+  it('buckets code resolutions explicitly and counts unknown values as open', () => {
+    const items = buildCombinedFindings({
+      activeRequiredFindings: [],
+      ledgerEntries: ['fixed', 'rejected_false_positive', 'plan_invalidated', 'something_new'].map(
+        (resolution, i) => ({
+          findingId: `F${i}`,
+          sourceId: 'review-01',
+          kind: 'code_finding',
+          title: `Finding ${i}`,
+          resolution
+        })
+      )
+    })
+    expect(items.map((i) => findingBucket(i.resolution))).toEqual([
+      'adopted',
+      'rejected',
+      'plan_invalidated',
+      'open'
+    ])
+    expect(summarizeFindings(items)).toMatchObject({
+      openCount: 1,
+      adoptedCount: 1,
+      rejectedCount: 1,
+      planInvalidatedCount: 1,
+      supersededCount: 0,
+      resolvedPercent: 75
+    })
+    expect(filterFindings(items, 'plan_invalidated', '').map((i) => i.id)).toEqual(['F2'])
+    expect(filterFindings(items, 'rejected', '').map((i) => i.id)).toEqual(['F1'])
+    expect(filterFindings(items, 'open', '').map((i) => i.id)).toEqual(['F3'])
+    expect(items[2]!.resolutionTone).toBe('danger')
+  })
+
+  it('carries file:line anchors and falls back to the cited file', () => {
+    const [anchored, cited] = buildCombinedFindings({
+      activeRequiredFindings: [
+        {
+          id: 'F1',
+          sourceId: 'review-01',
+          kind: 'code_finding',
+          title: 'Race',
+          anchor: { kind: 'code_location', file: 'src/a.ts', startLine: 12, endLine: 20 }
+        }
+      ],
+      ledgerEntries: [
+        {
+          findingId: 'F2',
+          sourceId: 'review-01',
+          kind: 'code_finding',
+          title: 'Leak',
+          resolution: 'fixed',
+          citedFile: 'src/b.ts'
+        }
+      ]
+    })
+    expect(anchored!.codeAnchor?.label).toBe('src/a.ts:12-20')
+    expect(cited!.codeAnchor?.label).toBe('src/b.ts')
+    expect(filterFindings([anchored!, cited!], 'all', 'src/a.ts:12')).toHaveLength(1)
+    expect(toCodeAnchor({ file: 'x.ts', startLine: 3 })?.label).toBe('x.ts:3')
+    expect(toCodeAnchor({ kind: 'plan_section' })).toBeUndefined()
   })
 })

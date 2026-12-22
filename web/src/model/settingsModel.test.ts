@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest'
+import { BUILTIN_PRESETS, resolveEffectiveConfig } from '../../../src/schemas/presets'
 import {
+  DEFAULT_IMPLEMENTATION_CONFIG,
+  computePreviewEffective,
   findAgentReferences,
   getGithubDraft,
+  getImplementationDraft,
+  isImplementationSlotOverridden,
   resetRawSlot,
   setGithubField,
+  setImplementationField,
+  setImplementationSlot,
   updateRawPreset,
   validateGithubDraft,
   validateRawJson,
@@ -79,5 +86,67 @@ describe('settingsModel', () => {
     const validDraft = getGithubDraft(withNullSlash)
     expect(validDraft.triggers.slashCommand).toBeNull()
     expect(validateGithubDraft(validDraft)).toEqual([])
+  })
+
+  it('mirrors server defaults and whole-slot override results', () => {
+    expect(DEFAULT_IMPLEMENTATION_CONFIG).toEqual(BUILTIN_PRESETS['plan-standard'].implementation)
+
+    const raws: RawConfigObject[] = [
+      { version: 1, preset: 'full-factory' },
+      { version: 1, preset: 'full-factory', implementation: { checks: ['pnpm test'] } },
+      { version: 1, preset: 'full-factory', implementation: { sandbox: { cpus: 8 } } },
+      { version: 1, preset: 'quick-build', implementation: { integration: {}, codeReviewPasses: [] } }
+    ]
+    for (const raw of raws) {
+      expect(computePreviewEffective(raw, BUILTIN_PRESETS).implementation).toEqual(
+        resolveEffectiveConfig(raw).implementation
+      )
+    }
+  })
+
+  it('edits one implementation slot at a time and resets it', () => {
+    const raw: RawConfigObject = { version: 1, preset: 'quick-build', customKey: 'keep-me' }
+    const preset = BUILTIN_PRESETS['quick-build'].implementation
+
+    const withChecks = setImplementationSlot(raw, 'checks', ['pnpm test'])
+    expect(withChecks.implementation).toEqual({ checks: ['pnpm test'] })
+    expect(withChecks.customKey).toBe('keep-me')
+    expect(raw.implementation).toBeUndefined()
+    expect(isImplementationSlotOverridden(withChecks, 'checks')).toBe(true)
+    expect(isImplementationSlotOverridden(withChecks, 'sandbox')).toBe(false)
+
+    const noSetup = setImplementationSlot(withChecks, 'worktreeSetupCmd', null)
+    expect(isImplementationSlotOverridden(noSetup, 'worktreeSetupCmd')).toBe(true)
+
+    // The preset's other fields survive a one-field edit
+    const presetWithCpus = { ...preset, sandbox: { ...preset.sandbox, cpus: 16 } }
+    const edited = setImplementationField(raw, 'sandbox', 'memoryMb', 4096, presetWithCpus)
+    expect(getImplementationDraft(edited, presetWithCpus).sandbox).toEqual({
+      ...presetWithCpus.sandbox,
+      memoryMb: 4096
+    })
+
+    const both = setImplementationSlot(withChecks, 'enabled', true)
+    expect(resetRawSlot(both, 'implementation.checks').implementation).toEqual({ enabled: true })
+    expect(resetRawSlot(withChecks, 'implementation.checks').implementation).toBeUndefined()
+    expect(resetRawSlot(both, 'implementation').implementation).toBeUndefined()
+  })
+
+  it('lists implementation references to an agent only when implementation is enabled', () => {
+    const implementation = {
+      enabled: true,
+      builder: { agent: 'codex', perWave: { '1': 'codex' }, perTask: { T03: 'codex', T04: 'x' } },
+      codeReviewPasses: [{ id: 'sec', reviewers: ['codex'] }],
+      integrationReviewPasses: [{ id: 'int', reviewers: 'different-family' }]
+    }
+    expect(findAgentReferences('codex', { implementation })).toEqual([
+      'implementation.builder.agent',
+      'implementation.builder.perWave[1]',
+      'implementation.builder.perTask[T03]',
+      'implementation.codeReviewPasses[sec].reviewers'
+    ])
+    expect(
+      findAgentReferences('codex', { implementation: { ...implementation, enabled: false } })
+    ).toEqual([])
   })
 })

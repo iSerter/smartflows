@@ -46,6 +46,95 @@ export const DEFAULT_GITHUB_CONFIG: GithubConfigLike = {
   preset: null
 }
 
+export type ReviewPassDraft = NonNullable<
+  NonNullable<RawConfigObject['planning']>['masterReviewPasses']
+>[number]
+
+export interface ImplementationDraft {
+  enabled: boolean
+  builder: {
+    agent: string
+    perWave: Record<string, string>
+    perTask: Record<string, string>
+    autoRepairRounds: number
+  }
+  checks: string[]
+  worktreeSetupCmd: string | null
+  setup: {
+    timeoutMinutes: number
+    cacheKeyFiles: string[]
+    cachePaths: string[]
+    lockfileCmd: string | null
+  }
+  codeReviewPasses: ReviewPassDraft[]
+  integrationReviewPasses: ReviewPassDraft[]
+  sandbox: {
+    backend: string
+    image: string | null
+    maxConcurrent: number
+    cpus: number
+    memoryMb: number
+    checkTimeoutMinutes: number
+    setupAllowedHosts: string[]
+    hookAllowedHosts: string[]
+    allowUnsafeLocal: boolean
+  }
+  integration: {
+    branchPrefix: string
+    hotFiles: string[]
+    reviewWaves: 'every' | 'final'
+  }
+}
+export type ImplementationSlot = keyof ImplementationDraft
+
+/** Slots that are objects with their own defaults, so they can be edited per field. */
+type ImplementationObjectSlot = 'builder' | 'setup' | 'sandbox' | 'integration'
+
+/** On disk, a supplied object slot may omit fields. */
+export type RawImplementationObject = {
+  [K in ImplementationSlot]?: K extends ImplementationObjectSlot
+    ? Partial<ImplementationDraft[K]>
+    : ImplementationDraft[K]
+}
+
+/** Mirrors the Zod defaults in `src/schemas/config.ts`; a test keeps them equal. */
+export const DEFAULT_IMPLEMENTATION_CONFIG: ImplementationDraft = {
+  enabled: false,
+  builder: { agent: 'claude-opus', perWave: {}, perTask: {}, autoRepairRounds: 2 },
+  checks: [],
+  worktreeSetupCmd: null,
+  setup: {
+    timeoutMinutes: 15,
+    cacheKeyFiles: ['package.json', 'pnpm-lock.yaml'],
+    cachePaths: ['node_modules'],
+    lockfileCmd: null
+  },
+  codeReviewPasses: [],
+  integrationReviewPasses: [],
+  sandbox: {
+    backend: 'auto',
+    image: null,
+    maxConcurrent: 2,
+    cpus: 4,
+    memoryMb: 8192,
+    checkTimeoutMinutes: 20,
+    setupAllowedHosts: ['registry.npmjs.org'],
+    hookAllowedHosts: [],
+    allowUnsafeLocal: false
+  },
+  integration: {
+    branchPrefix: 'smartflows/',
+    hotFiles: [
+      'package.json',
+      '**/package.json',
+      'pnpm-lock.yaml',
+      'package-lock.json',
+      'yarn.lock'
+    ],
+    reviewWaves: 'every'
+  }
+}
+
 export interface RawConfigObject {
   $schema?: string
   version?: 1
@@ -92,6 +181,7 @@ export interface RawConfigObject {
     allowedHosts?: string[]
   }
   github?: RawGithubConfigObject
+  implementation?: RawImplementationObject
   [k: string]: unknown
 }
 
@@ -161,6 +251,8 @@ export function resetRawSlot(
     | 'planning.crossReview'
     | 'planning.synthesis'
     | 'planning.masterReviewPasses'
+    | 'implementation'
+    | `implementation.${ImplementationSlot}`
 ): RawConfigObject {
   const next = structuredClone(raw)
   if (slot.startsWith('planning.')) {
@@ -169,6 +261,13 @@ export function resetRawSlot(
       delete next.planning[key]
       if (Object.keys(next.planning).length === 0) {
         delete next.planning
+      }
+    }
+  } else if (slot.startsWith('implementation.')) {
+    if (next.implementation) {
+      delete next.implementation[slot.slice('implementation.'.length) as ImplementationSlot]
+      if (Object.keys(next.implementation).length === 0) {
+        delete next.implementation
       }
     }
   } else {
@@ -206,8 +305,66 @@ export function computePreviewEffective(
     git: { ...(preset.git ?? {}), ...(raw.git ?? {}) },
     safety: { ...(preset.safety ?? {}), ...(raw.safety ?? {}) },
     server: { ...(preset.server ?? {}), ...(raw.server ?? {}) },
-    github: getGithubDraft(raw, preset.github)
+    github: getGithubDraft(raw, preset.github),
+    implementation: getImplementationDraft(raw, preset.implementation)
   }
+}
+
+/**
+ * Effective implementation settings. A slot present in the raw config replaces the
+ * preset slot as a whole, and its missing fields take schema defaults, not preset values.
+ */
+export function getImplementationDraft(
+  raw: RawConfigObject,
+  presetImplementation?: Partial<ImplementationDraft>
+): ImplementationDraft {
+  const defaults = DEFAULT_IMPLEMENTATION_CONFIG
+  const own = raw.implementation ?? {}
+  return structuredClone({
+    ...defaults,
+    ...(presetImplementation ?? {}),
+    ...Object.fromEntries(Object.entries(own).filter(([, v]) => v !== undefined)),
+    ...(own.builder ? { builder: { ...defaults.builder, ...own.builder } } : {}),
+    ...(own.setup ? { setup: { ...defaults.setup, ...own.setup } } : {}),
+    ...(own.sandbox ? { sandbox: { ...defaults.sandbox, ...own.sandbox } } : {}),
+    ...(own.integration ? { integration: { ...defaults.integration, ...own.integration } } : {})
+  } as ImplementationDraft)
+}
+
+export function isImplementationSlotOverridden(
+  raw: RawConfigObject,
+  slot: ImplementationSlot
+): boolean {
+  return raw.implementation?.[slot] !== undefined
+}
+
+/** Replaces one whole slot and leaves every other slot inherited. */
+export function setImplementationSlot<K extends ImplementationSlot>(
+  raw: RawConfigObject,
+  slot: K,
+  value: ImplementationDraft[K]
+): RawConfigObject {
+  const next = structuredClone(raw)
+  next.implementation = { ...next.implementation, [slot]: structuredClone(value) }
+  return next
+}
+
+/**
+ * Changes one field of an object slot. The whole effective slot is written, because
+ * a partial slot would silently reset its other fields to schema defaults.
+ */
+export function setImplementationField<
+  K extends ImplementationObjectSlot,
+  F extends keyof ImplementationDraft[K]
+>(
+  raw: RawConfigObject,
+  slot: K,
+  field: F,
+  value: ImplementationDraft[K][F],
+  presetImplementation?: Partial<ImplementationDraft>
+): RawConfigObject {
+  const current = getImplementationDraft(raw, presetImplementation)[slot]
+  return setImplementationSlot(raw, slot, { ...current, [field]: value })
 }
 
 export function getGithubDraft(
@@ -284,6 +441,22 @@ export function findAgentReferences(agentId: string, effectiveConfig: any): stri
   for (const pass of planning?.masterReviewPasses ?? []) {
     if (Array.isArray(pass.reviewers) && pass.reviewers.includes(agentId)) {
       refs.push(`planning.masterReviewPasses[${pass.id}].reviewers`)
+    }
+  }
+  const impl = effectiveConfig?.implementation
+  if (impl?.enabled) {
+    if (impl.builder?.agent === agentId) refs.push('implementation.builder.agent')
+    for (const key of ['perWave', 'perTask'] as const) {
+      for (const [target, id] of Object.entries(impl.builder?.[key] ?? {})) {
+        if (id === agentId) refs.push(`implementation.builder.${key}[${target}]`)
+      }
+    }
+    for (const slot of ['codeReviewPasses', 'integrationReviewPasses'] as const) {
+      for (const pass of impl[slot] ?? []) {
+        if (Array.isArray(pass.reviewers) && pass.reviewers.includes(agentId)) {
+          refs.push(`implementation.${slot}[${pass.id}].reviewers`)
+        }
+      }
     }
   }
   const fallbacks: Record<string, string[]> = effectiveConfig?.fallbacks ?? {}

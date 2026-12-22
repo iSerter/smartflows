@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import type { TaskLifecycleBadge } from '../../../src/schemas/wireTypes'
+import type {
+  ImplementationStateWire,
+  PauseReasonWire,
+  TaskLifecycleBadge
+} from '../../../src/schemas/wireTypes'
 import type { EvaluatedTaskStateDto } from '../api'
 import {
+  PAUSE_REASON_PRESENTATION,
   TASK_BADGE_PRESENTATION,
   deriveLifecycleStages,
   deriveNextAction,
@@ -41,6 +46,27 @@ function makeState(overrides: Partial<EvaluatedTaskStateDto> = {}): EvaluatedTas
     ...overrides
   }
 }
+
+function makeImplementation(
+  overrides: Partial<ImplementationStateWire> = {}
+): ImplementationStateWire {
+  return {
+    started: true,
+    running: false,
+    readyToMerge: false,
+    currentWave: 0,
+    waves: [],
+    tasks: [],
+    readyTaskIds: [],
+    landedTaskIds: [],
+    pause: null,
+    openEscalations: [],
+    warnings: [],
+    ...overrides
+  }
+}
+
+const stageIds = (state: EvaluatedTaskStateDto) => deriveLifecycleStages(state).map((s) => s.id)
 
 describe('taskPresentation & deriveNextAction', () => {
   it('maps every TaskLifecycleBadge to a human label, tone, and stage', () => {
@@ -202,5 +228,151 @@ describe('taskPresentation & deriveNextAction', () => {
       href: 'https://github.com/acme/app/issues/42',
       prHref: 'https://github.com/acme/app/pull/101'
     })
+  })
+
+  it('keeps exactly five stages for planning-only tasks on every planning badge', () => {
+    const planning = (Object.keys(TASK_BADGE_PRESENTATION) as TaskLifecycleBadge[]).filter(
+      (b) => TASK_BADGE_PRESENTATION[b].stage !== 'implement'
+    )
+    expect(planning).toHaveLength(12)
+    for (const badge of planning) {
+      const expected = ['brief', 'clarify', 'plans', 'master', 'approved']
+      expect(stageIds(makeState({ badge }))).toEqual(expected)
+      expect(stageIds(makeState({ badge, canImplement: false }))).toEqual(expected)
+    }
+  })
+
+  it('adds the implement stage when enabled or when records exist', () => {
+    const implementStage = (state: EvaluatedTaskStateDto) =>
+      deriveLifecycleStages(state).find((s) => s.id === 'implement')
+
+    expect(implementStage(makeState({ canImplement: true }))?.status).toBe('upcoming')
+    const split = makeState({ badge: 'SPLIT_COMPLETE', canImplement: true })
+    expect(implementStage(split)?.status).toBe('current')
+    expect(deriveLifecycleStages(split).slice(0, 5).every((s) => s.status === 'done')).toBe(true)
+    expect(deriveLifecycleStages(split)[4]!.caption).toBe('Split complete')
+    expect(
+      implementStage(
+        makeState({
+          badge: 'SPLIT_COMPLETE',
+          canImplement: false,
+          implementation: makeImplementation()
+        })
+      )?.status
+    ).toBe('upcoming')
+
+    const expected = {
+      IMPLEMENTING: 'current',
+      IMPLEMENTATION_PAUSED: 'attention',
+      PLAN_INVALIDATED: 'attention',
+      READY_TO_MERGE: 'current'
+    } as const
+    for (const [badge, status] of Object.entries(expected)) {
+      const stages = deriveLifecycleStages(makeState({ badge: badge as TaskLifecycleBadge }))
+      expect(stages.at(-1)).toMatchObject({ id: 'implement', status })
+      expect(stages.slice(0, 5).every((s) => s.status === 'done')).toBe(true)
+    }
+  })
+
+  it('offers a build after the split only when implementation is enabled', () => {
+    expect(deriveNextAction(makeState({ badge: 'SPLIT_COMPLETE' })).action).toBe('view-task-dag')
+    expect(
+      deriveNextAction(makeState({ badge: 'SPLIT_COMPLETE', canImplement: true })).action
+    ).toBe('start-implementation')
+    expect(
+      deriveNextAction(
+        makeState({
+          badge: 'SPLIT_COMPLETE',
+          canImplement: true,
+          implementation: makeImplementation()
+        })
+      ).action
+    ).toBe('resume-implementation')
+  })
+
+  it('lets a live implement lease beat the generic running branch only', () => {
+    const inFlightRuns = [{ runId: 'r1', command: 'implement' }]
+    for (const badge of ['IMPLEMENTING', 'RUNNING'] as const) {
+      const next = deriveNextAction(makeState({ badge, inFlightRuns }))
+      expect(next.action).toBe('watch-live')
+      expect(next.title).toBe('Building in the sandbox')
+    }
+    expect(
+      deriveNextAction(
+        makeState({ badge: 'RUNNING', inFlightRuns: [{ runId: 'r1', command: 'suggest' }] })
+      ).title
+    ).toContain('1 agent run')
+    expect(
+      deriveNextAction(
+        makeState({ badge: 'IMPLEMENTING', inFlightRuns, unansweredClarificationsCount: 1 })
+      ).action
+    ).toBe('answer-clarify')
+    expect(
+      deriveNextAction(
+        makeState({
+          badge: 'IMPLEMENTING',
+          inFlightRuns,
+          conflict: {
+            target: '02-master-plan.md',
+            expectedSha256: 'a',
+            humanSha256: 'b',
+            candidatePath: 'cand.md',
+            detectedAt: 'now'
+          }
+        })
+      ).action
+    ).toBe('resolve-conflict')
+  })
+
+  it('gives every pause reason its own title and one action', () => {
+    const reasons = Object.keys(PAUSE_REASON_PRESENTATION) as PauseReasonWire[]
+    expect(reasons).toHaveLength(16)
+    const titles = reasons.map((reason) => {
+      const next = deriveNextAction(
+        makeState({
+          badge: 'IMPLEMENTATION_PAUSED',
+          canImplement: true,
+          implementation: makeImplementation({
+            pause: { reason, message: 'Engine detail', evidencePaths: [] }
+          })
+        })
+      )
+      expect(next.action).toBe(PAUSE_REASON_PRESENTATION[reason].action)
+      expect(next.reason).toContain('Engine detail. ')
+      expect(PAUSE_REASON_PRESENTATION[reason].label).not.toBe(reason)
+      return next.title
+    })
+    expect(new Set(titles).size).toBe(16)
+    expect(deriveNextAction(makeState({ badge: 'IMPLEMENTATION_PAUSED' })).action).toBe(
+      'resolve-implementation'
+    )
+  })
+
+  it('does not offer to resume while implementation is switched off', () => {
+    const next = deriveNextAction(
+      makeState({
+        badge: 'IMPLEMENTATION_PAUSED',
+        canImplement: false,
+        implementation: makeImplementation({
+          pause: { reason: 'stopped', message: 'Stopped.', evidencePaths: [] }
+        })
+      })
+    )
+    expect(next.action).toBe('resolve-implementation')
+    expect(next.reason).toContain('switched off')
+  })
+
+  it('leads escalations to a plan revision and finished builds to merge instructions', () => {
+    const invalidated = deriveNextAction(makeState({ badge: 'PLAN_INVALIDATED' }))
+    expect(invalidated.action).toBe('revise-master')
+    expect(invalidated.ctaLabel).toBe('Revise Master Plan')
+    const ready = deriveNextAction(
+      makeState({
+        badge: 'READY_TO_MERGE',
+        implementation: makeImplementation({ readyToMerge: true, branch: 'smartflows/01-test' })
+      })
+    )
+    expect(ready.action).toBe('view-merge-instructions')
+    expect(ready.reason).toContain('smartflows/01-test')
   })
 })

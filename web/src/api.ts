@@ -1,6 +1,8 @@
 import type {
   AlertsResponseWire,
   GithubStatusWire,
+  ImplementationEscalationWire,
+  ImplementationStateWire,
   LiveRunSummaryWire,
   TaskLifecycleBadge,
   TaskOriginWire
@@ -72,6 +74,10 @@ export interface EvaluatedTaskStateDto {
   canApproveDirectly: boolean
   requiresStaleBriefAckForApprove: boolean
   canSplit: boolean
+  /** True when `implementation.enabled` is set for the project. */
+  canImplement?: boolean
+  /** Sent when implementation is enabled or implementation records exist. */
+  implementation?: ImplementationStateWire
 }
 
 export interface TaskSummaryItem {
@@ -109,14 +115,83 @@ export interface FullTaskDetail {
   }
 }
 
+export type PreviewAction =
+  | 'plan'
+  | 'suggest'
+  | 'review'
+  | 'master'
+  | 'split'
+  | 'implement'
+  | 'check'
+
 export interface BatchCostPreviewDto {
-  action: 'plan' | 'suggest' | 'review' | 'master' | 'split'
+  action: PreviewAction
   totalPlannedRuns: number
+  /** Best and worst case, sent for `implement`. */
+  minRuns?: number
+  maxRuns?: number
   requiresConfirmation: boolean
   confirmThreshold: number
   byAgent: Record<string, number>
   byProvider: Record<string, number>
   notes: string[]
+}
+
+export type ImplementationRecordKindDto =
+  | 'run'
+  | 'run-end'
+  | 'build'
+  | 'check'
+  | 'review'
+  | 'ledger'
+  | 'landing'
+  | 'gate'
+  | 'escalation'
+  | 'decision'
+
+export interface ImplementationRecordSummaryDto {
+  kind: ImplementationRecordKindDto
+  id: string
+  scopeId?: string
+  /** Relative to `data/04-implementation/`. */
+  path: string
+  summary: string
+}
+
+export interface CodeAnchorDto {
+  file: string
+  startLine?: number
+  endLine?: number
+}
+
+export interface CodeLedgerEntryDto {
+  findingId: string
+  sourceId: string
+  kind: string
+  title: string
+  resolution: string
+  scopeId?: string
+  severity?: string
+  summaryOfChange?: string
+  rationale?: string
+  citedFile?: string
+  citedTest?: string
+  anchor?: CodeAnchorDto
+}
+
+export interface ImplementationDetailDto {
+  /** Null until implementation records exist. */
+  state: ImplementationStateWire | null
+  records: ImplementationRecordSummaryDto[]
+  ledgerEntries: CodeLedgerEntryDto[]
+  openEscalations: ImplementationEscalationWire[]
+}
+
+export interface ImplementationDiffDto {
+  taskId: string
+  diff: string
+  /** True when the server cut the diff at its size cap. */
+  truncated: boolean
 }
 
 export interface ConfigValidationIssue {
@@ -326,12 +401,16 @@ export async function previewBatchApi(
   params: {
     slug: string
     projectId?: string
-    action: 'plan' | 'suggest' | 'review' | 'master' | 'split'
+    action: PreviewAction
     agents?: string[]
     reviewsPerPlan?: number | 'all-peers'
     autoReview?: boolean
     preset?: string
     skipInitialSynthesis?: boolean
+    /** `implement` and `check` only. */
+    wave?: number
+    taskId?: string
+    builder?: string
   },
   signal?: AbortSignal
 ): Promise<{ preview: BatchCostPreviewDto }> {
@@ -358,6 +437,29 @@ export async function triggerTaskAction(params: {
         projectId: params.projectId
       })
     }
+  )
+}
+
+export async function fetchImplementation(
+  slug: string,
+  projectId?: string,
+  signal?: AbortSignal
+): Promise<ImplementationDetailDto> {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
+  return apiFetch(`/api/tasks/${encodeURIComponent(slug)}/implementation${qs}`, { signal })
+}
+
+export async function fetchImplementationDiff(
+  slug: string,
+  taskId: string,
+  projectId?: string,
+  signal?: AbortSignal
+): Promise<ImplementationDiffDto> {
+  const params = new URLSearchParams({ task: taskId })
+  if (projectId) params.set('projectId', projectId)
+  return apiFetch(
+    `/api/tasks/${encodeURIComponent(slug)}/implementation/diff?${params.toString()}`,
+    { signal }
   )
 }
 

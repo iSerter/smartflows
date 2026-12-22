@@ -20,6 +20,25 @@ export interface CrossReviewAssignment {
   sameFamilyWarning: boolean
 }
 
+/** No callable agent is left after walking the fallbacks. Maps to `agent-unavailable`. */
+export class AgentUnavailableError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'AgentUnavailableError'
+  }
+}
+
+/** A review pass has nobody left who did not author the reviewed work. */
+export class NoReviewerAvailableError extends AgentUnavailableError {
+  readonly passId: string
+
+  constructor(passId: string, message: string) {
+    super(message)
+    this.name = 'NoReviewerAvailableError'
+    this.passId = passId
+  }
+}
+
 export function isAgentCallable(
   agentConfig: AgentConfig,
   detections: Partial<Record<CliProviderId, DetectionResult>>
@@ -95,7 +114,7 @@ export function resolveCallableAgentId(params: {
   const pickedId = crossFamily ?? callableCandidates[0]
 
   if (!pickedId) {
-    throw new Error(
+    throw new AgentUnavailableError(
       `Agent '${requestedAgentId}' is unavailable (${primaryCheck.reason ?? 'excluded'}) and no configured fallback agent is authenticated.`
     )
   }
@@ -227,11 +246,41 @@ export function assignCrossReviewers(params: {
   return assignments
 }
 
+export interface PassReviewer {
+  agentId: string
+  family: CliModelFamily
+  /** The reviewer shares the author's model family. */
+  sameFamilyWarning: boolean
+}
+
+export interface PassReviewerParams {
+  pass: ReviewPassConfig
+  /** The agent that actually produced the work, after any fallback. */
+  authorAgentId: string
+  authorFamily: CliModelFamily
+  config: EffectiveSmartFlowsConfig
+  detections: Partial<Record<CliProviderId, DetectionResult>>
+  /** Wording for error messages only. */
+  context: { subject: string; authorRole: string }
+  /** Earlier authors of the same work. Never selected, like the author. */
+  avoidAgentIds?: Iterable<string>
+}
+
 /**
- * Selects reviewer agent IDs for a `ReviewPassConfig` on the Master Plan,
- * preferring active `planning.suggestions.agents` peers before reaching into
- * inactive catalog agents in `config.agents`.
+ * Selects reviewers for one pass over any authored work, preferring active
+ * `planning.suggestions.agents` peers before inactive catalog agents. Cross-family
+ * agents win; another CLI of the author's family is used only when none is callable.
+ * Never returns an author. Throws `NoReviewerAvailableError` when nobody is left.
  */
+export function selectPassReviewers(params: PassReviewerParams): PassReviewer[] {
+  // Two configured reviewers can fall back to the same agent, which should review once.
+  return [...new Set(pickPassReviewerIds(params))].map((agentId) => {
+    const family = params.config.agents[agentId]!.family
+    return { agentId, family, sameFamilyWarning: family === params.authorFamily }
+  })
+}
+
+/** `selectPassReviewers` for the Master Plan, whose author is the synthesizer. */
 export function selectMasterPassReviewers(params: {
   pass: ReviewPassConfig
   synthesizerAgentId: string
@@ -239,19 +288,37 @@ export function selectMasterPassReviewers(params: {
   config: EffectiveSmartFlowsConfig
   detections: Partial<Record<CliProviderId, DetectionResult>>
 }): string[] {
-  const { pass, synthesizerAgentId, synthesizerFamily, config, detections } = params
+  return pickPassReviewerIds({
+    pass: params.pass,
+    authorAgentId: params.synthesizerAgentId,
+    authorFamily: params.synthesizerFamily,
+    config: params.config,
+    detections: params.detections,
+    context: { subject: 'Master Plan', authorRole: 'synthesizer' }
+  })
+}
+
+function pickPassReviewerIds(params: PassReviewerParams): string[] {
+  const { pass, authorAgentId, authorFamily, config, detections, context } = params
+  const authorIds = new Set([authorAgentId, ...(params.avoidAgentIds ?? [])])
 
   if (Array.isArray(pass.reviewers)) {
-    return pass.reviewers.map(
-      (id) =>
-        resolveCallableAgentId({
+    return pass.reviewers.map((id) => {
+      try {
+        return resolveCallableAgentId({
           requestedAgentId: id,
           config,
           detections,
-          avoidAgentIds: new Set([synthesizerAgentId]),
-          avoidFamily: synthesizerFamily
+          avoidAgentIds: authorIds,
+          avoidFamily: authorFamily
         }).agentId
-    )
+      } catch (err) {
+        if (err instanceof AgentUnavailableError) {
+          throw new NoReviewerAvailableError(pass.id, err.message)
+        }
+        throw err
+      }
+    })
   }
 
   // Order active planners ahead of extra catalog agents
@@ -259,13 +326,13 @@ export function selectMasterPassReviewers(params: {
     ...new Set([...config.planning.suggestions.agents, ...Object.keys(config.agents)])
   ]
   const allCallable = orderedIds.filter(
-    (id) => id !== synthesizerAgentId && config.agents[id] && isAgentCallable(config.agents[id]!, detections).ok
+    (id) => !authorIds.has(id) && config.agents[id] && isAgentCallable(config.agents[id]!, detections).ok
   )
-  const crossFamily = allCallable.filter((id) => config.agents[id]!.family !== synthesizerFamily)
+  const crossFamily = allCallable.filter((id) => config.agents[id]!.family !== authorFamily)
   const sameFamilyOtherCli = allCallable.filter(
     (id) =>
-      config.agents[id]!.family === synthesizerFamily &&
-      config.agents[id]!.provider !== config.agents[synthesizerAgentId]?.provider
+      config.agents[id]!.family === authorFamily &&
+      config.agents[id]!.provider !== config.agents[authorAgentId]?.provider
   )
 
   if (pass.reviewers === 'all-peers') {
@@ -273,8 +340,9 @@ export function selectMasterPassReviewers(params: {
     const activePeers = [...crossFamily, ...sameFamilyOtherCli].filter((id) => activeSet.has(id))
     const peers = activePeers.length > 0 ? activePeers : [...crossFamily, ...sameFamilyOtherCli]
     if (peers.length === 0) {
-      throw new Error(
-        `No callable peer reviewer available for Master Plan pass '${pass.id}' (synthesizer: '${synthesizerAgentId}').`
+      throw new NoReviewerAvailableError(
+        pass.id,
+        `No callable peer reviewer available for ${context.subject} pass '${pass.id}' (${context.authorRole}: '${authorAgentId}').`
       )
     }
     return peers
@@ -283,8 +351,9 @@ export function selectMasterPassReviewers(params: {
   const count = pass.count ?? 1
   const pool = crossFamily.length > 0 ? crossFamily : sameFamilyOtherCli
   if (pool.length === 0) {
-    throw new Error(
-      `No callable cross-family reviewer available for Master Plan pass '${pass.id}' (synthesizer: '${synthesizerAgentId}', family: '${synthesizerFamily}').`
+    throw new NoReviewerAvailableError(
+      pass.id,
+      `No callable cross-family reviewer available for ${context.subject} pass '${pass.id}' (${context.authorRole}: '${authorAgentId}', family: '${authorFamily}').`
     )
   }
   return pool.slice(0, count)

@@ -3,7 +3,15 @@ import { useSyncExternalStore } from 'react'
 export type TaskViewMode = 'read' | 'compare' | 'diff' | 'edit'
 export type DiffLayoutMode = 'unified' | 'split'
 export type InspectorTabId = 'outline' | 'findings' | 'notes' | 'info'
-export type SettingsTabId = 'doctor' | 'agents' | 'planning' | 'passes' | 'safety' | 'github' | 'json'
+export type SettingsTabId =
+  | 'doctor'
+  | 'agents'
+  | 'planning'
+  | 'passes'
+  | 'implementation'
+  | 'safety'
+  | 'github'
+  | 'json'
 
 export type Route =
   | {
@@ -44,6 +52,7 @@ const VALID_SETTINGS_TABS = new Set<SettingsTabId>([
   'agents',
   'planning',
   'passes',
+  'implementation',
   'safety',
   'github',
   'json'

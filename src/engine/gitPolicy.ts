@@ -15,6 +15,11 @@ const TASK_LOCAL_GITIGNORE_LEAN_PR = `# Lean feature PR mode (git.ignoreIntermed
 data/01-plan-suggestion-*-review-*.json
 data/02-master-plan-review-*.json
 data/02-master-plan-history/
+data/04-implementation/*/build-*.json
+data/04-implementation/*/check-*.json
+data/04-implementation/*/review-*.json
+data/04-implementation/*/review-*.md
+data/04-implementation/*/ledger-*.json
 `
 
 /**

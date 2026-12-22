@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import type { TaskGraphArtifact } from '../schemas/artifacts'
 import { REQUIRED_PLAN_HEADINGS, type ParsedHeading } from './headings'
+import { fenceUntrusted } from './implementation/prompts'
 import type { ActiveRequiredFinding } from './ledgerVerifier'
 
 export const BUILTIN_RUBRICS: Record<string, { title: string; instructions: string }> = {
@@ -26,8 +28,30 @@ export const BUILTIN_RUBRICS: Record<string, { title: string; instructions: stri
     instructions: [
       '1. Audit environment variable handling, subscription-only compliance (zero raw AI API-key usage or OAuth token extraction), subprocess isolation, and read-only tool boundaries.',
       '2. Audit localhost/network endpoints for CSRF, DNS rebinding, token leakage, and untrusted prompt-injection exfiltration paths.',
-      '3. Perform an **Adoption Spot-Check** on security-related `adopted` ledger entries under their cited `targetHeading`s.',
-      '4. Set `approved: true` ONLY if zero `BLOCKER` or `MAJOR` security gaps exist.'
+      '3. When reviewing a plan, perform an **Adoption Spot-Check** on security-related `adopted` ledger entries under their cited `targetHeading`s.',
+      '4. When reviewing code, trace untrusted input through the changed lines to every subprocess, file path, query, template and network call, and check for committed secrets, missing authorization and unsafe new dependencies. Anchor each finding to a `code_location`.',
+      '5. Set `approved: true` ONLY if zero `BLOCKER` or `MAJOR` security gaps exist.'
+    ].join('\n')
+  },
+  'builtin:code-review': {
+    title: 'Task Code Review: Correctness, Contract & Tests',
+    instructions: [
+      '1. Verify the diff delivers what the task spec and approved plan ask for: missing behaviour, wrong contracts, and work that belongs to another task.',
+      '2. Look for real defects: broken edge cases, error handling, races, resource leaks, data loss, and regressions in callers of the changed code. Read the surrounding files, not only the diff.',
+      '3. Check that tests exercise the new behaviour and would fail without it. Flag weakened, skipped or deleted tests.',
+      '4. Anchor every finding with `{ "kind": "code_location", "file": "<repo path>", "startLine": <n>, "endLine": <n> }`. Do not report style preferences as `BLOCKER` or `MAJOR`.',
+      '5. Set `approved: true` ONLY if zero `BLOCKER` or `MAJOR` findings remain.'
+    ].join('\n')
+  },
+  'builtin:integration-review': {
+    title: 'Wave Integration Review: Combined Behaviour Across Tasks',
+    instructions: [
+      '1. Review the landed tasks of this wave together. Each was already reviewed alone, so focus on what only shows up in combination.',
+      '2. Check that shared contracts are used the same way on both sides: types, schemas, error shapes, configuration keys, naming and call order.',
+      '3. Look for duplicated or contradictory implementations, unwired code, and behaviour that one task changed under another.',
+      '4. Check that later waves can build on this state as the approved plan expects.',
+      '5. Anchor every finding with `{ "kind": "code_location", "file": "<repo path>", "startLine": <n>, "endLine": <n> }`.',
+      '6. Set `approved: true` ONLY if zero `BLOCKER` or `MAJOR` findings remain.'
     ].join('\n')
   }
 }
@@ -256,9 +280,18 @@ export function buildMasterReviewPrompt(params: {
     .join('\n')
 }
 
+function hotFilesRule(hotFiles: string[] | undefined): string[] {
+  if (!hotFiles || hotFiles.length === 0) return []
+  return [
+    `- Any task may touch these hot files when it has to (for example to add a dependency): ${hotFiles.map((f) => `\`${f}\``).join(', ')}. Do NOT list them in \`ownedPaths\` for that reason alone. A task whose main purpose is such a file must still own it.`
+  ]
+}
+
 export function buildSplitTaskGraphPrompt(params: {
   slug: string
   tasksDir: string
+  /** `implementation.integration.hotFiles`, when implementation is enabled. */
+  hotFiles?: string[]
 }): string {
   const taskRel = `${params.tasksDir}/${params.slug}`
   return [
@@ -266,6 +299,50 @@ export function buildSplitTaskGraphPrompt(params: {
     '- Put shared TypeScript interfaces, schemas, and cross-cutting contracts in Wave `0` (`wave: 0, isSharedContractWave0: true`) so later parallel waves depend on locked contracts.',
     '- Every task MUST declare explicit `id` (`T01`, `T02`, ...), `slug`, `title`, `wave`, `dependsOn[]`, non-empty `ownedPaths[]` (exact repo file/dir globs it touches), non-empty `verifyCommands[]`, and detailed implementation `specMarkdown`.',
     '- Avoid overlapping `ownedPaths` across tasks in the same wave (any overlap will be automatically serialized by the engine).',
+    ...hotFilesRule(params.hotFiles),
+    'Return valid JSON matching the requested JSON Schema.'
+  ].join('\n')
+}
+
+/** Split prompt for a revised plan once some tasks have landed. */
+export function buildAmendSplitPrompt(params: {
+  slug: string
+  tasksDir: string
+  currentGraph: Pick<TaskGraphArtifact, 'tasks'>
+  landedTaskIds: string[]
+  hotFiles?: string[]
+  /** Exact rejection message of the previous attempt. */
+  retryError?: string
+}): string {
+  const taskRel = `${params.tasksDir}/${params.slug}`
+  const landed = new Set(params.landedTaskIds)
+  const idList = (ids: string[]): string => ids.map((id) => `\`${id}\``).join(', ') || '(none)'
+  const unlandedIds = params.currentGraph.tasks.map((t) => t.id).filter((id) => !landed.has(id))
+
+  return [
+    `The Master Plan \`${taskRel}/02-master-plan.md\` was revised and approved again after part of its Task DAG was already built. Amend the DAG to match the revised plan. Also read \`${taskRel}/data/02-decisions.json\` and inspect the repository, which already contains the landed work.`,
+    '',
+    `Landed tasks (frozen): ${idList(params.landedTaskIds)}`,
+    `Unlanded tasks (classify each one): ${idList(unlandedIds)}`,
+    '',
+    '- Return ONLY the differences: `changed` (full nodes for unlanded tasks that must differ, keeping their IDs), `added` (full nodes for new tasks), `removedIds` (unlanded tasks no longer needed) and `unchangedIds` (unlanded tasks that stay exactly as they are).',
+    '- Every unlanded task ID must appear exactly once, in `changed`, `removedIds` or `unchangedIds`. Prefer `unchangedIds`: do not reword a task whose work is the same.',
+    '- NEVER put a landed task in `changed`, `added` or `removedIds`, and never reuse any existing ID for a new task.',
+    '- If the revised plan alters work that already landed, add a follow-up task that edits the landed code. It may own the same paths as the landed task and should list it in `dependsOn[]`.',
+    '- Give new tasks a `wave` after the last landed wave. A new shared contract goes in the first new wave, not in Wave `0`.',
+    '- Do not remove a task that a remaining task still depends on.',
+    '- Every node needs `id`, `slug`, `title`, `wave`, `isSharedContractWave0`, `dependsOn[]`, non-empty `ownedPaths[]`, non-empty `verifyCommands[]` and a detailed `specMarkdown`.',
+    ...hotFilesRule(params.hotFiles),
+    '',
+    // Not truncated: a decomposer cannot classify nodes it cannot see.
+    fenceUntrusted('Current task graph', JSON.stringify(params.currentGraph.tasks, null, 2), {
+      info: 'json',
+      maxChars: Infinity
+    }),
+    ...(params.retryError
+      ? ['', 'Your previous answer was rejected. Fix exactly this:', fenceUntrusted('Rejection', params.retryError)]
+      : []),
+    '',
     'Return valid JSON matching the requested JSON Schema.'
   ].join('\n')
 }

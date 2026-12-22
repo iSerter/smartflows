@@ -6,16 +6,19 @@ import type {
   SuggestionReviewArtifact,
   TaskManifest
 } from '../schemas/artifacts'
+import type { CodeReviewRecord } from '../schemas/implementation'
 import { findMatchingMasterHeading, type ParsedHeading } from './headings'
 
 export interface ActiveRequiredFinding {
   id: string
   sourceId: string
-  kind: 'finding' | 'must_adopt' | 'master_blocking'
+  kind: 'finding' | 'must_adopt' | 'master_blocking' | 'code_finding' | 'integration_finding'
   severity?: 'BLOCKER' | 'MAJOR'
   title: string
   detail: string
   reopenedByReviewId?: string
+  /** A human dismissed this finding's escalation, so `plan_invalidated` no longer resolves it. */
+  escalationDismissed?: boolean
 }
 
 /**
@@ -111,6 +114,64 @@ export function computeActiveRequiredFindings(params: {
   }
 }
 
+/** Marks findings reopened by a human dismissal, where no review ID applies. */
+export const DISMISSED_ESCALATION_SOURCE = 'dismissed-escalation'
+
+/**
+ * Code counterpart of `computeActiveRequiredFindings`: every `BLOCKER` / `MAJOR`
+ * finding from code and integration reviews. A finding is reopened by a later
+ * review's `reopensFindingId`, or when its `plan_invalidated` escalation was dismissed.
+ */
+export function computeActiveCodeFindings(params: {
+  reviews: CodeReviewRecord[]
+  dismissedFindingIds?: Iterable<string>
+}): {
+  required: ActiveRequiredFinding[]
+  reopenedFindingIds: Map<string, string>
+} {
+  const map = new Map<string, ActiveRequiredFinding>()
+  const reopenedFindingIds = new Map<string, string>()
+
+  for (const review of params.reviews) {
+    for (const finding of review.findings) {
+      if (finding.reopensFindingId) {
+        reopenedFindingIds.set(finding.reopensFindingId, review.id)
+      }
+      if (finding.severity === 'BLOCKER' || finding.severity === 'MAJOR') {
+        const { file, startLine } = finding.anchor
+        map.set(finding.id, {
+          id: finding.id,
+          sourceId: review.id,
+          kind: review.kind === 'integration' ? 'integration_finding' : 'code_finding',
+          severity: finding.severity,
+          title: finding.title,
+          detail: `${file}${startLine ? `:${startLine}` : ''}: ${finding.evidence} — Suggested fix: ${finding.suggestedFix}`
+        })
+      }
+    }
+  }
+
+  for (const [reopenedId, byReviewId] of reopenedFindingIds) {
+    const existing = map.get(reopenedId)
+    if (existing) existing.reopenedByReviewId = byReviewId
+  }
+
+  for (const id of params.dismissedFindingIds ?? []) {
+    if (!reopenedFindingIds.has(id)) reopenedFindingIds.set(id, DISMISSED_ESCALATION_SOURCE)
+    const existing = map.get(id)
+    if (existing) existing.escalationDismissed = true
+  }
+
+  return { required: [...map.values()], reopenedFindingIds }
+}
+
+/** Paths a code ledger may cite, supplied by the caller so verification stays pure. */
+export interface CodeLedgerTarget {
+  treePaths: ReadonlySet<string>
+  /** Paths the reviewed diff deletes. */
+  deletedPaths: ReadonlySet<string>
+}
+
 export interface LedgerVerificationViolation {
   findingId: string
   rule:
@@ -122,6 +183,8 @@ export interface LedgerVerificationViolation {
     | 'rationale_too_short'
     | 'invalid_note_id'
     | 'invalid_code_resolution'
+    | 'invalid_citation'
+    | 'missing_code_target'
   message: string
 }
 
@@ -144,9 +207,13 @@ export interface LedgerVerificationResult {
  *   `data/00-notes.json` AND `rationale` (or `summaryOfChange`) length >= 20 chars.
  *
  * Phase 3 code rules (`targetKind === 'code'`):
- * - `'fixed'` requires `citedFile` or `citedTest`.
+ * - `codeTarget` is mandatory; verification fails without it.
+ * - `'fixed'` requires `citedFile` or `citedTest`, and every cited path must exist in
+ *   the target tree or be deleted by the diff.
  * - `'rejected_false_positive'` requires `rationale` >= 40 chars.
- * - `'plan_invalidated'` requires `rationale` >= 20 chars (escalates to Workbench).
+ * - `'plan_invalidated'` requires `rationale` >= 20 chars (escalates to Workbench),
+ *   unless a human already dismissed that escalation.
+ * - Every plan-only resolution is rejected.
  */
 export function verifyLedger(params: {
   entries: LedgerEntry[]
@@ -154,10 +221,30 @@ export function verifyLedger(params: {
   parsedMasterHeadings: ParsedHeading[]
   notes?: NotesArtifact | null
   targetKind?: 'plan' | 'code'
+  codeTarget?: CodeLedgerTarget
+  /** Ledger file named in error text. */
+  ledgerLabel?: string
 }): LedgerVerificationResult {
   const targetKind = params.targetKind ?? 'plan'
+  const ledgerLabel = params.ledgerLabel ?? '02-ledger.json'
   const violations: LedgerVerificationViolation[] = []
   const validNoteIds = new Set((params.notes?.notes ?? []).map((n) => n.id))
+
+  if (targetKind === 'code' && !params.codeTarget) {
+    violations.push({
+      findingId: '(ledger)',
+      rule: 'missing_code_target',
+      message: `Cannot verify ${ledgerLabel}: no target tree was supplied to check citations against.`
+    })
+  }
+
+  const validate = (entry: LedgerEntry, req?: ActiveRequiredFinding): void => {
+    if (targetKind === 'plan') {
+      validatePlanEntry(entry, params.parsedMasterHeadings, validNoteIds, violations)
+    } else {
+      validateCodeEntry(entry, req, params.codeTarget, ledgerLabel, violations)
+    }
+  }
 
   const entriesById = new Map<string, LedgerEntry>()
   for (const entry of params.entries) {
@@ -165,7 +252,10 @@ export function verifyLedger(params: {
       violations.push({
         findingId: entry.findingId,
         rule: 'duplicate_entry',
-        message: `Duplicate ledger entry for finding '${entry.findingId}'.`
+        message:
+          targetKind === 'code'
+            ? `Duplicate ledger entry for finding '${entry.findingId}' in ${ledgerLabel}.`
+            : `Duplicate ledger entry for finding '${entry.findingId}'.`
       })
     }
     entriesById.set(entry.findingId, entry)
@@ -179,13 +269,13 @@ export function verifyLedger(params: {
       violations.push({
         findingId: req.id,
         rule: 'missing_entry',
-        message: `Required ${req.kind} '${req.id}' (${req.sourceId}: "${req.title}") is missing from 02-ledger.json.`
+        message: `Required ${req.kind} '${req.id}' (${req.sourceId}: "${req.title}") is missing from ${ledgerLabel}.`
       })
       continue
     }
 
     const beforeCount = violations.length
-    validateSingleEntry(entry, params.parsedMasterHeadings, validNoteIds, targetKind, violations)
+    validate(entry, req)
     if (violations.length === beforeCount) {
       resolvedCount += 1
     }
@@ -196,7 +286,7 @@ export function verifyLedger(params: {
   const requiredIds = new Set(params.requiredFindings.map((r) => r.id))
   for (const entry of params.entries) {
     if (requiredIds.has(entry.findingId)) continue
-    validateSingleEntry(entry, params.parsedMasterHeadings, validNoteIds, targetKind, violations)
+    validate(entry)
   }
 
   return {
@@ -207,110 +297,157 @@ export function verifyLedger(params: {
   }
 }
 
-function validateSingleEntry(
+function validatePlanEntry(
   entry: LedgerEntry,
   parsedMasterHeadings: ParsedHeading[],
   validNoteIds: Set<string>,
-  targetKind: 'plan' | 'code',
   violations: LedgerVerificationViolation[]
 ): void {
-  if (targetKind === 'plan') {
-    switch (entry.resolution) {
-      case 'adopted': {
-        if (!entry.targetHeading || !entry.targetHeading.trim()) {
-          violations.push({
-            findingId: entry.findingId,
-            rule: 'missing_target_heading',
-            message: `Adopted entry '${entry.findingId}' must specify a targetHeading in 02-master-plan.md.`
-          })
-        } else if (!findMatchingMasterHeading(entry.targetHeading, parsedMasterHeadings)) {
-          violations.push({
-            findingId: entry.findingId,
-            rule: 'nonexistent_target_heading',
-            message: `Adopted entry '${entry.findingId}' cites targetHeading '${entry.targetHeading}', which does not match any #/##/### heading in 02-master-plan.md.`
-          })
-        }
-        const summaryLen = (entry.summaryOfChange ?? '').trim().length
-        if (summaryLen < 20) {
-          violations.push({
-            findingId: entry.findingId,
-            rule: 'summary_too_short',
-            message: `Adopted entry '${entry.findingId}' must have summaryOfChange >= 20 chars (got ${summaryLen}).`
-          })
-        }
-        break
-      }
-      case 'rejected': {
-        const ratLen = (entry.rationale ?? '').trim().length
-        if (ratLen < 40) {
-          violations.push({
-            findingId: entry.findingId,
-            rule: 'rationale_too_short',
-            message: `Rejected entry '${entry.findingId}' must have rationale >= 40 chars (got ${ratLen}).`
-          })
-        }
-        break
-      }
-      case 'superseded_by_human_note': {
-        if (!entry.noteId || !validNoteIds.has(entry.noteId)) {
-          violations.push({
-            findingId: entry.findingId,
-            rule: 'invalid_note_id',
-            message: `Entry '${entry.findingId}' is superseded_by_human_note but cites unknown noteId '${entry.noteId ?? '(none)'}'.`
-          })
-        }
-        const explLen = ((entry.rationale ?? entry.summaryOfChange) ?? '').trim().length
-        if (explLen < 15) {
-          violations.push({
-            findingId: entry.findingId,
-            rule: 'rationale_too_short',
-            message: `Entry '${entry.findingId}' superseded_by_human_note must include an explanation (>= 15 chars).`
-          })
-        }
-        break
-      }
-      default: {
+  switch (entry.resolution) {
+    case 'adopted': {
+      if (!entry.targetHeading || !entry.targetHeading.trim()) {
         violations.push({
           findingId: entry.findingId,
-          rule: 'invalid_code_resolution',
-          message: `Plan ledger entry '${entry.findingId}' cannot use Phase 3 code resolution '${entry.resolution}'.`
+          rule: 'missing_target_heading',
+          message: `Adopted entry '${entry.findingId}' must specify a targetHeading in 02-master-plan.md.`
+        })
+      } else if (!findMatchingMasterHeading(entry.targetHeading, parsedMasterHeadings)) {
+        violations.push({
+          findingId: entry.findingId,
+          rule: 'nonexistent_target_heading',
+          message: `Adopted entry '${entry.findingId}' cites targetHeading '${entry.targetHeading}', which does not match any #/##/### heading in 02-master-plan.md.`
         })
       }
+      const summaryLen = (entry.summaryOfChange ?? '').trim().length
+      if (summaryLen < 20) {
+        violations.push({
+          findingId: entry.findingId,
+          rule: 'summary_too_short',
+          message: `Adopted entry '${entry.findingId}' must have summaryOfChange >= 20 chars (got ${summaryLen}).`
+        })
+      }
+      break
     }
-    return
+    case 'rejected': {
+      const ratLen = (entry.rationale ?? '').trim().length
+      if (ratLen < 40) {
+        violations.push({
+          findingId: entry.findingId,
+          rule: 'rationale_too_short',
+          message: `Rejected entry '${entry.findingId}' must have rationale >= 40 chars (got ${ratLen}).`
+        })
+      }
+      break
+    }
+    case 'superseded_by_human_note': {
+      if (!entry.noteId || !validNoteIds.has(entry.noteId)) {
+        violations.push({
+          findingId: entry.findingId,
+          rule: 'invalid_note_id',
+          message: `Entry '${entry.findingId}' is superseded_by_human_note but cites unknown noteId '${entry.noteId ?? '(none)'}'.`
+        })
+      }
+      const explLen = ((entry.rationale ?? entry.summaryOfChange) ?? '').trim().length
+      if (explLen < 15) {
+        violations.push({
+          findingId: entry.findingId,
+          rule: 'rationale_too_short',
+          message: `Entry '${entry.findingId}' superseded_by_human_note must include an explanation (>= 15 chars).`
+        })
+      }
+      break
+    }
+    default: {
+      violations.push({
+        findingId: entry.findingId,
+        rule: 'invalid_code_resolution',
+        message: `Plan ledger entry '${entry.findingId}' cannot use Phase 3 code resolution '${entry.resolution}'.`
+      })
+    }
+  }
+}
+
+/** Repo-relative form of a cited path, or null when it could point outside the repo. */
+function normalizeCitedPath(raw: string): string | null {
+  const cited = raw.trim().replace(/^(?:\.\/+)+/, '')
+  if (!cited || /^(?:[\\/]|[A-Za-z]:)/.test(cited)) return null
+  return cited.split(/[\\/]/).includes('..') ? null : cited
+}
+
+function validateCodeEntry(
+  entry: LedgerEntry,
+  required: ActiveRequiredFinding | undefined,
+  codeTarget: CodeLedgerTarget | undefined,
+  ledgerLabel: string,
+  violations: LedgerVerificationViolation[]
+): void {
+  const add = (rule: LedgerVerificationViolation['rule'], message: string): void => {
+    violations.push({ findingId: entry.findingId, rule, message: `${ledgerLabel}: ${message}` })
   }
 
-  // Phase 3 code resolution seam
   switch (entry.resolution) {
-    case 'fixed':
-      if (!entry.citedFile && !entry.citedTest) {
-        violations.push({
-          findingId: entry.findingId,
-          rule: 'invalid_code_resolution',
-          message: `Code resolution 'fixed' on '${entry.findingId}' must cite citedFile or citedTest.`
-        })
+    case 'fixed': {
+      const citations = (['citedFile', 'citedTest'] as const).flatMap((field) => {
+        const value = entry[field]
+        return value?.trim() ? [{ field, value }] : []
+      })
+      if (citations.length === 0) {
+        add(
+          'invalid_code_resolution',
+          `Code resolution 'fixed' on '${entry.findingId}' must cite citedFile or citedTest.`
+        )
+      }
+      for (const { field, value } of citations) {
+        const cited = normalizeCitedPath(value)
+        if (cited === null) {
+          add(
+            'invalid_citation',
+            `${field} '${value}' on '${entry.findingId}' must be a repo-relative path without '..'.`
+          )
+        } else if (
+          codeTarget &&
+          !codeTarget.treePaths.has(cited) &&
+          !codeTarget.deletedPaths.has(cited)
+        ) {
+          add(
+            'invalid_citation',
+            `${field} '${value}' on '${entry.findingId}' does not exist in the target tree and is not deleted by the diff.`
+          )
+        }
       }
       break
-    case 'rejected_false_positive':
-      if ((entry.rationale ?? '').trim().length < 40) {
-        violations.push({
-          findingId: entry.findingId,
-          rule: 'rationale_too_short',
-          message: `Code resolution 'rejected_false_positive' on '${entry.findingId}' requires rationale >= 40 chars.`
-        })
+    }
+    case 'rejected_false_positive': {
+      const ratLen = (entry.rationale ?? '').trim().length
+      if (ratLen < 40) {
+        add(
+          'rationale_too_short',
+          `Code resolution 'rejected_false_positive' on '${entry.findingId}' requires rationale >= 40 chars (got ${ratLen}).`
+        )
       }
       break
-    case 'plan_invalidated':
-      if ((entry.rationale ?? '').trim().length < 20) {
-        violations.push({
-          findingId: entry.findingId,
-          rule: 'rationale_too_short',
-          message: `Code resolution 'plan_invalidated' on '${entry.findingId}' requires rationale >= 20 chars.`
-        })
+    }
+    case 'plan_invalidated': {
+      if (required?.escalationDismissed) {
+        add(
+          'invalid_code_resolution',
+          `The escalation for '${entry.findingId}' was dismissed by a human; resolve it as 'fixed' or 'rejected_false_positive'.`
+        )
+      }
+      const ratLen = (entry.rationale ?? '').trim().length
+      if (ratLen < 20) {
+        add(
+          'rationale_too_short',
+          `Code resolution 'plan_invalidated' on '${entry.findingId}' requires rationale >= 20 chars (got ${ratLen}).`
+        )
       }
       break
+    }
     default:
-      break
+      add(
+        'invalid_code_resolution',
+        `Code ledger entry '${entry.findingId}' cannot use plan resolution '${entry.resolution}'.`
+      )
   }
 }
 

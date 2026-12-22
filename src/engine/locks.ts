@@ -106,6 +106,165 @@ export type ConflictVerdict =
   | { decision: 'allow'; warnings: string[] }
   | { decision: 'block'; reason: string }
 
+type ConflictMessage = (running: CommandKind, runId: string) => string
+
+type ConflictCell =
+  | { verdict: 'allow' }
+  | { verdict: 'warn'; warning: ConflictMessage }
+  | { verdict: 'block'; reason: ConflictMessage }
+  | { verdict: 'block-unless-force'; reason: ConflictMessage; forcedWarning: ConflictMessage }
+
+const ALLOW: ConflictCell = { verdict: 'allow' }
+
+const warn = (warning: ConflictMessage): ConflictCell => ({ verdict: 'warn', warning })
+
+const blockStart = (label: string): ConflictCell => ({
+  verdict: 'block',
+  reason: (running, runId) =>
+    `Cannot start '${label}' while '${running}' (${runId}) is in flight.`
+})
+
+const blockVerb = (label: string): ConflictCell => ({
+  verdict: 'block',
+  reason: (running, runId) => `Cannot '${label}' while '${running}' (${runId}) is in flight.`
+})
+
+const blockUnlessForce = (label: string): ConflictCell => ({
+  verdict: 'block-unless-force',
+  reason: (running, runId) =>
+    `Cannot start '${label}' while '${running}' (${runId}) is in flight (pass --force to synthesize without waiting).`,
+  forcedWarning: (running, runId) =>
+    `Proceeding with --force while '${running}' (${runId}) is still in flight.`
+})
+
+const synthesisRow = (label: 'plan' | 'master'): Record<CommandKind, ConflictCell> => ({
+  plan: blockStart(label),
+  clarify: blockStart(label),
+  suggest: blockUnlessForce(label),
+  'review-suggestion': blockUnlessForce(label),
+  'review-master': blockStart(label),
+  master: blockStart(label),
+  approve: blockStart(label),
+  split: blockStart(label),
+  implement: blockStart(label),
+  check: blockStart(label)
+})
+
+/**
+ * §6.2 Command Conflict Matrix, keyed `[starting][running]`. Exhaustive on purpose:
+ * a new `CommandKind` does not compile until every pair has a decision.
+ */
+const COMMAND_CONFLICT_MATRIX: Record<CommandKind, Record<CommandKind, ConflictCell>> = {
+  plan: synthesisRow('plan'),
+  clarify: {
+    plan: ALLOW,
+    clarify: ALLOW,
+    suggest: ALLOW,
+    'review-suggestion': ALLOW,
+    'review-master': ALLOW,
+    master: ALLOW,
+    approve: ALLOW,
+    split: ALLOW,
+    implement: blockStart('clarify'),
+    check: ALLOW
+  },
+  suggest: {
+    plan: ALLOW,
+    clarify: ALLOW,
+    suggest: ALLOW,
+    'review-suggestion': ALLOW,
+    'review-master': ALLOW,
+    master: warn(
+      (_running, runId) =>
+        `In-flight 'master' run (${runId}) is already running; this new suggestion will not be included in that synthesis.`
+    ),
+    approve: ALLOW,
+    split: ALLOW,
+    implement: ALLOW,
+    check: ALLOW
+  },
+  'review-suggestion': {
+    plan: ALLOW,
+    clarify: ALLOW,
+    suggest: ALLOW,
+    'review-suggestion': ALLOW,
+    'review-master': ALLOW,
+    master: warn(
+      (_running, runId) =>
+        `In-flight 'master' run (${runId}) is already running; this review will not be included in that synthesis.`
+    ),
+    approve: ALLOW,
+    split: ALLOW,
+    implement: ALLOW,
+    check: ALLOW
+  },
+  'review-master': {
+    plan: ALLOW,
+    clarify: ALLOW,
+    suggest: ALLOW,
+    'review-suggestion': ALLOW,
+    'review-master': ALLOW,
+    master: blockStart('review --target master'),
+    approve: ALLOW,
+    split: blockStart('review --target master'),
+    implement: ALLOW,
+    check: ALLOW
+  },
+  master: synthesisRow('master'),
+  approve: {
+    plan: ALLOW,
+    clarify: ALLOW,
+    suggest: warn(
+      (_running, runId) => `Note: parallel suggestion run (${runId}) is currently in flight.`
+    ),
+    'review-suggestion': warn(
+      (_running, runId) => `Warning: suggestion review (${runId}) is still in flight.`
+    ),
+    'review-master': blockVerb('approve'),
+    master: blockVerb('approve'),
+    approve: ALLOW,
+    split: blockVerb('approve'),
+    implement: blockVerb('approve'),
+    check: ALLOW
+  },
+  split: {
+    plan: ALLOW,
+    clarify: ALLOW,
+    suggest: ALLOW,
+    'review-suggestion': ALLOW,
+    'review-master': blockVerb('split'),
+    master: blockVerb('split'),
+    approve: ALLOW,
+    split: blockVerb('split'),
+    implement: blockVerb('split'),
+    check: blockVerb('split')
+  },
+  implement: {
+    plan: blockStart('implement'),
+    clarify: blockStart('implement'),
+    suggest: ALLOW,
+    'review-suggestion': ALLOW,
+    'review-master': ALLOW,
+    master: blockStart('implement'),
+    approve: blockStart('implement'),
+    split: blockStart('implement'),
+    implement: blockStart('implement'),
+    check: blockStart('implement')
+  },
+  check: {
+    plan: ALLOW,
+    clarify: ALLOW,
+    suggest: ALLOW,
+    'review-suggestion': ALLOW,
+    'review-master': ALLOW,
+    master: ALLOW,
+    approve: ALLOW,
+    split: blockStart('check'),
+    implement: blockStart('check'),
+    check: blockStart('check')
+  }
+}
+
 /**
  * Evaluates the §6.2 Command Conflict Matrix against live `inFlight[]` runs.
  */
@@ -116,78 +275,21 @@ export function evaluateCommandConflict(
 ): ConflictVerdict {
   const warnings: string[] = []
   for (const active of inFlight) {
-    const running = active.command
-
-    if (starting === 'suggest') {
-      if (running === 'master') {
-        warnings.push(
-          `In-flight 'master' run (${active.runId}) is already running; this new suggestion will not be included in that synthesis.`
-        )
-      }
-      continue
-    }
-
-    if (starting === 'review-suggestion') {
-      if (running === 'master') {
-        warnings.push(
-          `In-flight 'master' run (${active.runId}) is already running; this review will not be included in that synthesis.`
-        )
-      }
-      continue
-    }
-
-    if (starting === 'review-master') {
-      if (running === 'master' || running === 'split') {
-        return {
-          decision: 'block',
-          reason: `Cannot start 'review --target master' while '${running}' (${active.runId}) is in flight.`
+    const cell = COMMAND_CONFLICT_MATRIX[starting][active.command]
+    switch (cell.verdict) {
+      case 'allow':
+        break
+      case 'warn':
+        warnings.push(cell.warning(active.command, active.runId))
+        break
+      case 'block':
+        return { decision: 'block', reason: cell.reason(active.command, active.runId) }
+      case 'block-unless-force':
+        if (!force) {
+          return { decision: 'block', reason: cell.reason(active.command, active.runId) }
         }
-      }
-      continue
-    }
-
-    if (starting === 'master' || starting === 'plan') {
-      if (
-        (running === 'suggest' || running === 'review-suggestion') &&
-        force
-      ) {
-        warnings.push(
-          `Proceeding with --force while '${running}' (${active.runId}) is still in flight.`
-        )
-        continue
-      }
-      return {
-        decision: 'block',
-        reason: `Cannot start '${starting}' while '${running}' (${active.runId}) is in flight${running === 'suggest' || running === 'review-suggestion' ? ' (pass --force to synthesize without waiting)' : ''}.`
-      }
-    }
-
-    if (starting === 'approve') {
-      if (running === 'review-master' || running === 'master' || running === 'split') {
-        return {
-          decision: 'block',
-          reason: `Cannot 'approve' while '${running}' (${active.runId}) is in flight.`
-        }
-      }
-      if (running === 'review-suggestion') {
-        warnings.push(
-          `Warning: suggestion review (${active.runId}) is still in flight.`
-        )
-      } else if (running === 'suggest') {
-        warnings.push(
-          `Note: parallel suggestion run (${active.runId}) is currently in flight.`
-        )
-      }
-      continue
-    }
-
-    if (starting === 'split') {
-      if (running === 'master' || running === 'review-master' || running === 'split') {
-        return {
-          decision: 'block',
-          reason: `Cannot 'split' while '${running}' (${active.runId}) is in flight.`
-        }
-      }
+        warnings.push(cell.forcedWarning(active.command, active.runId))
+        break
     }
   }
 

@@ -242,6 +242,8 @@ export const CodeReviewRecordSchema = RecordBaseSchema.extend({
   authorAgentIds: z.array(z.string().min(1)).min(1),
   sameFamilyWarning: z.boolean().default(false),
   ...TreeBindingShape,
+  /** Reviewers assigned to this round, so a partly finished round never looks approved. */
+  roundSize: z.number().int().min(1).optional(),
   reviewerVerdict: z.boolean(),
   /** Engine-computed: reviewer verdict and zero open BLOCKER/MAJOR findings. */
   approved: z.boolean(),

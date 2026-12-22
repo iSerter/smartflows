@@ -34,7 +34,9 @@ Every ID in `ActiveRequiredFindings` must appear exactly once in `02-ledger.json
 - `summary_too_short` — `"adopted"` `summaryOfChange` is $< 20$ characters.
 - `rationale_too_short` — `"rejected"` `rationale` is $< 40$ characters (or `"superseded_by_human_note"` explanation $< 15$ characters).
 - `invalid_note_id` — `noteId` does not exist in `data/00-notes.json`.
-- `invalid_code_resolution` — Phase 3 code resolution used on a plan ledger (or `"fixed"` missing `citedFile`/`citedTest`).
+- `invalid_code_resolution` — A resolution that does not belong to the target: a code resolution on a plan ledger, a plan resolution on a code ledger, `"fixed"` without `citedFile`/`citedTest`, or `"plan_invalidated"` after a human dismissed the escalation.
+- `invalid_citation` — Code ledgers only. A cited path is absolute, contains `..`, or is neither in the target tree nor deleted by the diff.
+- `missing_code_target` — Code ledgers only. The caller supplied no `codeTarget`, so verification fails closed.
 
 ---
 
@@ -51,9 +53,30 @@ Every ID in `ActiveRequiredFindings` must appear exactly once in `02-ledger.json
 
 ---
 
-## 4. Phase 3 Code-Review Extension Seam (`targetKind: 'code'`)
+## 4. Code Ledgers (`targetKind: 'code'`)
 
-`verifyLedger()` already supports Phase 3 code-review ledgers without schema migration:
-- **`"fixed"`** — Requires `citedFile` or `citedTest`.
-- **`"rejected_false_positive"`** — Requires `rationale` $\ge 40$ characters.
-- **`"plan_invalidated"`** — Requires `rationale` $\ge 20$ characters (escalates back to the Planning Workbench).
+Code and integration reviews use the same verifier with stricter inputs.
+
+### Required findings
+
+`computeActiveCodeFindings({ reviews, dismissedFindingIds })` returns every `BLOCKER` and `MAJOR` finding in the supplied review records, as kind `code_finding` or `integration_finding`. A finding is reopened when:
+- a later review names it in `reopensFindingId`, or
+- a human dismissed its `plan_invalidated` escalation (`dismissedFindingIds`). It then needs a normal resolution, and `plan_invalidated` is rejected.
+
+### Resolutions
+
+| Resolution | Required Fields & Invariants |
+|---|---|
+| **`"fixed"`** | `citedFile` or `citedTest`. Every path cited must exist in the target tree or be deleted by the diff. |
+| **`"rejected_false_positive"`** | `rationale` must be **$\ge 40$ characters**. |
+| **`"plan_invalidated"`** | `rationale` must be **$\ge 20$ characters**. Escalates back to the Planning Workbench. |
+
+`adopted`, `rejected` and `superseded_by_human_note` are plan-only and always fail in a code ledger.
+
+### Citations
+
+The verifier does no I/O. Callers pass `codeTarget: { treePaths, deletedPaths }`, two sets of repo-relative paths. Without it, verification fails even for an empty ledger. A leading `./` is ignored; absolute paths and `..` are rejected. Cite a plain file path, without a line number or test name.
+
+### Error text
+
+Pass `ledgerLabel` (for example `data/04-implementation/T01/ledger-01.json`) so messages name the file being checked. The default is `02-ledger.json`.

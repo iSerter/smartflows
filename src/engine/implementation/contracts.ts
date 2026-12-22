@@ -1,3 +1,4 @@
+import type { SandboxSession, SandboxSpec } from '../../sandbox/types'
 import type { TaskGraphArtifact, TaskNode } from '../../schemas/artifacts'
 import type { ReviewPassConfig } from '../../schemas/config'
 import type {
@@ -36,6 +37,24 @@ export const PROTECTED_PATH_GLOBS: readonly string[] = [
   'GEMINI.md',
   '.gitattributes',
   'smartflows.json'
+]
+
+/**
+ * Files restored from the base in review trees, so a builder cannot steer its reviewer.
+ * Wider than the audit list, because CLIs also load nested instruction files.
+ */
+export const REVIEW_RESTORED_PATH_GLOBS: readonly string[] = [
+  ...PROTECTED_PATH_GLOBS,
+  '**/AGENTS.md',
+  '**/CLAUDE.md',
+  '**/CLAUDE.local.md',
+  '**/GEMINI.md',
+  '**/.claude/**',
+  '**/.codex/**',
+  '**/.agents/**',
+  '**/.opencode/**',
+  '**/.gemini/**',
+  'opencode.jsonc'
 ]
 
 export interface ImplementOptions {
@@ -120,6 +139,29 @@ export interface RunContext {
   branch: string
   signal: AbortSignal
 }
+
+/** The parts of a sandbox spec a phase decides. The run supplies the rest. */
+export type PhaseSessionRequest = Pick<
+  SandboxSpec,
+  'phase' | 'treePath' | 'treeAccess' | 'readOnlyMounts' | 'network' | 'timeoutMs'
+>
+
+/**
+ * Opens a session on the selected backend with the configured image and resources.
+ * Rejects when the sandbox itself fails, which callers let through: it is never a gate
+ * failure that a builder could repair. The caller must close the session.
+ */
+export type PhaseSessionOpener = (
+  request: PhaseSessionRequest,
+  signal: AbortSignal
+) => Promise<SandboxSession>
+
+/** Adds the dependency cache (such as `node_modules`) to a materialized tree. */
+export type DependencyProvisioner = (input: {
+  dir: string
+  treeSha: string
+  signal: AbortSignal
+}) => Promise<void>
 
 export interface HookRunResult {
   /** Differs from the input when a hook changed files; audit and capture again. */

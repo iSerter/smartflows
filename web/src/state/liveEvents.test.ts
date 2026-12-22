@@ -202,4 +202,45 @@ describe('LiveEventsStore', () => {
     await new Promise((r) => setTimeout(r, 10))
     expect(onUnauthorized).toHaveBeenCalledTimes(1)
   })
+
+  it('binds implementation-updated and coalesces its refetches', () => {
+    vi.useFakeTimers()
+    try {
+      const fakeEs = new FakeEventSource()
+      const store = new LiveEventsStore({
+        createEventSource: () => fakeEs,
+        fetchRunsFn: async () => ({ runs: [] })
+      })
+      const refetchTasks = vi.fn()
+      const refetchDetail = vi.fn()
+      store.setCallbacks({
+        getActiveProjectId: () => 'p1',
+        getOpenTaskSlug: () => '01-t',
+        onRefetchTasks: refetchTasks,
+        onRefetchTaskDetail: refetchDetail,
+        onErrorToast: vi.fn(),
+        onUnauthorized: vi.fn()
+      })
+      store.start()
+      const runsBefore = store.getSnapshot().runs
+
+      for (const scopeId of ['T01', 'T02', 'W0']) {
+        fakeEs.emit('implementation-updated', {
+          type: 'implementation-updated',
+          projectId: 'p1',
+          taskSlug: '01-t',
+          reason: 'build',
+          scopeId
+        })
+      }
+      expect(refetchTasks).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(REFETCH_COALESCE_MS)
+      expect(refetchTasks).toHaveBeenCalledTimes(1)
+      expect(refetchDetail).toHaveBeenCalledExactlyOnceWith('p1', '01-t')
+      expect(store.getSnapshot().runs).toBe(runsBefore)
+      store.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

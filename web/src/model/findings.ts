@@ -6,6 +6,24 @@ export type FindingResolutionFilter =
   | 'adopted'
   | 'rejected'
   | 'superseded_by_human_note'
+  | 'plan_invalidated'
+
+export type FindingBucket = Exclude<FindingResolutionFilter, 'all'>
+
+export interface FindingAnchorInput {
+  kind?: string
+  file?: string
+  startLine?: number
+  endLine?: number
+}
+
+export interface CodeAnchor {
+  file: string
+  startLine?: number
+  endLine?: number
+  /** `file`, `file:12` or `file:12-20`. */
+  label: string
+}
 
 export interface CombinedFindingItem {
   id: string
@@ -18,6 +36,7 @@ export interface CombinedFindingItem {
   targetHeading?: string
   summary?: string
   noteId?: string
+  codeAnchor?: CodeAnchor
 }
 
 export interface FindingsSummary {
@@ -26,21 +45,52 @@ export interface FindingsSummary {
   adoptedCount: number
   rejectedCount: number
   supersededCount: number
+  planInvalidatedCount: number
   resolvedPercent: number
 }
 
 export function resolutionToTone(resolution: string): SemanticTone {
-  switch (resolution) {
+  switch (findingBucket(resolution)) {
     case 'adopted':
-    case 'fixed':
       return 'success'
     case 'superseded_by_human_note':
       return 'human'
     case 'rejected':
-    case 'rejected_false_positive':
       return 'neutral'
-    default:
+    case 'plan_invalidated':
+      return 'danger'
+    case 'open':
       return 'attention'
+  }
+}
+
+/** Unknown resolutions count as open, so a new value can never hide a finding. */
+export function findingBucket(resolution: string): FindingBucket {
+  switch (resolution) {
+    case 'adopted':
+    case 'fixed':
+      return 'adopted'
+    case 'rejected':
+    case 'rejected_false_positive':
+      return 'rejected'
+    case 'superseded_by_human_note':
+      return 'superseded_by_human_note'
+    case 'plan_invalidated':
+      return 'plan_invalidated'
+    default:
+      return 'open'
+  }
+}
+
+export function toCodeAnchor(anchor: FindingAnchorInput | null | undefined): CodeAnchor | undefined {
+  if (!anchor?.file) return undefined
+  const { file, startLine, endLine } = anchor
+  const range = endLine && startLine && endLine > startLine ? `${startLine}-${endLine}` : startLine
+  return {
+    file,
+    ...(startLine ? { startLine } : {}),
+    ...(endLine ? { endLine } : {}),
+    label: range ? `${file}:${range}` : file
   }
 }
 
@@ -51,26 +101,34 @@ export function buildCombinedFindings(params: {
     kind: string
     severity?: string
     title: string
+    anchor?: FindingAnchorInput
   }>
   ledgerEntries: Array<{
     findingId: string
     sourceId: string
     kind: string
     title: string
+    severity?: string
     resolution: string
     targetHeading?: string
     summaryOfChange?: string
     rationale?: string
     noteId?: string
+    anchor?: FindingAnchorInput
+    citedFile?: string
+    citedTest?: string
   }>
 }): CombinedFindingItem[] {
   const { activeRequiredFindings, ledgerEntries } = params
+  const entryAnchor = (e?: (typeof ledgerEntries)[number] | null): CodeAnchor | undefined =>
+    toCodeAnchor(e?.anchor) ?? toCodeAnchor({ file: e?.citedFile || e?.citedTest })
   const ledgerById = new Map(ledgerEntries.map((e) => [e.findingId, e]))
   const requiredIds = new Set(activeRequiredFindings.map((rf) => rf.id))
 
   const fromRequired: CombinedFindingItem[] = activeRequiredFindings.map((rf) => {
     const entry = ledgerById.get(rf.id) ?? null
     const resolution = entry?.resolution ?? 'open'
+    const codeAnchor = toCodeAnchor(rf.anchor) ?? entryAnchor(entry)
     return {
       id: rf.id,
       sourceId: rf.sourceId,
@@ -81,24 +139,29 @@ export function buildCombinedFindings(params: {
       resolutionTone: resolutionToTone(resolution),
       targetHeading: entry?.targetHeading,
       summary: entry?.summaryOfChange || entry?.rationale,
-      noteId: entry?.noteId
+      noteId: entry?.noteId,
+      ...(codeAnchor ? { codeAnchor } : {})
     }
   })
 
   const carried: CombinedFindingItem[] = ledgerEntries
     .filter((e) => !requiredIds.has(e.findingId))
-    .map((e) => ({
-      id: e.findingId,
-      sourceId: e.sourceId,
-      kind: e.kind,
-      severity: 'CARRIED',
-      title: e.title,
-      resolution: e.resolution,
-      resolutionTone: resolutionToTone(e.resolution),
-      targetHeading: e.targetHeading,
-      summary: e.summaryOfChange || e.rationale,
-      noteId: e.noteId
-    }))
+    .map((e) => {
+      const codeAnchor = entryAnchor(e)
+      return {
+        id: e.findingId,
+        sourceId: e.sourceId,
+        kind: e.kind,
+        severity: e.severity ?? 'CARRIED',
+        title: e.title,
+        resolution: e.resolution,
+        resolutionTone: resolutionToTone(e.resolution),
+        targetHeading: e.targetHeading,
+        summary: e.summaryOfChange || e.rationale,
+        noteId: e.noteId,
+        ...(codeAnchor ? { codeAnchor } : {})
+      }
+    })
 
   return [...fromRequired, ...carried]
 }
@@ -110,9 +173,9 @@ export function filterFindings(
 ): CombinedFindingItem[] {
   const needle = searchQuery.trim().toLowerCase()
   return items.filter((item) => {
-    if (filterRes !== 'all' && item.resolution !== filterRes) return false
+    if (filterRes !== 'all' && findingBucket(item.resolution) !== filterRes) return false
     if (needle) {
-      const hay = `${item.id} ${item.sourceId} ${item.title} ${item.targetHeading ?? ''} ${item.summary ?? ''}`.toLowerCase()
+      const hay = `${item.id} ${item.sourceId} ${item.title} ${item.targetHeading ?? ''} ${item.codeAnchor?.label ?? ''} ${item.summary ?? ''}`.toLowerCase()
       if (!hay.includes(needle)) return false
     }
     return true
@@ -120,28 +183,26 @@ export function filterFindings(
 }
 
 export function summarizeFindings(items: CombinedFindingItem[]): FindingsSummary {
-  let openCount = 0
-  let adoptedCount = 0
-  let rejectedCount = 0
-  let supersededCount = 0
-
-  for (const item of items) {
-    if (item.resolution === 'open') openCount++
-    else if (item.resolution === 'adopted' || item.resolution === 'fixed') adoptedCount++
-    else if (item.resolution === 'superseded_by_human_note') supersededCount++
-    else rejectedCount++
+  const counts: Record<FindingBucket, number> = {
+    open: 0,
+    adopted: 0,
+    rejected: 0,
+    superseded_by_human_note: 0,
+    plan_invalidated: 0
   }
+  for (const item of items) counts[findingBucket(item.resolution)]++
 
   const total = items.length
-  const resolved = total - openCount
+  const resolved = total - counts.open
   const resolvedPercent = total === 0 ? 100 : Math.round((resolved / total) * 100)
 
   return {
     total,
-    openCount,
-    adoptedCount,
-    rejectedCount,
-    supersededCount,
+    openCount: counts.open,
+    adoptedCount: counts.adopted,
+    rejectedCount: counts.rejected,
+    supersededCount: counts.superseded_by_human_note,
+    planInvalidatedCount: counts.plan_invalidated,
     resolvedPercent
   }
 }

@@ -93,7 +93,10 @@ export const GuestRequestSchema = z.discriminatedUnion('op', [
     message: z.string().min(1),
     /** Untracked hook files to install, as an absolute directory in a mount. */
     hooksSourcePath: z.string().startsWith('/').nullable(),
-    /** Tracked hooks directory inside the workspace, such as `.husky`. */
+    /**
+     * Hooks directory inside the workspace, such as `.husky`. With `hooksSourcePath`, the
+     * untracked files are installed there and kept out of the commit.
+     */
     hooksPath: SafeRelativePathSchema.nullable(),
     timeoutMs: z.number().int().positive()
   })

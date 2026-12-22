@@ -1,9 +1,13 @@
-import type { TaskLifecycleBadge, TaskOriginWire } from '../../../src/schemas/wireTypes'
+import type {
+  PauseReasonWire,
+  TaskLifecycleBadge,
+  TaskOriginWire
+} from '../../../src/schemas/wireTypes'
 import type { EvaluatedTaskStateDto } from '../api'
 
 export type SemanticTone = 'neutral' | 'info' | 'attention' | 'danger' | 'success' | 'human'
 
-export type LifecycleStageId = 'brief' | 'clarify' | 'plans' | 'master' | 'approved'
+export type LifecycleStageId = 'brief' | 'clarify' | 'plans' | 'master' | 'approved' | 'implement'
 
 export interface BadgePresentation {
   label: string
@@ -114,7 +118,7 @@ export const TASK_BADGE_PRESENTATION: Record<TaskLifecycleBadge, BadgePresentati
     label: 'Building',
     tone: 'info',
     icon: 'loader',
-    stage: 'approved',
+    stage: 'implement',
     caption: 'Build in progress',
     needsHumanAttention: false
   },
@@ -122,7 +126,7 @@ export const TASK_BADGE_PRESENTATION: Record<TaskLifecycleBadge, BadgePresentati
     label: 'Build paused',
     tone: 'attention',
     icon: 'alert-triangle',
-    stage: 'approved',
+    stage: 'implement',
     caption: 'Needs your decision',
     needsHumanAttention: true
   },
@@ -130,7 +134,7 @@ export const TASK_BADGE_PRESENTATION: Record<TaskLifecycleBadge, BadgePresentati
     label: 'Plan needs changes',
     tone: 'danger',
     icon: 'alert-triangle',
-    stage: 'approved',
+    stage: 'implement',
     caption: 'Builder escalated the plan',
     needsHumanAttention: true
   },
@@ -138,7 +142,7 @@ export const TASK_BADGE_PRESENTATION: Record<TaskLifecycleBadge, BadgePresentati
     label: 'Ready to merge',
     tone: 'success',
     icon: 'shield-check',
-    stage: 'approved',
+    stage: 'implement',
     caption: 'Verified branch ready',
     needsHumanAttention: true
   },
@@ -175,9 +179,147 @@ export type NextActionKind =
   | 'review-edits-and-approve'
   | 'split-into-tasks'
   | 'view-task-dag'
+  | 'start-implementation'
+  | 'resume-implementation'
   | 'resolve-implementation'
+  | 'ack-protected-paths'
+  | 'ack-baseline'
+  | 'open-doctor'
   | 'view-merge-instructions'
   | 'reopen-task'
+
+export interface PauseReasonPresentation {
+  /** Short status text for cards and chips. */
+  label: string
+  /** Full sentence for the next-action card. */
+  title: string
+  guidance: string
+  ctaLabel: string
+  action: Extract<
+    NextActionKind,
+    | 'resume-implementation'
+    | 'resolve-implementation'
+    | 'ack-protected-paths'
+    | 'ack-baseline'
+    | 'open-doctor'
+  >
+}
+
+/** Exhaustive, so a new pause reason cannot ship without plain-language text. */
+export const PAUSE_REASON_PRESENTATION: Record<PauseReasonWire, PauseReasonPresentation> = {
+  'checks-failed': {
+    label: 'Checks failed',
+    title: 'Checks still fail after the repair rounds',
+    guidance: 'Read the failing command, then retry the task with a note or another builder.',
+    ctaLabel: 'See failing checks',
+    action: 'resolve-implementation'
+  },
+  'scope-violation': {
+    label: 'Edited outside its scope',
+    title: 'A builder changed files its task does not own',
+    guidance: 'Look at the listed files, then retry the task or change its owned paths in the plan.',
+    ctaLabel: 'See the files',
+    action: 'resolve-implementation'
+  },
+  'protected-path': {
+    label: 'Protected files changed',
+    title: 'A task changed protected files and needs your approval',
+    guidance: 'These files can affect security or automation. Check them before you accept the change.',
+    ctaLabel: 'Review protected files',
+    action: 'ack-protected-paths'
+  },
+  'rebase-conflict': {
+    label: 'Conflicts with landed work',
+    title: 'A task conflicts with work that already landed',
+    guidance: 'Rebuild the task from the current branch, which is the usual way out.',
+    ctaLabel: 'See the conflict',
+    action: 'resolve-implementation'
+  },
+  'review-blocked': {
+    label: 'Review found problems',
+    title: 'Review findings are still open after the revision rounds',
+    guidance: 'Read the open findings, then retry the task with a note.',
+    ctaLabel: 'See review findings',
+    action: 'resolve-implementation'
+  },
+  'hook-blocked': {
+    label: 'Commit hook failed',
+    title: 'A repository commit hook rejected the change',
+    guidance: 'Read the hook output. The hook may need a fix or network access in the settings.',
+    ctaLabel: 'See hook output',
+    action: 'resolve-implementation'
+  },
+  'baseline-red': {
+    label: 'Checks failed before the build',
+    title: 'Your checks already fail without any new code',
+    guidance: 'Fix them on your branch first, or accept the failing baseline and continue.',
+    ctaLabel: 'Review failing baseline',
+    action: 'ack-baseline'
+  },
+  'approval-changed': {
+    label: 'Plan changed during the build',
+    title: 'The approved plan or task list changed during the build',
+    guidance: 'Finished work is kept. Resume to continue with the current plan.',
+    ctaLabel: 'Resume build',
+    action: 'resume-implementation'
+  },
+  'branch-diverged': {
+    label: 'Branch history changed',
+    title: 'The build branch was rewritten outside SmartFlows',
+    guidance: 'Restore the branch so that it contains the landed commits, then resume.',
+    ctaLabel: 'See branch details',
+    action: 'resolve-implementation'
+  },
+  'sandbox-unavailable': {
+    label: 'Sandbox not ready',
+    title: 'No sandbox is ready on this machine',
+    guidance: 'Doctor shows what is missing and how to fix it. Then resume the build.',
+    ctaLabel: 'Open Doctor',
+    action: 'open-doctor'
+  },
+  'agent-unavailable': {
+    label: 'No agent available',
+    title: 'No suitable builder or reviewer is available',
+    guidance: 'Check agent logins and quotas in Doctor, then resume the build.',
+    ctaLabel: 'Check agents',
+    action: 'open-doctor'
+  },
+  'resource-limit': {
+    label: 'Hit a time or memory limit',
+    title: 'A command ran out of time or memory',
+    guidance: 'Raise the sandbox limits in the settings or make the command lighter, then retry.',
+    ctaLabel: 'See what ran out',
+    action: 'resolve-implementation'
+  },
+  'wave-complete': {
+    label: 'Wave finished',
+    title: 'The wave is finished and the next one can start',
+    guidance: 'Review the landed work if you like, then continue.',
+    ctaLabel: 'Continue build',
+    action: 'resume-implementation'
+  },
+  'batch-time-limit': {
+    label: 'Time limit reached',
+    title: 'The build reached its time limit',
+    guidance: 'Finished work is saved. Resume to continue where it stopped.',
+    ctaLabel: 'Resume build',
+    action: 'resume-implementation'
+  },
+  stopped: {
+    label: 'Stopped by you',
+    title: 'You stopped the build',
+    guidance: 'Finished work is saved. Resume to continue where it stopped.',
+    ctaLabel: 'Resume build',
+    action: 'resume-implementation'
+  },
+  interrupted: {
+    label: 'Interrupted',
+    title: 'The build ended unexpectedly',
+    guidance: 'Finished work is saved. Resume to continue where it stopped.',
+    ctaLabel: 'Resume build',
+    action: 'resume-implementation'
+  }
+}
 
 export interface SecondaryGateChip {
   id: 'stale-brief' | 'clarify-pending' | 'in-flight' | 'blindness-warning'
@@ -196,7 +338,7 @@ export interface NextActionPlan {
 
 /**
  * Deterministic System-1 next action derivation.
- * Explicit precedence: CONFLICT > NEEDS_CLARIFICATION (unanswered > 0) > RUNNING > badge-specific.
+ * Explicit precedence: CONFLICT > NEEDS_CLARIFICATION (unanswered > 0) > IMPLEMENTING > RUNNING > badge-specific.
  */
 export function deriveNextAction(
   state: EvaluatedTaskStateDto,
@@ -300,7 +442,26 @@ export function deriveNextAction(
     }
   }
 
-  // 3. Third precedence: RUNNING (in-flight runs active)
+  // 3. A live build explains itself better than a generic run count
+  if (
+    state.badge === 'IMPLEMENTING' ||
+    state.inFlightRuns.some((run) => run?.command === 'implement')
+  ) {
+    const impl = state.implementation
+    return {
+      action: 'watch-live',
+      title: 'Building in the sandbox',
+      ctaLabel: 'Watch live',
+      reason:
+        impl && impl.tasks.length > 0
+          ? `${impl.landedTaskIds.length} of ${impl.tasks.length} tasks landed. Builders, checks and reviewers are working on the rest.`
+          : 'Builders, checks and reviewers are working through the task waves.',
+      tone: 'info',
+      secondaryChips
+    }
+  }
+
+  // 4. Fourth precedence: RUNNING (in-flight runs active)
   if (state.inFlightRuns.length > 0 || state.badge === 'RUNNING') {
     const count = Math.max(1, state.inFlightRuns.length)
     return {
@@ -314,7 +475,7 @@ export function deriveNextAction(
     }
   }
 
-  // 4. Badge-specific branches
+  // 5. Badge-specific branches
   switch (state.badge) {
     case 'NEW':
       return {
@@ -405,6 +566,19 @@ export function deriveNextAction(
       }
 
     case 'SPLIT_COMPLETE':
+      if (state.canImplement) {
+        const started = Boolean(state.implementation?.started)
+        return {
+          action: started ? 'resume-implementation' : 'start-implementation',
+          title: started ? 'Tasks are ready to continue building' : 'Tasks are ready to build',
+          ctaLabel: started ? 'Resume build' : 'Start build',
+          reason: started
+            ? 'Landed work is kept. The build continues with the remaining tasks.'
+            : 'Agents build each task in a sandbox, wave by wave, and land it on a separate branch after checks and review.',
+          tone: 'attention',
+          secondaryChips
+        }
+      }
       return {
         action: 'view-task-dag',
         title: 'Approved and split into execution waves',
@@ -414,17 +588,27 @@ export function deriveNextAction(
         secondaryChips
       }
 
-    case 'IMPLEMENTING':
-      return {
-        action: 'watch-live',
-        title: 'Building in the sandbox',
-        ctaLabel: 'Watch live',
-        reason: 'Builders, checks and reviewers are working through the task waves.',
-        tone: 'info',
-        secondaryChips
+    case 'IMPLEMENTATION_PAUSED': {
+      const pause = state.implementation?.pause
+      if (pause) {
+        const pres = PAUSE_REASON_PRESENTATION[pause.reason]
+        // Other scopes are waves and the baseline, which mean little to a reader
+        const isTaskPause = state.implementation!.tasks.some((t) => t.taskId === pause.scopeId)
+        const message = /[.!?]$/.test(pause.message) ? pause.message : `${pause.message}.`
+        // The server refuses to resume while implementation is switched off.
+        const cannotResume =
+          pres.action === 'resume-implementation' && state.canImplement === false
+        return {
+          action: cannotResume ? 'resolve-implementation' : pres.action,
+          title: isTaskPause ? `${pause.scopeId}: ${pres.title}` : pres.title,
+          ctaLabel: cannotResume ? 'See build status' : pres.ctaLabel,
+          reason: cannotResume
+            ? 'Implementation is switched off in the settings. Enable it to resume the build.'
+            : `${message} ${pres.guidance}`,
+          tone: 'attention',
+          secondaryChips
+        }
       }
-
-    case 'IMPLEMENTATION_PAUSED':
       return {
         action: 'resolve-implementation',
         title: 'The build is paused',
@@ -433,6 +617,7 @@ export function deriveNextAction(
         tone: 'attention',
         secondaryChips
       }
+    }
 
     case 'PLAN_INVALIDATED':
       return {
@@ -449,7 +634,9 @@ export function deriveNextAction(
         action: 'view-merge-instructions',
         title: 'Every wave passed and the branch is ready',
         ctaLabel: 'Show merge commands',
-        reason: 'SmartFlows never merges for you. Review the branch, then merge it yourself.',
+        reason: `SmartFlows never merges for you. Review ${
+          state.implementation?.branch ? `branch ${state.implementation.branch}` : 'the branch'
+        }, then merge it yourself.`,
         tone: 'success',
         secondaryChips
       }
@@ -470,18 +657,38 @@ const STAGE_ORDER: Array<{ id: LifecycleStageId; label: string }> = [
   { id: 'master', label: 'Master Plan' },
   { id: 'approved', label: 'Approved & Split' }
 ]
+const IMPLEMENT_STAGE = { id: 'implement', label: 'Build' } as const
+
+/** Planning-only tasks keep the five planning stages. */
+export function showsImplementStage(state: EvaluatedTaskStateDto): boolean {
+  return (
+    state.implementation !== undefined ||
+    Boolean(state.canImplement) ||
+    getBadgePresentation(state.badge).stage === 'implement'
+  )
+}
 
 export function deriveLifecycleStages(state: EvaluatedTaskStateDto): StepperStage[] {
   const pres = getBadgePresentation(state.badge)
-  const currentIdx = STAGE_ORDER.findIndex((s) => s.id === pres.stage)
+  const showImplement = showsImplementStage(state)
+  const stages = showImplement ? [...STAGE_ORDER, IMPLEMENT_STAGE] : STAGE_ORDER
+  const currentIdx = stages.findIndex((s) => s.id === pres.stage)
 
-  return STAGE_ORDER.map((s, idx) => {
+  // SPLIT_COMPLETE describes the split, not a build that has not run yet
+  const captionStageId = state.badge === 'SPLIT_COMPLETE' ? 'approved' : stages.at(-1)!.id
+
+  return stages.map((s, idx) => {
+    if (state.badge === 'SPLIT_COMPLETE' && s.id === 'implement') {
+      return state.canImplement
+        ? { id: s.id, label: s.label, status: 'current', caption: 'Ready to build' }
+        : { id: s.id, label: s.label, status: 'upcoming' }
+    }
     if (state.badge === 'SPLIT_COMPLETE' || state.badge === 'COMPLETED') {
       return {
         id: s.id,
         label: s.label,
         status: 'done',
-        ...(idx === STAGE_ORDER.length - 1 ? { caption: pres.caption } : {})
+        ...(s.id === captionStageId ? { caption: pres.caption } : {})
       }
     }
     if (state.badge === 'CANCELLED') {
@@ -499,7 +706,9 @@ export function deriveLifecycleStages(state: EvaluatedTaskStateDto): StepperStag
       const needsAttention =
         state.badge === 'CONFLICT' ||
         state.badge === 'NEEDS_CLARIFICATION' ||
-        state.badge === 'MASTER_NEEDS_REVISION'
+        state.badge === 'MASTER_NEEDS_REVISION' ||
+        state.badge === 'IMPLEMENTATION_PAUSED' ||
+        state.badge === 'PLAN_INVALIDATED'
       return {
         id: s.id,
         label: s.label,

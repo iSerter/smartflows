@@ -1,0 +1,124 @@
+import type {
+  ImplementationPauseWire,
+  ImplementationStateWire,
+  PassBadgeWire
+} from '../../schemas/wireTypes'
+
+/** Record text comes from agents, so none of it may become markup, links or new lines. */
+function text(value: string): string {
+  return value
+    .replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')
+    .trim()
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replace(/[\\`*_[\]|~]/g, '\\$&')
+}
+
+function code(value: string): string {
+  const clean = value.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replaceAll('`', "'")
+  return `\`${clean.replaceAll('|', '\\|')}\``
+}
+
+function passes(badges: PassBadgeWire[]): string {
+  if (badges.length === 0) return '—'
+  return badges
+    .map((b) => {
+      const open = b.openFindingCount > 0 ? `, ${b.openFindingCount} open` : ''
+      const family = b.sameFamilyWarning ? ', same family' : ''
+      return `${text(b.passId)}: ${b.status}${open}${family}`
+    })
+    .join('; ')
+}
+
+function pauseLine(pause: ImplementationPauseWire): string {
+  const scope = pause.scopeId ? ` (${code(pause.scopeId)})` : ''
+  const evidence =
+    pause.evidencePaths.length > 0
+      ? ` Evidence: ${pause.evidencePaths.map((p) => code(p)).join(', ')}`
+      : ''
+  return `${code(pause.reason)}${scope}: ${text(pause.message)}${evidence}`
+}
+
+function overallStatus(state: ImplementationStateWire): string {
+  if (state.running) return 'Running'
+  if (state.readyToMerge) return 'Ready to merge'
+  if (state.openEscalations.length > 0) return 'Plan invalidated'
+  if (state.pause) return 'Paused'
+  return state.started ? 'In progress' : 'Not started'
+}
+
+/** `04-implementation.md`. Contains no timestamp, so equal state renders equal bytes. */
+export function renderImplementationMarkdown(state: ImplementationStateWire): string {
+  const lines: string[] = [
+    '# Implementation',
+    '',
+    `- **Status:** ${overallStatus(state)}`,
+    `- **Landed:** ${state.landedTaskIds.length} of ${state.tasks.length} tasks`
+  ]
+  if (state.currentWave !== null) lines.push(`- **Current wave:** ${state.currentWave}`)
+  if (state.branch) lines.push(`- **Branch:** ${code(state.branch)}`)
+  if (state.baseSha) lines.push(`- **Base:** ${code(state.baseSha)}`)
+  if (state.tipSha) lines.push(`- **Tip:** ${code(state.tipSha)}`)
+  if (state.backend) lines.push(`- **Sandbox:** ${code(state.backend)}`)
+  if (state.latestRunId) lines.push(`- **Latest run:** ${code(state.latestRunId)}`)
+  if (state.pause) lines.push(`- **Paused:** ${pauseLine(state.pause)}`)
+  if (state.tasks.some((t) => t.unsandboxed)) {
+    lines.push('- **Warning:** some work ran without a sandbox.')
+  }
+  lines.push('')
+
+  for (const escalation of state.openEscalations) {
+    lines.push(
+      `## Escalation ${code(escalation.id)} (${code(escalation.scopeId)})`,
+      '',
+      `- **Evidence:** ${text(escalation.evidence)}`,
+      `- **Proposed plan change:** ${text(escalation.proposedPlanDelta)}`
+    )
+    if (escalation.affectedHeadings.length > 0) {
+      const headings = escalation.affectedHeadings.map(
+        (h) => `${text(h.heading)}${h.resolved ? '' : ' (not found in the plan)'}`
+      )
+      lines.push(`- **Affected headings:** ${headings.join('; ')}`)
+    }
+    if (escalation.findingIds.length > 0) {
+      lines.push(`- **Findings:** ${escalation.findingIds.map((f) => code(f)).join(', ')}`)
+    }
+    lines.push('')
+  }
+
+  for (const wave of state.waves) {
+    lines.push(
+      `## Wave ${wave.wave}: ${wave.status}`,
+      '',
+      `Wave checks: ${wave.checks}. Integration reviews: ${passes(wave.passes)}.`,
+      '',
+      '| Task | Title | Status | Builder | Audit | Checks | Reviews | Commit |',
+      '|---|---|---|---|---|---|---|---|'
+    )
+    for (const task of state.tasks.filter((t) => t.wave === wave.wave)) {
+      const cells = [
+        code(task.taskId),
+        text(task.title),
+        `${task.status}${task.unsandboxed ? ' (unsandboxed)' : ''}`,
+        task.builderAgentId ? code(task.builderAgentId) : '—',
+        task.audit,
+        task.checks,
+        passes(task.passes),
+        task.landedCommitSha ? code(task.landedCommitSha.slice(0, 12)) : '—'
+      ]
+      lines.push(`| ${cells.join(' | ')} |`)
+    }
+    lines.push('')
+    for (const task of state.tasks.filter((t) => t.wave === wave.wave)) {
+      if (task.unacknowledgedProtectedPaths.length === 0) continue
+      const paths = task.unacknowledgedProtectedPaths.map((p) => code(p)).join(', ')
+      lines.push(`${code(task.taskId)} needs acknowledgement for: ${paths}`, '')
+    }
+  }
+
+  if (state.warnings.length > 0) {
+    lines.push('## Warnings', '', ...state.warnings.map((w) => `- ${text(w)}`), '')
+  }
+  return lines.join('\n')
+}

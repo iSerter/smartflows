@@ -5,6 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { resolveEffectiveConfig } from '../schemas/presets'
 import {
+  applyTaskGitignorePolicy,
   commitTaskDirectory,
   isRebaseOrMergeInProgress,
   maybeAutoCommitTask
@@ -150,5 +151,47 @@ describe('gitPolicy commit core and worktree rebase detection', () => {
       expect(argv).not.toContain('--force')
       expect(argv).not.toContain('-B')
     }
+  })
+
+  it('keeps the standard task ignore file unchanged', () => {
+    applyTaskGitignorePolicy(tmpDir, resolveEffectiveConfig({ version: 1 }))
+    expect(fs.readFileSync(path.join(tmpDir, '.gitignore'), 'utf-8')).toBe(
+      '# Always ignore SmartFlows ephemeral runtime state\n.smartflows/\n'
+    )
+  })
+
+  it('ignores implementation attempts but keeps durable records in lean PR mode', () => {
+    const cfg = resolveEffectiveConfig({ version: 1 })
+    const taskDir = path.join(repoRoot, 'tasks', '01-lean')
+    applyTaskGitignorePolicy(taskDir, {
+      ...cfg,
+      git: { ...cfg.git, ignoreIntermediateArtifacts: true }
+    })
+    const kept = [
+      'T01/landing-01.json',
+      'W0/gate-01.json',
+      'decisions/D01.json',
+      'escalations/E01.json',
+      'index.json',
+      'runs/run-01-end.json',
+      'runs/run-01.json'
+    ]
+    const ignored = [
+      'T01/build-01.json',
+      'T01/ledger-01.json',
+      'T01/review-01.json',
+      'T01/review-01.md',
+      'W0/check-01.json',
+      'baseline/check-01.json'
+    ]
+    const root = path.join(taskDir, 'data/04-implementation')
+    for (const rel of [...kept, ...ignored]) {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true })
+      fs.writeFileSync(path.join(root, rel), '{}')
+    }
+    const visible = git(repoRoot, ['ls-files', '-o', '--exclude-standard', '--', root])
+      .split('\n')
+      .map((f) => f.replace('tasks/01-lean/data/04-implementation/', ''))
+    expect(visible.sort()).toEqual([...kept].sort())
   })
 })

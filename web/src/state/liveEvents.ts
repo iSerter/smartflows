@@ -56,7 +56,7 @@ export function reduceLiveEvent(
   runs: Map<string, LiveRunSummaryWire>,
   ev: LiveEventWire
 ): Map<string, LiveRunSummaryWire> {
-  if (ev.type === 'task-updated') {
+  if (ev.type === 'task-updated' || ev.type === 'implementation-updated') {
     return runs
   }
 
@@ -335,7 +335,7 @@ export class LiveEventsStore {
         this.callbacks?.onErrorToast(ev.projectId, ev.taskSlug, ev.reason)
       }
       this.scheduleCoalescedRefetch(ev.projectId, ev.taskSlug)
-    } else if (ev.type === 'agent-run-finished') {
+    } else if (ev.type === 'agent-run-finished' || ev.type === 'implementation-updated') {
       this.scheduleCoalescedRefetch(ev.projectId, ev.taskSlug)
     }
   }
@@ -410,6 +410,7 @@ export class LiveEventsStore {
     bind('agent-cli-event')
     bind('agent-run-finished')
     bind('task-updated')
+    bind('implementation-updated')
 
     es.onerror = () => {
       this.hadErrorSinceConnected = true

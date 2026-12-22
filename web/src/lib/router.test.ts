@@ -8,6 +8,7 @@ describe('hash router parseRoute / formatRoute', () => {
       { kind: 'home', projectId: 'proj-1', runsOpen: true },
       { kind: 'runs', projectId: 'proj-1' },
       { kind: 'settings', projectId: 'proj-1', tab: 'passes' },
+      { kind: 'settings', projectId: 'proj-1', tab: 'implementation' },
       { kind: 'settings', projectId: 'proj-1', tab: 'github' },
       {
         kind: 'task',
