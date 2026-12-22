@@ -312,6 +312,11 @@ function saveRuntimeUnsafe(taskDir: string, state: RuntimeState): void {
   writeJsonAtomic(runtimePath, state)
 }
 
+/** In-flight commands. Call `reapStaleInFlightRuns` first to drop those of dead processes. */
+export function loadLiveRuns(taskDir: string): InFlightRunRecord[] {
+  return loadRuntimeUnsafe(taskDir).inFlight
+}
+
 /**
  * Reaps dead `(pid, processStartTime)` entries from `runtime.json -> inFlight[]`
  * while leaving `.smartflows/staging/` outputs intact for recovery (§6.2 item 1).

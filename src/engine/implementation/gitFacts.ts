@@ -23,13 +23,11 @@ export async function collectGitFacts(params: {
     }
   }
   const tipTreeSha = await git.treeOf(tipSha)
-  const recorded = collectRecordedCommitShas(params.records)
-  const isOnBranch = await Promise.all(recorded.map((sha) => git.isAncestor(sha, tipSha)))
   return {
     branch: target.branch,
     tipSha,
     tipTreeSha,
     tipCodeTreeSha: await git.computeCodeTreeSha(tipTreeSha, params.tasksDir),
-    ancestorShas: new Set(recorded.filter((_, i) => isOnBranch[i]))
+    ancestorShas: await git.filterAncestors(collectRecordedCommitShas(params.records), tipSha)
   }
 }

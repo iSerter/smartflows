@@ -278,7 +278,7 @@ export async function verifyCodeLedger(input: VerifyCodeLedgerInput): Promise<Co
 // ── Review trees and anchors ───────────────────────────────────────────
 
 /** Case-insensitive, like the audit. Also covers a link in place of a protected directory. */
-function isRestoredPath(filePath: string, trackedHooksDir: string | null): boolean {
+export function isRestoredPath(filePath: string, trackedHooksDir: string | null): boolean {
   if (isProtectedPath(filePath, trackedHooksDir)) return true
   const target = filePath.toLowerCase()
   return REVIEW_RESTORED_PATH_GLOBS.some((glob) => {

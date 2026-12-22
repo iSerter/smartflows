@@ -99,6 +99,10 @@ describe('HardenedGit', () => {
     expect(await git.updateRef(ref, first, first)).toEqual({ ok: false, currentSha: second })
     expect(await git.isAncestor(first, second)).toBe(true)
     expect(await git.isAncestor(second, first)).toBe(false)
+    const all = [first, second, 'f'.repeat(40), await git.treeOf(first)]
+    expect(await git.filterAncestors(all, second)).toEqual(new Set([first, second]))
+    expect(await git.filterAncestors(all, first)).toEqual(new Set([first]))
+    expect(await git.filterAncestors([], first)).toEqual(new Set())
   })
 
   it('merges disjoint edits and reports typed conflicts', async () => {

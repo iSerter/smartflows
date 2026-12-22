@@ -341,6 +341,22 @@ export class HardenedGit {
     ).trim()
   }
 
+  /** Those of `shas` that are `tip` or an ancestor of it. Two processes for any number. */
+  async filterAncestors(shas: string[], tip: string): Promise<Set<string>> {
+    if (shas.length === 0) return new Set()
+    const { stdout } = await this.run(['cat-file', '--batch-check=%(objecttype) %(objectname)'], {
+      input: shas.map((sha) => `${sha}\n`).join('')
+    })
+    const existing = shas.filter((sha) => stdout.includes(`commit ${sha}\n`))
+    if (existing.length === 0) return new Set()
+    // Lists every commit that the tip does not contain, including the given ones.
+    const missing = await this.text(['rev-list', '--stdin'], {
+      input: [...existing, `^${tip}`].map((l) => `${l}\n`).join('')
+    })
+    const outside = new Set(missing.split('\n'))
+    return new Set(existing.filter((sha) => !outside.has(sha)))
+  }
+
   async isAncestor(ancestor: string, descendant: string): Promise<boolean> {
     const res = await this.run(['merge-base', '--is-ancestor', ancestor, descendant], {
       okCodes: [1, 128]

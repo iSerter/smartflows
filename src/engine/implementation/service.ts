@@ -1,0 +1,838 @@
+import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+import type { CliAgentRegistry } from '@iserter/cli-agents'
+import { createCredentialBridge } from '../../sandbox/authBridge'
+import type { SandboxRegistry } from '../../sandbox/registry'
+import { createSandboxedRegistry, type SandboxedProviderOptions } from '../../sandbox/sandboxedProvider'
+import { requireSandbox, type SandboxSelection } from '../../sandbox/select'
+import type { CredentialBridge, SandboxedProviderId } from '../../sandbox/types'
+import {
+  TaskGraphArtifactSchema,
+  type InFlightRunRecord,
+  type TaskManifest
+} from '../../schemas/artifacts'
+import { SandboxBackendSchema, type EffectiveSmartFlowsConfig, type SandboxBackend } from '../../schemas/config'
+import type {
+  CodeLedgerEntry,
+  DecisionRecord,
+  ImplementationRecordKind,
+  ImplementationRecordOf,
+  StopReason
+} from '../../schemas/implementation'
+import type { ImplementationEscalationWire } from '../../schemas/wireTypes'
+import { loadManifest } from '../locks'
+import type { SnapshotSource } from '../snapshots'
+import {
+  computeRepoId,
+  getSmartFlowsHomeDir,
+  readJsonFile,
+  sha256FileIfExists,
+  writeTextAtomic
+} from '../utils'
+import type { SmartFlowsLiveEvent } from '../workflows'
+import { hasLandedCode } from './artifactCommit'
+import { createBuilderInvoker } from './builder'
+import { auditTree } from './candidates'
+import { combineCheckCommands, createCheckRunner, resolveCheckTarget } from './checks'
+import { createReviewInvoker, isRestoredPath } from './codeReview'
+import type {
+  CheckOptions,
+  GateFailure,
+  GateOutcome,
+  ImplementationState,
+  ImplementOptions,
+  OnMilestone,
+  PhaseSessionOpener,
+  RunContext,
+  WorkItem
+} from './contracts'
+import { collectGitFacts } from './gitFacts'
+import { HardenedGit } from './gitPlumbing'
+import { createHookRunner, discoverHooks, type ImplementationHookRunner } from './hooks'
+import {
+  ensureIntegrationBranch,
+  resolveIntegrationTarget,
+  type IntegrationTarget
+} from './integrationBranch'
+import { createLander, recoverLandings } from './landing'
+import { ImplementRefusedError, findRedBaseline, requireApprovedGraph, runPreflight } from './preflight'
+import {
+  clearStopRequest,
+  loadImplementationRecords,
+  recordRelPath,
+  writeImplementationRecord,
+  type ImplementationRecords
+} from './records'
+import { renderImplementationMarkdown } from './render'
+import { createLandingQueue, runSchedule, selectTasks, type ScheduleResult } from './scheduler'
+import { createDependencySetup, type DependencySetup } from './setup'
+import { evaluateImplementationState } from './state'
+import { createTaskRunner } from './taskRunner'
+
+const MAX_RECORD_SUMMARIES = 200
+const MAX_SUMMARY_CHARS = 300
+const MAX_LEDGER_ENTRIES = 500
+/** Enough for parallel test runners, and a limit for a fork bomb. */
+const MAX_GUEST_PROCESSES = 1024
+const DEFAULT_DIFF_BYTES = 512 * 1024
+
+/** Everything one task's implementation commands work with. */
+export interface ImplementationEnv {
+  slug: string
+  taskDir: string
+  config: EffectiveSmartFlowsConfig
+  /** The user's repository. A GitHub task shares its object store and refs. */
+  repoRoot: string
+  /** The SmartFlows worktree of a GitHub task, or null for a local one. */
+  worktree: { branch: string; worktreeDir: string } | null
+  hostRegistry: CliAgentRegistry
+  sandbox: SandboxRegistry
+  credentialBridge?: CredentialBridge
+  homeDir?: string
+  lockDir?: string
+  workRootDir?: string
+  onEvent?: (event: SmartFlowsLiveEvent) => void
+}
+
+type StateEnv = Pick<ImplementationEnv, 'slug' | 'taskDir' | 'config' | 'repoRoot' | 'worktree'>
+
+// ── State ──────────────────────────────────────────────────────────────
+
+const RECORD_KINDS: ImplementationRecordKind[] = [
+  'run', 'run-end', 'build', 'check', 'review', 'ledger', 'landing', 'gate', 'escalation', 'decision'
+]
+
+function hasRecords(records: ImplementationRecords): boolean {
+  return records.corrupt.length > 0 || RECORD_KINDS.some((kind) => records[kind].length > 0)
+}
+
+function readGraph(taskDir: string, manifest: TaskManifest) {
+  if (!manifest.taskGraph) return null
+  try {
+    return readJsonFile(path.join(taskDir, manifest.taskGraph.path), TaskGraphArtifactSchema)
+  } catch {
+    // `implement` refuses with an explanation. The status page still has to open.
+    return null
+  }
+}
+
+/** Undefined for a task that is only planned, which then costs no git call. */
+export async function readImplementationState(
+  env: StateEnv,
+  manifest: TaskManifest,
+  leases: ReadonlyArray<Pick<InFlightRunRecord, 'command'>>
+): Promise<{ state: ImplementationState; records: ImplementationRecords } | undefined> {
+  const { taskDir, config } = env
+  const records = loadImplementationRecords(taskDir)
+  const started = hasRecords(records)
+  if (!started && !(config.implementation.enabled && manifest.taskGraph)) return undefined
+
+  const branch = records.run.at(-1)?.branch
+  const gitFacts = branch
+    ? await collectGitFacts({
+        git: await HardenedGit.open(env.repoRoot),
+        target: { branch, ref: `refs/heads/${branch}` },
+        records,
+        tasksDir: config.tasksDir
+      })
+    : null
+  const state = evaluateImplementationState({
+    graph: readGraph(taskDir, manifest),
+    graphSha256: manifest.taskGraph?.sha256 ?? null,
+    masterSha256: manifest.masterPlan
+      ? sha256FileIfExists(path.join(taskDir, manifest.masterPlan.path))
+      : null,
+    records,
+    gitFacts,
+    config: config.implementation,
+    leases
+  })
+  return { state, records }
+}
+
+/** Keeps `04-implementation.md` in step with the records. */
+async function writeSummary(
+  env: StateEnv,
+  leases: ReadonlyArray<Pick<InFlightRunRecord, 'command'>>
+): Promise<void> {
+  const current = await readImplementationState(env, loadManifest(env.taskDir), leases)
+  if (!current) return
+  writeTextAtomic(
+    path.join(env.taskDir, '04-implementation.md'),
+    renderImplementationMarkdown(current.state)
+  )
+}
+
+// ── Wiring ─────────────────────────────────────────────────────────────
+
+const homeOf = (env: ImplementationEnv): string => env.homeDir ?? getSmartFlowsHomeDir()
+
+function resolveTarget(env: ImplementationEnv, git: HardenedGit, records: ImplementationRecords) {
+  return resolveIntegrationTarget({
+    git,
+    slug: env.slug,
+    branchPrefix: env.config.implementation.integration.branchPrefix,
+    records,
+    worktree: env.worktree
+  })
+}
+
+function discover(env: ImplementationEnv, git: HardenedGit, treeSha: string) {
+  const home = homeOf(env)
+  const buildRoots = [path.join(home, 'worktrees'), path.join(home, 'work')]
+  if (env.workRootDir) buildRoots.push(env.workRootDir)
+  return discoverHooks({ git, treeSha, buildRoots })
+}
+
+function parseBackend(value: string | undefined): SandboxBackend | undefined {
+  if (value === undefined) return undefined
+  const parsed = SandboxBackendSchema.safeParse(value)
+  if (!parsed.success) {
+    throw new ImplementRefusedError(
+      `Unknown sandbox backend '${value}'. Use one of: ${SandboxBackendSchema.options.join(', ')}.`
+    )
+  }
+  return parsed.data
+}
+
+function createOpener(
+  env: ImplementationEnv,
+  selection: SandboxSelection,
+  runId: () => string
+): PhaseSessionOpener {
+  const { cpus, memoryMb, image } = env.config.implementation.sandbox
+  return (request, signal) =>
+    env.sandbox.open(
+      selection,
+      {
+        ...request,
+        runId: runId(),
+        sessionId: randomUUID(),
+        resources: { cpus, memoryMb, pids: MAX_GUEST_PROCESSES },
+        image
+      },
+      { signal }
+    )
+}
+
+function createSetup(params: {
+  env: ImplementationEnv
+  git: HardenedGit
+  target: Pick<IntegrationTarget, 'baseSha' | 'ref'>
+  selection: Extract<SandboxSelection, { ok: true }>
+  openSession: PhaseSessionOpener
+  scopeId: string
+}): DependencySetup {
+  const { env, git, target, selection } = params
+  return createDependencySetup({
+    git,
+    config: env.config.implementation,
+    environment: {
+      driverId: selection.driverId,
+      imageDigest: selection.readiness.imageDigest ?? null,
+      architecture: selection.readiness.architecture ?? process.arch
+    },
+    openSession: params.openSession,
+    trustedTreeShas: async () => {
+      const tip = await git.resolveCommit(target.ref)
+      const commits = tip ? [target.baseSha, tip] : [target.baseSha]
+      return Promise.all(commits.map((sha) => git.treeOf(sha)))
+    },
+    scope: { slug: env.slug, scopeId: params.scopeId },
+    cacheRootDir: path.join(homeOf(env), 'cache', 'dependencies'),
+    workRootDir: env.workRootDir
+  })
+}
+
+const prePushStateDir = (env: ImplementationEnv, git: HardenedGit): string =>
+  path.join(homeOf(env), 'pre-push', computeRepoId(git.repoRoot))
+
+/** Agent registries whose CLIs only ever run inside the sandbox. */
+function createRegistries(env: ImplementationEnv, onTeardownError: (err: unknown) => void) {
+  const detectionModels: Partial<Record<SandboxedProviderId, string>> = {}
+  for (const { provider, model } of Object.values(env.config.agents)) {
+    if (provider !== 'fake') detectionModels[provider] ??= model
+  }
+  const shared = {
+    hostRegistry: env.hostRegistry,
+    bridge: env.credentialBridge ?? createCredentialBridge(),
+    detectionModels,
+    onTeardownError
+  }
+  type Open = SandboxedProviderOptions['openSession']
+  return {
+    build: (openSession: Open) => createSandboxedRegistry({ ...shared, openSession }),
+    review: (openSession: Open) =>
+      createSandboxedRegistry({ ...shared, openSession, phase: 'review' })
+  }
+}
+
+const detectionOnly: SandboxedProviderOptions['openSession'] = () =>
+  Promise.reject(new Error('A login check cannot open a sandbox'))
+
+// ── implement ──────────────────────────────────────────────────────────
+
+export interface ImplementResult extends Pick<ScheduleResult, 'outcome' | 'reasons' | 'escalations' | 'warnings'> {
+  /** Null when nothing was started, for example because the sandbox is unavailable. */
+  runId: string | null
+  branch: string | null
+  baseSha: string | null
+  tipSha: string | null
+  unsandboxed: boolean
+}
+
+export interface ImplementHost {
+  leaseRunId: string
+  signal: AbortSignal
+  onMilestone?: OnMilestone
+}
+
+const toReason = (failure: GateFailure): StopReason => ({
+  reason: failure.reason,
+  message: failure.message,
+  evidencePaths: failure.evidencePaths
+})
+
+/** Runs under a live `implement` lease that the caller holds. */
+export async function implementTask(
+  env: ImplementationEnv,
+  options: Omit<ImplementOptions, 'slug'>,
+  host: ImplementHost
+): Promise<ImplementResult> {
+  const { slug, taskDir, config } = env
+  const { tasksDir, implementation } = config
+  const { signal } = host
+  const { wave, taskId, fresh, note } = options
+  if (fresh && taskId === undefined) {
+    throw new ImplementRefusedError('A fresh build needs a task ID, such as `--task T03 --fresh`.')
+  }
+  const sandboxOverride = parseBackend(options.sandbox)
+  if (options.builder !== undefined && !config.agents[options.builder]) {
+    throw new ImplementRefusedError(`Unknown agent '${options.builder}'.`)
+  }
+  // A request made before this command started was meant for an earlier one.
+  clearStopRequest(taskDir)
+
+  const approved = requireApprovedGraph(taskDir, config)
+  const git = await HardenedGit.open(env.repoRoot)
+  const warnings: string[] = []
+  let target: IntegrationTarget | null = null
+  let selection: Extract<SandboxSelection, { ok: true }> | null = null
+  const finish = (
+    result: Pick<ImplementResult, 'outcome'> & Partial<ImplementResult>
+  ): ImplementResult => ({
+    runId: null,
+    reasons: [],
+    escalations: [],
+    branch: target?.branch ?? null,
+    baseSha: target?.baseSha ?? null,
+    tipSha: target?.tipSha ?? null,
+    unsandboxed: selection?.unsandboxed ?? false,
+    ...result,
+    warnings: [...new Set([...warnings, ...(result.warnings ?? [])])]
+  })
+
+  const resolved = await resolveTarget(env, git, loadImplementationRecords(taskDir))
+  if (!resolved.ok) return finish({ outcome: 'paused', reasons: [toReason(resolved)] })
+  target = resolved.target
+  if (target.tipSha) {
+    const recovery = await recoverLandings({
+      git, taskDir, tasksDir, target, slug, graph: approved.graph, signal
+    })
+    warnings.push(...recovery.warnings)
+  }
+
+  const records = loadImplementationRecords(taskDir)
+  const gitFacts = await collectGitFacts({ git, target, records, tasksDir })
+  const state = evaluateImplementationState({
+    ...approved,
+    records,
+    gitFacts,
+    config: implementation,
+    leases: []
+  })
+  if (state.openEscalations.length > 0) {
+    const open = new Set(state.openEscalations.map((e) => e.id))
+    return finish({
+      outcome: 'escalated',
+      escalations: records.escalation.filter((e) => open.has(e.id))
+    })
+  }
+  if (state.readyToMerge && wave === undefined && taskId === undefined) {
+    return finish({ outcome: 'ready-to-merge' })
+  }
+  const tasks = selectTasks(approved.graph.tasks, state, { wave, taskId })
+
+  const registries = createRegistries(env, (err) => {
+    warnings.push(`A sandbox could not be removed: ${err instanceof Error ? err.message : String(err)}`)
+  })
+  const startTipSha = target.tipSha ?? target.baseSha
+  const preflight = await runPreflight({
+    git,
+    config,
+    graph: approved.graph,
+    tasks,
+    sandbox: env.sandbox,
+    sandboxOverride,
+    builderOverride: options.builder,
+    detect: {
+      build: () => registries.build(detectionOnly).detectAll(),
+      review: () => registries.review(detectionOnly).detectAll()
+    },
+    tipSha: startTipSha
+  })
+  if (!preflight.ok) return finish({ outcome: 'paused', reasons: [toReason(preflight)] })
+  selection = preflight.selection
+  warnings.push(...preflight.warnings)
+  const discovery = await discover(env, git, await git.treeOf(startTipSha))
+  if (signal.aborted) return finish({ outcome: 'cancelled' })
+
+  const { record: run } = await writeImplementationRecord(taskDir, 'run', {
+    mode: target.mode,
+    baseSha: target.baseSha,
+    startTipSha,
+    branch: target.branch,
+    backend: selection.driverId,
+    imageDigest: selection.readiness.imageDigest ?? null,
+    graphSha256: approved.graphSha256,
+    masterSha256: approved.masterSha256,
+    configHash: approved.configHash,
+    selection: {
+      ...(wave === undefined ? {} : { wave }),
+      ...(taskId === undefined ? {} : { taskId })
+    },
+    ...(selection.unsandboxed ? { unsandboxed: true as const } : {})
+  })
+  const ensured = await ensureIntegrationBranch(git, target)
+  if (!ensured.ok) {
+    const reasons = [toReason(ensured)]
+    await writeImplementationRecord(taskDir, 'run-end', {
+      runId: run.id, outcome: 'paused', reasons, tipSha: null
+    })
+    return finish({ outcome: 'paused', runId: run.id, reasons })
+  }
+
+  const ctx: RunContext = {
+    slug, runId: run.id, ...approved, baseSha: target.baseSha, branch: target.branch, signal
+  }
+  const emitProgress = (reason: string): void =>
+    env.onEvent?.({ type: 'implementation-updated', taskSlug: slug, reason })
+  const onEvent = (event: SmartFlowsLiveEvent): void => {
+    env.onEvent?.(event)
+    if (event.type === 'agent-run-finished') emitProgress('agent-run-finished')
+  }
+
+  const openSession = createOpener(env, selection, () => run.id)
+  const setupFor = (scopeId: string) =>
+    createSetup({ env, git, target: target!, selection: selection!, openSession, scopeId })
+  const agents = { git, taskDir, config, openSession, onEvent, lockDir: env.lockDir, workRootDir: env.workRootDir }
+  const checksWith = (setup: DependencySetup) =>
+    createCheckRunner({
+      taskDir,
+      git,
+      sandbox: implementation.sandbox,
+      openSession,
+      provisionDependencies: setup.provision,
+      workRootDir: env.workRootDir
+    })
+  const { trackedHooksDir } = discovery
+  const reviewer = createReviewInvoker({
+    ...agents, trackedHooksDir, createRegistry: registries.review
+  })
+  const lander = createLandingQueue(
+    createLander({
+      git, taskDir, tasksDir, target, keyFiles: implementation.setup.cacheKeyFiles
+    })
+  )
+  const runnerFor = (item: WorkItem) => {
+    const setup = setupFor(item.scopeId)
+    return createTaskRunner({
+      git,
+      taskDir,
+      config,
+      target: target!,
+      trackedHooksDir,
+      builder: createBuilderInvoker({
+        ...agents,
+        createRegistry: registries.build,
+        provisionDependencies: setup.provision
+      }),
+      setup,
+      hooks: createHookRunner({
+        git,
+        discovery,
+        sandbox: implementation.sandbox,
+        openSession,
+        provisionDependencies: setup.provision,
+        workRootDir: env.workRootDir,
+        stateDir: prePushStateDir(env, git)
+      }),
+      checks: checksWith(setup),
+      reviewer,
+      lander
+    })
+  }
+
+  emitProgress('started')
+  const result = await runSchedule({
+    git,
+    taskDir,
+    config,
+    target,
+    ctx,
+    selection: { wave, taskId },
+    checks: checksWith(setupFor('integration')),
+    reviewer,
+    runnerFor,
+    fresh,
+    note,
+    builderOverride: options.builder,
+    leaseRunId: host.leaseRunId,
+    onMilestone: async (event) => {
+      // Before the handler, which may commit the task directory.
+      const running = event.kind === 'wave-complete' ? [{ command: 'implement' as const }] : []
+      await writeSummary(env, running)
+      await host.onMilestone?.(event)
+    },
+    onProgress: () => emitProgress('progress')
+  })
+  await writeSummary(env, [])
+  return finish({ ...result, runId: run.id })
+}
+
+// ── check ──────────────────────────────────────────────────────────────
+
+export interface CheckResult {
+  passed: boolean
+  scopeId: string
+  /** Which files were checked. */
+  source: 'integration-tip' | 'checkpoint'
+  treeSha: string
+  commands: string[]
+  /** Relative to `data/04-implementation/`. Null when the sandbox was unavailable. */
+  recordPath: string | null
+  /** Why it did not pass. */
+  message: string | null
+}
+
+/** Runs the deterministic checks. Uses no AI, repairs nothing and lands nothing. */
+export async function checkTask(
+  env: ImplementationEnv,
+  options: Omit<CheckOptions, 'slug'>,
+  signal: AbortSignal
+): Promise<CheckResult> {
+  const { slug, taskDir, config } = env
+  const { wave, taskId } = options
+  if (wave !== undefined && taskId !== undefined) {
+    throw new ImplementRefusedError('Check either a task or a wave, not both.')
+  }
+  const sandboxOverride = parseBackend(options.sandbox)
+  const approved = requireApprovedGraph(taskDir, config)
+  const { tasks } = approved.graph
+  const node = tasks.find((t) => t.id === taskId)
+  if (taskId !== undefined && !node) throw new ImplementRefusedError(`Unknown task '${taskId}'.`)
+  if (wave !== undefined && !tasks.some((t) => t.wave === wave)) {
+    throw new ImplementRefusedError(`There is no wave ${wave}.`)
+  }
+
+  const git = await HardenedGit.open(env.repoRoot)
+  const records = loadImplementationRecords(taskDir)
+  const resolved = await resolveTarget(env, git, records)
+  if (!resolved.ok) throw new ImplementRefusedError(resolved.message)
+  const { target } = resolved
+  if (records.run.length === 0) {
+    throw new ImplementRefusedError(`Nothing was built yet. Run: smartflows implement ${slug}`)
+  }
+  const gitFacts = await collectGitFacts({ git, target, records, tasksDir: config.tasksDir })
+  const state = evaluateImplementationState({
+    ...approved, records, gitFacts, config: config.implementation, leases: []
+  })
+  const scopeId = taskId ?? `W${wave ?? state.currentWave ?? state.waves.at(-1)!.wave}`
+  const checked = await resolveCheckTarget({
+    git, scopeId, landed: !node || state.landedTaskIds.includes(node.id), records, gitFacts
+  })
+  if (!checked.ok) throw new ImplementRefusedError(checked.message)
+
+  const { checks, sandbox } = config.implementation
+  const commands = combineCheckCommands(checks, node?.verifyCommands ?? [])
+  const { build, source, treeSha, codeTreeSha } = checked
+  const done = (rest: Pick<CheckResult, 'passed' | 'recordPath' | 'message'>): CheckResult => ({
+    scopeId, source, treeSha, commands, ...rest
+  })
+  const { trackedHooksDir } = await discover(env, git, treeSha)
+  const audit =
+    node && build
+      ? await auditTree({
+          git,
+          taskDir,
+          item: { scopeId, ownedPaths: node.ownedPaths },
+          config,
+          trackedHooksDir,
+          baseTreeSha: build.baseTreeSha,
+          treeSha
+        })
+      : null
+
+  const selection = await env.sandbox.select({ config: sandbox, override: sandboxOverride })
+  if (!selection.ok) {
+    const message = `${selection.detail} ${selection.remediation}`
+    return done({ passed: false, recordPath: null, message })
+  }
+  const openSession = createOpener(env, selection, () => 'check')
+  const setup = createSetup({ env, git, target, selection, openSession, scopeId })
+  const outcome = await createCheckRunner({
+    taskDir,
+    git,
+    sandbox,
+    openSession,
+    provisionDependencies: setup.provision,
+    workRootDir: env.workRootDir
+  }).run({
+    ctx: { slug, runId: 'check', ...approved, baseSha: target.baseSha, branch: target.branch, signal },
+    scopeId,
+    kind: 'manual',
+    ...(build ? { buildId: build.id } : {}),
+    treeSha,
+    codeTreeSha,
+    commands,
+    audit,
+    signal
+  })
+  await writeSummary(env, [])
+  if (!outcome.ok) {
+    return done({ passed: false, recordPath: outcome.evidencePaths[0] ?? null, message: outcome.message })
+  }
+  const blocked = audit && !audit.ok ? (audit.repairMessage ?? `The audit failed: ${audit.reason}`) : null
+  return done({ passed: !blocked, recordPath: outcome.recordPath, message: blocked })
+}
+
+// ── Human decisions ────────────────────────────────────────────────────
+
+/** Accepts that a task changes protected files. Without `paths`, all that are waiting. */
+export async function acknowledgeProtectedPaths(
+  env: StateEnv,
+  input: { taskId: string; paths?: string[]; by: string }
+): Promise<DecisionRecord> {
+  const current = await readImplementationState(env, loadManifest(env.taskDir), [])
+  const task = current?.state.tasks.find((t) => t.taskId === input.taskId)
+  if (!task) throw new ImplementRefusedError(`Unknown task '${input.taskId}'.`)
+  const waiting = task.unacknowledgedProtectedPaths
+  const paths = input.paths ?? waiting
+  if (waiting.length === 0) {
+    throw new ImplementRefusedError(`${input.taskId} has no protected paths waiting for you.`)
+  }
+  const unknown = paths.filter((p) => !waiting.includes(p))
+  if (paths.length === 0 || unknown.length > 0) {
+    throw new ImplementRefusedError(
+      `Only these paths of ${input.taskId} are waiting: ${waiting.join(', ')}${unknown.length > 0 ? `. Not among them: ${unknown.join(', ')}` : ''}`
+    )
+  }
+  const { record } = await writeImplementationRecord(env.taskDir, 'decision', {
+    kind: 'ack-protected-paths', by: input.by, taskId: input.taskId, paths: [...new Set(paths)]
+  })
+  return record
+}
+
+/** Accepts that the checks already failed before any task ran. */
+export async function acknowledgeBaseline(
+  env: Pick<StateEnv, 'taskDir'>,
+  by: string
+): Promise<DecisionRecord> {
+  const red = findRedBaseline(loadImplementationRecords(env.taskDir))
+  if (!red) throw new ImplementRefusedError('There is no failed baseline check to acknowledge.')
+  const { record } = await writeImplementationRecord(env.taskDir, 'decision', {
+    kind: 'ack-baseline', by, ...red
+  })
+  return record
+}
+
+// ── Reads ──────────────────────────────────────────────────────────────
+
+export interface ImplementationRecordSummary {
+  kind: ImplementationRecordKind
+  id: string
+  scopeId?: string
+  /** Relative to `data/04-implementation/`. */
+  path: string
+  summary: string
+}
+
+export interface ImplementationDetail {
+  /** Null until implementation records exist. */
+  state: ImplementationState | null
+  /** Oldest first, limited to the newest 200. */
+  records: ImplementationRecordSummary[]
+  /** Newest answer to each finding. */
+  ledgerEntries: Array<CodeLedgerEntry & { scopeId: string }>
+  openEscalations: ImplementationEscalationWire[]
+}
+
+const verdict = (ok: boolean): string => (ok ? 'passed' : 'failed')
+const SUMMARIES: { [K in ImplementationRecordKind]: (r: ImplementationRecordOf<K>) => string } = {
+  run: (r) => `${r.backend} run on ${r.branch}`,
+  'run-end': (r) => [r.outcome, ...r.reasons.map((x) => x.message)].join(': '),
+  build: (r) => `${r.cause} by ${r.agentId}: ${r.report?.summary ?? r.errorMessage ?? r.status}`,
+  check: (r) =>
+    `${r.kind} ${verdict(r.passed)}, ${r.results.filter((x) => x.status === 'passed').length} of ${r.results.length} commands`,
+  review: (r) => `${r.passId} by ${r.reviewerAgentId}, ${r.approved ? 'approved' : 'changes requested'}: ${r.summary}`,
+  ledger: (r) => `${r.entries.length} answered finding(s) for ${r.buildId}`,
+  landing: (r) => `${r.buildId} landed as ${r.commitSha.slice(0, 12)}${r.rebased ? ' after a rebase' : ''}`,
+  gate: (r) => `${r.final ? 'final gate' : 'wave gate'} ${verdict(r.passed)} at ${r.tipSha.slice(0, 12)}`,
+  escalation: (r) => r.evidence,
+  decision: (r) => (r.kind === 'dismiss-escalation' ? `${r.kind} ${r.escalationId}: ${r.rationale}` : r.kind)
+}
+
+function summarize<K extends ImplementationRecordKind>(
+  kind: K,
+  record: ImplementationRecordOf<K>
+): ImplementationRecordSummary {
+  const text = SUMMARIES[kind](record).replace(/\s+/g, ' ').trim()
+  return {
+    kind,
+    id: record.id,
+    ...('scopeId' in record ? { scopeId: record.scopeId } : {}),
+    path: recordRelPath(kind, record),
+    summary: text.length > MAX_SUMMARY_CHARS ? `${text.slice(0, MAX_SUMMARY_CHARS - 1)}…` : text
+  }
+}
+
+export function describeRecords(
+  current: { state: ImplementationState; records: ImplementationRecords } | undefined
+): ImplementationDetail {
+  if (!current || !hasRecords(current.records)) {
+    return { state: null, records: [], ledgerEntries: [], openEscalations: [] }
+  }
+  const { state, records } = current
+  const summaries = RECORD_KINDS.flatMap((kind) =>
+    records[kind].map((r) => ({ at: r.createdAt, summary: summarize(kind, r as never) }))
+  )
+  summaries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+  const answers = new Map<string, CodeLedgerEntry & { scopeId: string }>()
+  for (const { scopeId, entries } of records.ledger) {
+    for (const entry of entries) {
+      const key = `${scopeId}/${entry.sourceId}/${entry.findingId}`
+      answers.delete(key)
+      answers.set(key, { ...entry, scopeId })
+    }
+  }
+  return {
+    state,
+    records: summaries.slice(-MAX_RECORD_SUMMARIES).map((s) => s.summary),
+    ledgerEntries: [...answers.values()].slice(-MAX_LEDGER_ENTRIES),
+    openEscalations: state.openEscalations
+  }
+}
+
+export interface ImplementationDiff {
+  taskId: string
+  diff: string
+  /** True when the diff was cut at the size cap. */
+  truncated: boolean
+}
+
+/** What a task changed: its landed commit, or else its latest build. */
+export async function readImplementationDiff(
+  env: StateEnv,
+  taskId: string,
+  maxBytes = DEFAULT_DIFF_BYTES
+): Promise<ImplementationDiff> {
+  const current = await readImplementationState(env, loadManifest(env.taskDir), [])
+  const task = current?.state.tasks.find((t) => t.taskId === taskId)
+  if (!current || !task) throw new ImplementRefusedError(`Unknown task '${taskId}'.`)
+  const git = await HardenedGit.open(env.repoRoot)
+  const landing = current.records.landing.findLast(
+    (l) => l.scopeId === taskId && l.commitSha === task.landedCommitSha
+  )
+  const builds = current.records.build.filter((b) => b.scopeId === taskId)
+  const build = builds.findLast((b) => b.status === 'completed') ?? builds.at(-1)
+  const trees = landing
+    ? [await git.treeOf(landing.parentSha), await git.treeOf(landing.commitSha)]
+    : build && [build.baseTreeSha, build.treeSha]
+  if (!trees) return { taskId, diff: '', truncated: false }
+  const { text, truncated } = await git.patchText(trees[0]!, trees[1]!, maxBytes)
+  return { taskId, diff: text, truncated }
+}
+
+// ── Planning after code has landed ─────────────────────────────────────
+
+/**
+ * Where planners have to read the code from once built work exists. The checkout does not
+ * contain it, and in a GitHub worktree ordinary git commands could run it.
+ */
+export async function findPlanningSource(env: ImplementationEnv): Promise<SnapshotSource | undefined> {
+  const records = loadImplementationRecords(env.taskDir)
+  const run = records.run.at(-1)
+  if (!run) return undefined
+  const git = await HardenedGit.open(env.repoRoot)
+  const ref = `refs/heads/${run.branch}`
+  if (!(await hasLandedCode({ git, taskDir: env.taskDir, ref }))) return undefined
+  const tip = await git.resolveCommit(ref)
+  // The branch may be gone after the merge, and HEAD then has the code.
+  if (!tip) return undefined
+  const { trackedHooksDir } = await discover(env, git, await git.treeOf(run.baseSha))
+  return {
+    commit: tip,
+    restoreFrom: run.baseSha,
+    matches: (filePath) => isRestoredPath(filePath, trackedHooksDir)
+  }
+}
+
+/** Task IDs an amended split must leave alone. Finishes interrupted landings first. */
+export async function collectLandedTaskIds(env: ImplementationEnv): Promise<Set<string>> {
+  const { taskDir, config, slug } = env
+  const manifest = loadManifest(taskDir)
+  const graph = readGraph(taskDir, manifest)
+  const records = loadImplementationRecords(taskDir)
+  if (!graph || records.run.length === 0) return new Set()
+  const git = await HardenedGit.open(env.repoRoot)
+  const resolved = await resolveTarget(env, git, records)
+  if (!resolved.ok) throw new ImplementRefusedError(resolved.message)
+  await recoverLandings({
+    git, taskDir, tasksDir: config.tasksDir, target: resolved.target, slug, graph
+  })
+  const current = await readImplementationState(env, manifest, [])
+  return new Set(current?.state.landedTaskIds)
+}
+
+// ── Artifact commits ───────────────────────────────────────────────────
+
+export interface ArtifactGates {
+  git: HardenedGit
+  target: IntegrationTarget
+  hooks: ImplementationHookRunner
+}
+
+/**
+ * What GitHub sync needs to commit and push a task branch that holds built code. The
+ * sandbox is only selected when a hook has to run, and a failure there rejects.
+ */
+export async function openArtifactGates(env: ImplementationEnv): Promise<GateOutcome<ArtifactGates>> {
+  const { config, taskDir } = env
+  const git = await HardenedGit.open(env.repoRoot)
+  const resolved = await resolveTarget(env, git, loadImplementationRecords(taskDir))
+  if (!resolved.ok) return resolved
+  const { target } = resolved
+  const discovery = await discover(env, git, await git.treeOf(target.tipSha ?? target.baseSha))
+
+  let prepared: Promise<{ openSession: PhaseSessionOpener; setup: DependencySetup }> | undefined
+  const prepare = () =>
+    (prepared ??= (async () => {
+      const selection = await env.sandbox.select({ config: config.implementation.sandbox })
+      const usable = requireSandbox(selection)
+      const openSession = createOpener(env, usable, () => 'artifacts')
+      const setup = createSetup({
+        env, git, target, selection: usable, openSession, scopeId: 'artifacts'
+      })
+      return { openSession, setup }
+    })())
+  const hooks = createHookRunner({
+    git,
+    discovery,
+    sandbox: config.implementation.sandbox,
+    openSession: async (request, signal) => (await prepare()).openSession(request, signal),
+    provisionDependencies: async (input) => (await prepare()).setup.provision(input),
+    workRootDir: env.workRootDir,
+    stateDir: prePushStateDir(env, git)
+  })
+  return { ok: true, git, target, hooks }
+}
