@@ -137,12 +137,7 @@ describe('parseConfigIssues', () => {
     throw new Error('expected a failure')
   }
 
-  it('reads the messages of real schema and reference errors', () => {
-    const schema = messageOf(() =>
-      RawSmartFlowsConfigSchema.parse({ implementation: { sandbox: { cpus: 0 } } })
-    )
-    expect(parseConfigIssues(schema).map((i) => i.path)).toEqual(['implementation.sandbox.cpus'])
-
+  it('reads the message of a real reference error', () => {
     const reference = messageOf(() =>
       resolveEffectiveConfig(
         RawSmartFlowsConfigSchema.parse({

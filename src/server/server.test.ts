@@ -633,5 +633,16 @@ describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) 
     expect(body.issues).toEqual([{ path: 'implementation.enabled', message: expect.any(String) }])
     expect(body.error).toContain('implementation.enabled: ')
     expect(fs.existsSync(path.join(repoRoot, 'smartflows.json'))).toBe(false)
+
+    fs.writeFileSync(path.join(repoRoot, 'smartflows.json'), '{"version":1,"outdated":{}}')
+    const read = await app.request('http://127.0.0.1:4317/api/config', {
+      headers: { Host: '127.0.0.1:4317', 'X-SmartFlows-Token': bootstrapToken }
+    })
+    expect(read.status).toBe(400)
+    expect(await read.json()).toEqual({
+      ok: false,
+      error: "Invalid configuration: Unrecognized key(s) in object: 'outdated'",
+      issues: [{ path: '', message: "Unrecognized key(s) in object: 'outdated'" }]
+    })
   })
 })

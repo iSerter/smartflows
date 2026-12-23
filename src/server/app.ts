@@ -4,9 +4,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { serve } from '@hono/node-server'
 import type { CliAgentRegistry, CliEvent } from '@iserter/cli-agents'
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
-import { ZodError } from 'zod'
 import {
   ConfigValidationError,
   loadProjectConfig,
@@ -51,8 +50,9 @@ import { registerGithubRoutes } from './githubRoutes'
 import {
   collectPreviewNotes,
   loadImplementationPreview,
-  registerImplementationRoutes,
-  toIssues
+  parseRequest,
+  PreviewRequestSchema,
+  registerImplementationRoutes
 } from './implementationRoutes'
 import { ProjectsRegistry } from './projectsRegistry'
 import {
@@ -419,6 +419,16 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     }
   })
 
+  const configError = (c: Context, err: unknown): Response =>
+    c.json(
+      {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        ...(err instanceof ConfigValidationError ? { issues: err.issues } : {})
+      },
+      400
+    )
+
   app.get('/api/config', (c) => {
     try {
       const { engine, projectId } = getEngineForProject(c.req.query('projectId'))
@@ -431,8 +441,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         raw: loaded.raw,
         effective: loaded.effective
       })
-    } catch (err: any) {
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    } catch (err) {
+      return configError(c, err)
     }
   })
 
@@ -454,19 +464,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         raw: reloaded.raw,
         effective: saved.effective
       })
-    } catch (thrown: any) {
-      const err = thrown instanceof ZodError ? new ConfigValidationError(toIssues(thrown)) : thrown
-      if (err instanceof ConfigValidationError) {
-        return c.json(
-          {
-            ok: false,
-            error: err.message,
-            issues: err.issues
-          },
-          400
-        )
-      }
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    } catch (err) {
+      return configError(c, err)
     }
   })
 
@@ -720,15 +719,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
 
   app.post('/api/tasks/:slug/preview', async (c) => {
     try {
-      const body = (await c.req.json()) as {
-        projectId?: string
-        action: 'plan' | 'suggest' | 'review' | 'master' | 'split' | 'implement' | 'check'
-        agents?: string[]
-        reviewsPerPlan?: number | 'all-peers'
-        autoReview?: boolean
-        preset?: PresetName
-        skipInitialSynthesis?: boolean
-      }
+      const body = parseRequest(PreviewRequestSchema, await c.req.json())
       const { engine } = getEngineForProject(body.projectId)
       const config = body.preset
         ? resolveEffectiveConfig({ ...loadProjectConfig(engine.repoRoot).raw, preset: body.preset })
@@ -741,7 +732,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
               slug: c.req.param('slug'),
               action,
               config,
-              body
+              options: { wave: body.wave, taskId: body.taskId, builder: body.builder }
             })
           : {}
       const preview = previewBatchCost({

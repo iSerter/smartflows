@@ -21,8 +21,10 @@ import type { ReviewPassConfig } from '../schemas/config'
 import { resolveEffectiveConfig } from '../schemas/presets'
 import {
   collectAlertsForProject,
+  loadProjectConfig,
   previewBatchCost,
   runDoctor,
+  saveProjectConfig,
   type SandboxProbeOptions
 } from './configLoader'
 
@@ -519,5 +521,39 @@ describe('previewBatchCost for implementation', () => {
       [undefined, undefined, 3],
       [undefined, undefined, 1]
     ])
+  })
+})
+
+describe('config errors', () => {
+  const errorOf = (config: object): string => {
+    fs.writeFileSync(path.join(repoRoot, 'smartflows.json'), JSON.stringify(config))
+    const messages = [() => loadProjectConfig(repoRoot), () => saveProjectConfig(repoRoot, config)].map((run) => {
+      try {
+        run()
+      } catch (err) {
+        return (err as Error).message
+      }
+      throw new Error('expected a failure')
+    })
+    expect(messages[0]).toBe(messages[1])
+    return messages[0]!
+  }
+
+  it('names an unknown key at every level in plain text', () => {
+    const agent = { provider: 'codex', model: 'm', family: 'openai', modle: 'x' }
+    expect(errorOf({ planning: { sugestions: {} } })).toBe(
+      "Invalid configuration: planning: Unrecognized key(s) in object: 'sugestions'"
+    )
+    expect(errorOf({ crossReview: {} })).toBe(
+      "Invalid configuration: Unrecognized key(s) in object: 'crossReview'"
+    )
+    expect(errorOf({ agents: { codex: agent } })).toBe(
+      "Invalid configuration: agents.codex: Unrecognized key(s) in object: 'modle'"
+    )
+  })
+
+  it('loads the config of this repository', () => {
+    const own = path.resolve(import.meta.dirname, '../..')
+    expect(loadProjectConfig(own)).toMatchObject({ existsOnDisk: true, raw: { version: 1 } })
   })
 })

@@ -33,7 +33,7 @@ export const AgentConfigSchema = z.object({
   family: ModelFamilySchema,
   effort: EffortSchema.default('medium'),
   requireSubscriptionAuth: z.boolean().default(true)
-})
+}).strict()
 export type AgentConfig = z.infer<typeof AgentConfigSchema>
 
 export const ReviewersSelectorSchema = z.union([
@@ -48,7 +48,7 @@ export const ReviewPassConfigSchema = z.object({
   reviewers: ReviewersSelectorSchema,
   count: z.number().int().min(1).optional(),
   defaultReviseRounds: z.number().int().min(0)
-})
+}).strict()
 export type ReviewPassConfig = z.infer<typeof ReviewPassConfigSchema>
 
 /** Forward-ordered implementation factory slots (Phase 3). */
@@ -70,7 +70,7 @@ export const ImplementationBuilderSchema = z.object({
   /** Keys are task IDs, values are agent IDs. */
   perTask: z.record(z.string().min(1), z.string().min(1)).default({}),
   autoRepairRounds: z.number().int().min(0).default(2)
-})
+}).strict()
 export type ImplementationBuilderConfig = z.infer<typeof ImplementationBuilderSchema>
 
 export const ImplementationSetupSchema = z.object({
@@ -78,7 +78,7 @@ export const ImplementationSetupSchema = z.object({
   cacheKeyFiles: z.array(z.string().min(1)).default(['package.json', 'pnpm-lock.yaml']),
   cachePaths: z.array(z.string().min(1)).default(['node_modules']),
   lockfileCmd: z.string().min(1).nullable().default(null)
-})
+}).strict()
 export type ImplementationSetupConfig = z.infer<typeof ImplementationSetupSchema>
 
 export const ImplementationSandboxSchema = z.object({
@@ -91,7 +91,7 @@ export const ImplementationSandboxSchema = z.object({
   setupAllowedHosts: z.array(z.string().min(1)).default(['registry.npmjs.org']),
   hookAllowedHosts: z.array(z.string().min(1)).default([]),
   allowUnsafeLocal: z.boolean().default(false)
-})
+}).strict()
 export type ImplementationSandboxConfig = z.infer<typeof ImplementationSandboxSchema>
 
 export const ImplementationIntegrationSchema = z.object({
@@ -100,7 +100,7 @@ export const ImplementationIntegrationSchema = z.object({
     .array(z.string().min(1))
     .default(['package.json', '**/package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock']),
   reviewWaves: z.enum(['every', 'final']).default('every')
-})
+}).strict()
 export type ImplementationIntegrationConfig = z.infer<typeof ImplementationIntegrationSchema>
 
 export const ImplementationConfigSchema = z.object({
@@ -113,7 +113,7 @@ export const ImplementationConfigSchema = z.object({
   integrationReviewPasses: z.array(ReviewPassConfigSchema),
   sandbox: ImplementationSandboxSchema,
   integration: ImplementationIntegrationSchema
-})
+}).strict()
 export type ImplementationConfig = z.infer<typeof ImplementationConfigSchema>
 
 /**
@@ -126,18 +126,18 @@ export type RawImplementationConfig = z.infer<typeof RawImplementationConfigSche
 export const ClarifySlotSchema = z.object({
   enabled: z.boolean(),
   agent: z.string().min(1)
-})
+}).strict()
 
 export const SuggestionsSlotSchema = z.object({
   agents: z.array(z.string().min(1)).min(1),
   blind: z.boolean().default(true)
-})
+}).strict()
 
 export const CrossReviewSlotSchema = z.object({
   reviewsPerSuggestion: z.union([z.number().int().min(0), z.literal('all-peers')]),
   policy: z.enum(['different-family', 'all-peers']).default('different-family'),
   rubric: z.string().min(1).default('builtin:cross-review')
-})
+}).strict()
 
 /** Soft number of tasks to aim for in a split. Exceeding it never fails anything. */
 export const TargetTasksSchema = z
@@ -145,6 +145,7 @@ export const TargetTasksSchema = z
     min: z.number().int().min(1),
     max: z.number().int().min(1)
   })
+  .strict()
   .refine((t) => t.min <= t.max, {
     message: 'max must be greater than or equal to min',
     path: ['max']
@@ -156,7 +157,7 @@ export const SynthesisSlotSchema = z.object({
   allowAutoApproveForSplit: z.boolean().default(false),
   maxAutoRevisionsPerInvocation: z.number().int().min(0).optional(),
   targetTasks: TargetTasksSchema.default(() => ({ ...DEFAULT_TARGET_TASKS }))
-})
+}).strict()
 
 export const PlanningConfigPartialSchema = z.object({
   clarify: ClarifySlotSchema.optional(),
@@ -164,7 +165,7 @@ export const PlanningConfigPartialSchema = z.object({
   crossReview: CrossReviewSlotSchema.optional(),
   synthesis: SynthesisSlotSchema.optional(),
   masterReviewPasses: z.array(ReviewPassConfigSchema).optional()
-})
+}).strict()
 
 export const PlanningConfigSchema = z.object({
   clarify: ClarifySlotSchema,
@@ -172,7 +173,7 @@ export const PlanningConfigSchema = z.object({
   crossReview: CrossReviewSlotSchema,
   synthesis: SynthesisSlotSchema,
   masterReviewPasses: z.array(ReviewPassConfigSchema)
-})
+}).strict()
 export type PlanningConfig = z.infer<typeof PlanningConfigSchema>
 
 export const ConcurrencyConfigSchema = z.object({
@@ -181,13 +182,13 @@ export const ConcurrencyConfigSchema = z.object({
   codex: z.number().int().min(1).default(1),
   opencode: z.number().int().min(1).default(1),
   fake: z.number().int().min(1).default(16)
-})
+}).strict()
 export type ConcurrencyConfig = z.infer<typeof ConcurrencyConfigSchema>
 
 export const GitConfigSchema = z.object({
   autoCommit: z.boolean().default(false),
   ignoreIntermediateArtifacts: z.boolean().default(false)
-})
+}).strict()
 export type GitConfig = z.infer<typeof GitConfigSchema>
 
 export const SafetyConfigSchema = z.object({
@@ -195,20 +196,20 @@ export const SafetyConfigSchema = z.object({
   batchPauseAfterMinutes: z.number().min(1).default(90),
   confirmBatchAboveRuns: z.number().int().min(1).default(10),
   includeWorkingTreeInSnapshots: z.boolean().default(true)
-})
+}).strict()
 export type SafetyConfig = z.infer<typeof SafetyConfigSchema>
 
 export const ServerConfigSchema = z.object({
   host: z.string().default('127.0.0.1'),
   port: z.number().int().min(1).max(65535).default(4317),
   allowedHosts: z.array(z.string()).optional()
-})
+}).strict()
 export type ServerConfig = z.infer<typeof ServerConfigSchema>
 
 export const GithubTriggersSchema = z.object({
   label: z.string().min(1).nullable(),
   slashCommand: z.string().min(1).nullable()
-})
+}).strict()
 export type GithubTriggersConfig = z.infer<typeof GithubTriggersSchema>
 
 /**
@@ -231,7 +232,7 @@ export const GithubConfigBaseSchema = z.object({
   createDraftPr: z.boolean(),
   workbenchBaseUrl: z.string().min(1).nullable(),
   preset: PresetNameSchema.nullable()
-})
+}).strict()
 export type GithubConfig = z.infer<typeof GithubConfigBaseSchema>
 
 export const RawGithubConfigSchema = GithubConfigBaseSchema.partial().extend({
@@ -258,7 +259,7 @@ export const RawSmartFlowsConfigSchema = z.object({
   safety: SafetyConfigSchema.partial().optional(),
   server: ServerConfigSchema.partial().optional(),
   github: RawGithubConfigSchema.optional()
-})
+}).strict()
 export type RawSmartFlowsConfig = z.infer<typeof RawSmartFlowsConfigSchema>
 
 export const EffectiveSmartFlowsConfigSchema = z.object({
@@ -275,5 +276,5 @@ export const EffectiveSmartFlowsConfigSchema = z.object({
   safety: SafetyConfigSchema,
   server: ServerConfigSchema,
   github: GithubConfigBaseSchema
-})
+}).strict()
 export type EffectiveSmartFlowsConfig = z.infer<typeof EffectiveSmartFlowsConfigSchema>

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Context, Hono } from 'hono'
-import { z, type ZodError } from 'zod'
+import { z } from 'zod'
 import type { previewBatchCost } from '../engine/configLoader'
 import type { CheckOptions, ImplementOptions } from '../engine/implementation/contracts'
 import { HardenedGit } from '../engine/implementation/gitPlumbing'
@@ -16,7 +16,12 @@ import {
 import { readJsonIfExists } from '../engine/utils'
 import type { SmartFlowsEngine, SmartFlowsLiveEvent } from '../engine/workflows'
 import { TaskGraphArtifactSchema, type TaskGraphArtifact } from '../schemas/artifacts'
-import { SandboxBackendSchema, type EffectiveSmartFlowsConfig } from '../schemas/config'
+import {
+  PresetNameSchema,
+  SandboxBackendSchema,
+  type EffectiveSmartFlowsConfig
+} from '../schemas/config'
+import { toIssues } from '../schemas/zodIssues'
 
 export interface ImplementationRoutesDeps {
   getEngineForProject: (projectId?: string, repoRootOverride?: string) => {
@@ -36,12 +41,9 @@ class RequestError extends Error {
   }
 }
 
-export const toIssues = (err: ZodError): Array<{ path: string; message: string }> =>
-  err.issues.map((i) => ({ path: i.path.join('.'), message: i.message }))
-
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
-function parse<S extends z.ZodTypeAny>(schema: S, value: unknown): z.output<S> {
+export function parseRequest<S extends z.ZodTypeAny>(schema: S, value: unknown): z.output<S> {
   const parsed = schema.safeParse(value)
   if (parsed.success) return parsed.data
   const issues = toIssues(parsed.error).map((i) => (i.path ? `${i.path}: ${i.message}` : i.message))
@@ -97,19 +99,52 @@ const ScopeSchema = z.object({
   wave: z.number().int().min(0).optional(),
   taskId: z.string().min(1).optional()
 })
-const CheckBodySchema = ScopeSchema.extend({ sandbox: SandboxBackendSchema.optional() })
+/**
+ * Bodies with a scope are strict. Without its scope, a request would mean "everything", so
+ * an unknown field, such as an outdated name, must never be dropped.
+ */
+const CheckBodySchema = ScopeSchema.extend({ sandbox: SandboxBackendSchema.optional() }).strict()
 const ImplementBodySchema = CheckBodySchema.extend({
   builder: z.string().min(1).optional(),
   resume: z.boolean().optional(),
   fresh: z.boolean().optional(),
   note: z.string().optional()
-})
+}).strict()
 const DismissBodySchema = z.object({ escalationId: z.string().min(1), rationale: z.string() })
 const AckPathsBodySchema = z.object({
   taskId: z.string().min(1),
   paths: z.array(z.string().min(1)).min(1).optional()
-})
-const PreviewBodySchema = ScopeSchema.extend({ builder: z.string().min(1).optional() })
+}).strict()
+
+export const PreviewRequestSchema = ScopeSchema.extend({
+  /** The browser sends its parameters as they are, and the slug is one of them. */
+  slug: z.string().optional(),
+  projectId: z.string().optional(),
+  action: z.enum(['plan', 'suggest', 'review', 'master', 'split', 'implement', 'check']),
+  preset: PresetNameSchema.optional(),
+  agents: z.array(z.string()).optional(),
+  reviewsPerPlan: z.union([z.number().int().min(0), z.literal('all-peers')]).optional(),
+  autoReview: z.boolean().optional(),
+  skipInitialSynthesis: z.boolean().optional(),
+  builder: z.string().min(1).optional()
+}).strict()
+export type PreviewRequest = z.output<typeof PreviewRequestSchema>
+
+/** Parses the target and the options at once, so that a strict schema sees every field. */
+function parseAction<T extends z.ZodRawShape, U extends z.UnknownKeysParam>(
+  schema: z.ZodObject<T, U>,
+  body: unknown
+): { target: z.output<typeof TargetSchema>; options: z.output<z.ZodObject<T, U>> } {
+  // `merge` takes over the strictness of its argument.
+  const { projectId, repoRoot, wait, ...options } = parseRequest(
+    TargetSchema.merge(schema),
+    body
+  ) as z.output<typeof TargetSchema>
+  return {
+    target: { projectId, repoRoot, wait },
+    options: options as z.output<z.ZodObject<T, U>>
+  }
+}
 
 // ── Early refusals ─────────────────────────────────────────────────────
 
@@ -173,10 +208,9 @@ export async function loadImplementationPreview(params: {
   slug: string
   action: 'implement' | 'check'
   config: EffectiveSmartFlowsConfig
-  body: unknown
+  options: Pick<PreviewRequest, 'wave' | 'taskId' | 'builder'>
 }): Promise<Partial<Parameters<typeof previewBatchCost>[0]>> {
-  const { engine, slug, config } = params
-  const options = parse(PreviewBodySchema, params.body)
+  const { engine, slug, config, options } = params
   if (params.action === 'check' || !config.implementation.enabled) return options
   requireKnownAgent(config, options.builder)
   const taskDir = requireTaskDir(engine, slug)
@@ -219,9 +253,9 @@ export async function collectPreviewNotes(params: {
 
 /** Register after the guards, and before the general `/actions/:action` route. */
 export function registerImplementationRoutes(app: Hono, deps: ImplementationRoutesDeps): void {
-  const background = <O extends ImplementOptions | CheckOptions, R>(
+  const background = <O extends ImplementOptions | CheckOptions, R, S extends z.ZodRawShape>(
     command: 'implement' | 'check',
-    schema: z.ZodType<Omit<O, 'slug'>, z.ZodTypeDef, unknown>,
+    schema: z.ZodObject<S, 'strict'>,
     run: (engine: SmartFlowsEngine, options: O) => Promise<R>,
     /** A problem that left no record, so that only the caller knows about it. */
     unrecorded: (result: R) => string | null | undefined
@@ -230,8 +264,8 @@ export function registerImplementationRoutes(app: Hono, deps: ImplementationRout
       answer(c, 400, async () => {
         const slug = c.req.param('slug')!
         const body = await readBody(c)
-        const target = parse(TargetSchema, body)
-        const options = { ...parse(schema, body), slug } as O
+        const { target, options: parsed } = parseAction(schema, body)
+        const options = { ...parsed, slug } as unknown as O
         const { engine, projectId } = findProject(deps, target.projectId, target.repoRoot)
         await refuseEarly(engine, command, options)
         if (deps.isShuttingDown()) throw new RequestError('The server is shutting down.', 503)
@@ -252,30 +286,33 @@ export function registerImplementationRoutes(app: Hono, deps: ImplementationRout
     )
   }
 
-  background<ImplementOptions, ImplementResult>(
+  background(
     'implement',
     ImplementBodySchema,
-    (engine, options) => engine.runImplement(options),
+    (engine, options: ImplementOptions): Promise<ImplementResult> => engine.runImplement(options),
     (result) => (result.runId === null ? result.reasons[0]?.message : null)
   )
-  background<CheckOptions, CheckResult>(
+  background(
     'check',
     CheckBodySchema,
-    (engine, options) => engine.runCheck(options),
+    (engine, options: CheckOptions): Promise<CheckResult> => engine.runCheck(options),
     (result) => (result.recordPath === null ? result.message : null)
   )
 
-  const fast = <S extends z.ZodTypeAny>(
+  const fast = <T extends z.ZodRawShape, U extends z.UnknownKeysParam>(
     action: string,
-    schema: S,
-    run: (engine: SmartFlowsEngine, slug: string, options: z.output<S>) => Promise<unknown>
+    schema: z.ZodObject<T, U>,
+    run: (
+      engine: SmartFlowsEngine,
+      slug: string,
+      options: z.output<z.ZodObject<T, U>>
+    ) => Promise<unknown>
   ): void => {
     app.post(`/api/tasks/:slug/actions/${action}`, (c) =>
       answer(c, 400, async () => {
         const slug = c.req.param('slug')!
         const body = await readBody(c)
-        const target = parse(TargetSchema, body)
-        const options = parse(schema, body)
+        const { target, options } = parseAction(schema, body)
         const { engine } = findProject(deps, target.projectId, target.repoRoot)
         requireTaskDir(engine, slug)
         return { result: await run(engine, slug, options) }

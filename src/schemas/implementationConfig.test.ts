@@ -3,7 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { RawImplementationConfigSchema, RawSmartFlowsConfigSchema } from './config'
+import { EffectiveSmartFlowsConfigSchema, RawSmartFlowsConfigSchema } from './config'
 import { resolveEffectiveConfig } from './presets'
 
 const schemaPath = path.resolve(
@@ -204,21 +204,28 @@ describe('implementation config', () => {
         ? unwrap(t.unwrap())
         : t instanceof z.ZodDefault
           ? unwrap(t.removeDefault())
-          : t
+          : t instanceof z.ZodEffects
+            ? unwrap(t.innerType())
+            : t
     const compared: string[] = []
     const compare = (zodType: z.ZodTypeAny, jsonNode: any, where: string): void => {
       const t = unwrap(zodType)
       const j = deref(jsonNode)
       if (t instanceof z.ZodArray) return compare(t.element, j.items, `${where}[]`)
+      if (t instanceof z.ZodRecord) return compare(t.valueSchema, j.additionalProperties, `${where}{}`)
       if (!(t instanceof z.ZodObject)) return
       compared.push(where)
       expect(j.additionalProperties, where).toBe(false)
+      expect(t._def.unknownKeys, where).toBe('strict')
       expect(Object.keys(j.properties).sort(), where).toEqual(Object.keys(t.shape).sort())
       for (const [k, v] of Object.entries(t.shape)) {
         compare(v as z.ZodTypeAny, j.properties[k], `${where}.${k}`)
       }
     }
-    compare(RawImplementationConfigSchema, root.properties.implementation, 'implementation')
-    expect(compared).toHaveLength(7)
+    compare(RawSmartFlowsConfigSchema, root, 'config')
+    expect(compared).toContain('config.agents{}')
+    expect(compared).toContain('config.planning.synthesis.targetTasks')
+    expect(compared).toHaveLength(22)
+    expect(EffectiveSmartFlowsConfigSchema._def.unknownKeys).toBe('strict')
   })
 })

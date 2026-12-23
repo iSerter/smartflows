@@ -135,13 +135,15 @@ describe('implement and check', () => {
     expect(live.events.some((e) => e.badge === 'ERROR')).toBe(false)
   })
 
-  it('passes only known options to the engine', async () => {
+  it('passes the options without the target to the engine', async () => {
     const t = await setup()
     const run = vi.spyOn(SmartFlowsEngine.prototype, 'runImplement').mockResolvedValue({} as never)
     const options = {
       wave: 0, taskId: 'T01', builder: 'claude-opus', sandbox: 'docker', resume: true, fresh: true, note: 'Hi'
     }
-    await t.act('implement', { ...options, wait: true, allowImplement: true, by: 'human:someone', slug: 'other' })
+    const { id: projectId } = t.server.projectsRegistry.list()[0]!
+    // The CLI sends `repoRoot`, the browser `projectId`.
+    await t.act('implement', { ...options, wait: true, projectId, repoRoot: repo })
     expect(run.mock.calls).toEqual([[{ ...options, slug }]])
   })
 
@@ -167,6 +169,28 @@ describe('implement and check', () => {
     writeConfig({ implementation: { enabled: false } })
     await refused('implement', {}, 409, /disabled/)
     await refused('check', {}, 409, /disabled/)
+    expect(t.log).toEqual([])
+    expect(t.records().run).toEqual([])
+  })
+
+  it('refuses unknown fields, which could widen a build to all tasks', async () => {
+    const t = await setup()
+    const error = expect.stringContaining("'outdated'")
+    for (const [action, body] of [
+      ['implement', {}],
+      ['check', {}],
+      ['ack-protected-paths', { taskId: 'T01' }]
+    ] as const) {
+      expect(await t.act(action, { ...body, wait: true, outdated: 'T01' })).toEqual({
+        status: 400, json: { ok: false, error }
+      })
+    }
+    expect(await t.preview({ action: 'implement', outdated: 'T01' })).toEqual({
+      status: 400, json: { ok: false, error }
+    })
+    expect((await t.preview({ action: 'build' })).status).toBe(400)
+    // The browser sends its slug along.
+    expect((await t.preview({ slug, action: 'implement', taskId: 'T01' })).status).toBe(200)
     expect(t.log).toEqual([])
     expect(t.records().run).toEqual([])
   })

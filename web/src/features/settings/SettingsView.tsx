@@ -38,23 +38,12 @@ const TABS: Array<{ id: SettingsTabId; label: string }> = [
 ]
 
 /**
- * The server reports schema errors as the JSON text of a Zod error and unknown agents as a
- * sentence. Both name the field, so they can be shown next to it.
+ * Schema errors arrive as a list, but an unknown agent only as a sentence. It names the
+ * field, so it can be shown next to it.
  */
 export function parseConfigIssues(message: string): ConfigValidationIssue[] {
   const reference = /^Config error: (\S+) (references unknown agent .*)$/s.exec(message)
-  if (reference) return [{ path: reference[1]!, message: `This ${reference[2]!}` }]
-  try {
-    const parsed: unknown = JSON.parse(message)
-    if (!Array.isArray(parsed)) return []
-    return parsed.flatMap((i) =>
-      Array.isArray(i?.path) && typeof i.message === 'string'
-        ? [{ path: i.path.join('.'), message: i.message }]
-        : []
-    )
-  } catch {
-    return []
-  }
+  return reference ? [{ path: reference[1]!, message: `This ${reference[2]!}` }] : []
 }
 
 export function SettingsView({
@@ -100,8 +89,10 @@ export function SettingsView({
       setRawJsonText(pretty)
       setSavedJson(pretty)
       setServerError(null)
+      setServerIssues([])
     } catch (err: any) {
       if (!ac.signal.aborted) {
+        setServerIssues(err instanceof ConfigValidationError ? err.issues : [])
         setServerError(err?.message ?? String(err))
       }
     }

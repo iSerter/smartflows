@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { ZodError } from 'zod'
 import {
   CliAgentRegistry,
   probeAntigravityUsage,
@@ -32,6 +33,7 @@ import {
 } from '../schemas/githubSafety'
 import { resolveEffectiveConfig } from '../schemas/presets'
 import type { DoctorAlert } from '../schemas/wireTypes'
+import { toIssues } from '../schemas/zodIssues'
 import { collectAuthAlerts, requiredAgentIds } from './alerts'
 import { checkCodexAuthFilePerms, probeHeadless, type HeadlessProbeResult } from './headless'
 import { checkGitVersion, type GitVersionCheck } from './implementation/gitPlumbing'
@@ -54,10 +56,19 @@ export class ConfigValidationError extends Error {
 
   constructor(issues: GithubSafetyIssue[]) {
     super(
-      `Invalid configuration: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`
+      `Invalid configuration: ${issues.map((i) => (i.path ? `${i.path}: ${i.message}` : i.message)).join('; ')}`
     )
     this.name = 'ConfigValidationError'
     this.issues = issues
+  }
+}
+
+/** Zod prints its issues as JSON, which is unreadable in a terminal. */
+function withReadableIssues<T>(parse: () => T): T {
+  try {
+    return parse()
+  } catch (err) {
+    throw err instanceof ZodError ? new ConfigValidationError(toIssues(err)) : err
   }
 }
 
@@ -76,15 +87,15 @@ export function loadProjectConfig(repoRoot: string): {
       configPath,
       existsOnDisk: false,
       raw,
-      effective: resolveEffectiveConfig(raw),
+      effective: withReadableIssues(() => resolveEffectiveConfig(raw)),
       githubRawEnabled: false,
       githubSafetyIssues: []
     }
   }
 
   const parsedJson = JSON.parse(fs.readFileSync(configPath, 'utf-8'))
-  const raw = RawSmartFlowsConfigSchema.parse(parsedJson)
-  const effective = resolveEffectiveConfig(raw)
+  const raw = withReadableIssues(() => RawSmartFlowsConfigSchema.parse(parsedJson))
+  const effective = withReadableIssues(() => resolveEffectiveConfig(raw))
   const githubRawEnabled = effective.github.enabled
   const safety = validateGithubSafety(effective.github)
   if (githubRawEnabled && !safety.ok) {
@@ -104,8 +115,8 @@ export function saveProjectConfig(
   repoRoot: string,
   rawInput: unknown
 ): { configPath: string; effective: EffectiveSmartFlowsConfig } {
-  const raw = RawSmartFlowsConfigSchema.parse(rawInput)
-  const effective = resolveEffectiveConfig(raw)
+  const raw = withReadableIssues(() => RawSmartFlowsConfigSchema.parse(rawInput))
+  const effective = withReadableIssues(() => resolveEffectiveConfig(raw))
   const safety = validateGithubSafety(effective.github)
   if (!safety.ok) {
     throw new ConfigValidationError(safety.issues)
