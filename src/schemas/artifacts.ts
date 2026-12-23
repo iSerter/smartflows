@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ModelFamilySchema, PresetNameSchema } from './config'
+import { ModelFamilySchema, PresetNameSchema, TargetTasksSchema } from './config'
 import {
   DesignForkSchema,
   FactCheckItemSchema,
@@ -265,6 +265,14 @@ export const TaskGraphArtifactSchema = z.object({
       })
     )
     .default([]),
+  /** Absent in graphs made before sizing targets existed. */
+  sizing: z
+    .object({
+      targetTasks: TargetTasksSchema,
+      /** Saved only when the graph exceeds the target. */
+      justification: z.string().optional()
+    })
+    .optional(),
   tasks: z.array(TaskNodeSchema).min(1)
 })
 export type TaskGraphArtifact = z.infer<typeof TaskGraphArtifactSchema>

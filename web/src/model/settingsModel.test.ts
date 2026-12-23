@@ -3,6 +3,7 @@ import { BUILTIN_PRESETS, resolveEffectiveConfig } from '../../../src/schemas/pr
 import {
   DEFAULT_IMPLEMENTATION_CONFIG,
   computePreviewEffective,
+  editTargetTasks,
   findAgentReferences,
   getGithubDraft,
   getImplementationDraft,
@@ -16,6 +17,36 @@ import {
   validateRawJson,
   type RawConfigObject
 } from './settingsModel'
+
+describe('soft task target', () => {
+  it('previews the same target as the server', () => {
+    const slot = { agent: 'claude-opus', decomposerAgent: 'claude-opus' }
+    const cases: RawConfigObject[] = [
+      { version: 1, preset: 'plan-deep' },
+      { version: 1, planning: { synthesis: slot } },
+      { version: 1, planning: { synthesis: { ...slot, targetTasks: { min: 2, max: 5 } } } }
+    ]
+    for (const raw of cases) {
+      const before = structuredClone(raw)
+      expect(computePreviewEffective(raw, BUILTIN_PRESETS).planning.synthesis.targetTasks).toEqual(
+        resolveEffectiveConfig(raw).planning.synthesis.targetTasks
+      )
+      expect(raw).toEqual(before)
+    }
+  })
+
+  it('edits one bound and moves the other when they cross', () => {
+    const current = { min: 3, max: 10 }
+    expect(editTargetTasks(current, 'min', '5')).toEqual({ min: 5, max: 10 })
+    expect(editTargetTasks(current, 'max', ' 8 ')).toEqual({ min: 3, max: 8 })
+    expect(editTargetTasks(current, 'min', '12')).toEqual({ min: 12, max: 12 })
+    expect(editTargetTasks(current, 'max', '2')).toEqual({ min: 2, max: 2 })
+    for (const bad of ['', ' ', '0', '-1', '2.5', '1e2', 'x']) {
+      expect(editTargetTasks(current, 'max', bad), bad).toBeNull()
+    }
+    expect(current).toEqual({ min: 3, max: 10 })
+  })
+})
 
 describe('settingsModel', () => {
   it('keeps omitted slots omitted on raw round trip and preset change', () => {

@@ -12,6 +12,7 @@ import {
   type PresetName,
   type RawSmartFlowsConfig
 } from './config'
+import { DEFAULT_TARGET_TASKS } from './taskSizing'
 
 export function buildDefaultAgents(effort: Effort = 'medium'): Record<string, AgentConfig> {
   return {
@@ -157,7 +158,8 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
         agent: 'claude-opus',
         decomposerAgent: 'claude-opus',
         allowAutoApproveForSplit: false,
-        maxAutoRevisionsPerInvocation: 2
+        maxAutoRevisionsPerInvocation: 2,
+        targetTasks: { ...DEFAULT_TARGET_TASKS }
       },
       masterReviewPasses: [
         {
@@ -189,7 +191,8 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
         agent: 'claude-opus',
         decomposerAgent: 'claude-opus',
         allowAutoApproveForSplit: false,
-        maxAutoRevisionsPerInvocation: 4
+        maxAutoRevisionsPerInvocation: 4,
+        targetTasks: { ...DEFAULT_TARGET_TASKS }
       },
       masterReviewPasses: [
         {
@@ -242,7 +245,8 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
         agent: 'claude-opus',
         decomposerAgent: 'claude-opus',
         allowAutoApproveForSplit: false,
-        maxAutoRevisionsPerInvocation: 4
+        maxAutoRevisionsPerInvocation: 4,
+        targetTasks: { ...DEFAULT_TARGET_TASKS }
       },
       masterReviewPasses: [
         {
@@ -286,7 +290,8 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
         agent: 'claude-opus',
         decomposerAgent: 'claude-opus',
         allowAutoApproveForSplit: false,
-        maxAutoRevisionsPerInvocation: 1
+        maxAutoRevisionsPerInvocation: 1,
+        targetTasks: { ...DEFAULT_TARGET_TASKS }
       },
       masterReviewPasses: [
         {

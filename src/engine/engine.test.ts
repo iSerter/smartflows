@@ -24,6 +24,9 @@ import {
   validateRequiredPlanHeadings,
   verifyLedger
 } from '../index'
+import { TaskGraphArtifactSchema, type TaskNode } from '../schemas/artifacts'
+import { installLandingFixture, put, SLUG } from './implementation/testing/landingFixture'
+import { node, setupEngine } from './implementation/testing/fixtures'
 
 function buildValidPlanMarkdown(title: string, extraBody = ''): string {
   return [
@@ -753,7 +756,8 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
               verifyCommands: ['pnpm test'],
               specMarkdown: 'Implement Host/Origin guard.'
             }
-          ]
+          ],
+          sizeJustification: ''
         }
       }
     ])
@@ -1047,5 +1051,84 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
     })
     expect(reopened.badge).toBe('MASTER_NEEDS_REVISION')
     expect(reopened.resolution).toBeNull()
+  })
+})
+
+describe('split sizing', () => {
+  installLandingFixture()
+
+  const SPLIT = 'Decompose the APPROVED Master Plan'
+  const nodes = (count: number, wave = 1): TaskNode[] =>
+    Array.from({ length: count }, (_, i) => node(`T${String(i + 1).padStart(2, '0')}`, wave))
+
+  async function split(outputs: object[], targetTasks?: { min: number; max: number }) {
+    const t = await setupEngine({
+      host: outputs.map((output, i) => ({ ...(i === 0 ? { match: { promptIncludes: SPLIT } } : {}), output }))
+    })
+    if (targetTasks) {
+      put(
+        'smartflows.json',
+        JSON.stringify({
+          version: 1,
+          planning: { synthesis: { agent: 'claude-opus', decomposerAgent: 'claude-opus', targetTasks } }
+        })
+      )
+    }
+    const { taskGraph } = await t.engine.runSplit({ slug: SLUG })
+    const saved = JSON.parse(fs.readFileSync(path.join(t.taskDir, 'data/03-task-graph.json'), 'utf-8'))
+    expect(saved).toEqual(taskGraph)
+    return { ...t, saved }
+  }
+
+  it('saves the target and the trimmed justification when over target', async () => {
+    const t = await split(
+      [{ tasks: nodes(3), sizeJustification: '  Independent adapters.\n' }],
+      { min: 1, max: 2 }
+    )
+    expect(t.saved.sizing).toEqual({ targetTasks: { min: 1, max: 2 }, justification: 'Independent adapters.' })
+    expect(t.host.calls[0]!.prompt).toContain('Aim for 1–2 tasks')
+    expect(t.events).toContainEqual(expect.objectContaining({ reason: 'Split into 3 tasks (target 1–2)' }))
+  })
+
+  it('accepts an over-target split without a justification in one agent call', async () => {
+    const t = await split([{ tasks: nodes(11), sizeJustification: ' ' }])
+    expect(t.saved.tasks).toHaveLength(11)
+    expect(t.saved.sizing).toEqual({ targetTasks: { min: 3, max: 10 } })
+    expect(t.host.calls).toHaveLength(1)
+  })
+
+  it('recovers an omitted field through the repair attempt', async () => {
+    const t = await split([{ tasks: nodes(1) }, { tasks: nodes(1), sizeJustification: '' }])
+    expect(t.saved.tasks).toHaveLength(1)
+    expect(t.host.calls).toHaveLength(2)
+  })
+
+  it('discards a justification within target', async () => {
+    const t = await split([{ tasks: nodes(10), sizeJustification: 'Not needed.' }])
+    expect(t.saved.sizing).toEqual({ targetTasks: { min: 3, max: 10 } })
+    expect(t.events).toContainEqual(expect.objectContaining({ reason: 'Split into 10 tasks' }))
+  })
+
+  it('adds no dependencies when the graph starts at Wave 1', async () => {
+    const t = await split([{ tasks: nodes(3), sizeJustification: '' }])
+    expect(t.saved.tasks.map((n: TaskNode) => [n.wave, n.dependsOn])).toEqual([[1, []], [1, []], [1, []]])
+  })
+
+  it('accepts a single ordinary task in Wave 0', async () => {
+    const t = await split([{ tasks: nodes(1, 0), sizeJustification: '' }])
+    expect(t.saved.tasks[0]).toMatchObject({ wave: 0, isSharedContractWave0: false, dependsOn: [] })
+  })
+
+  it('loads an older graph without adding a target', () => {
+    const older = {
+      version: 1,
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      decomposerAgentId: 'a',
+      approvedMasterSha256: 'b',
+      autoSerializedOverlaps: [],
+      tasks: nodes(21)
+    }
+    expect(TaskGraphArtifactSchema.parse(older)).toEqual(older)
+    expect(TaskGraphArtifactSchema.parse(older)).not.toHaveProperty('sizing')
   })
 })

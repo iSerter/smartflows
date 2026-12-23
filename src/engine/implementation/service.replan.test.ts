@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { loadLiveRuns } from '../locks'
-import { SLUG as slug, installLandingFixture } from './testing/landingFixture'
+import { SLUG as slug, installLandingFixture, put, repo } from './testing/landingFixture'
 import { node, planMarkdown, revisionSteps, setupEngine } from './testing/fixtures'
 
 installLandingFixture()
@@ -19,7 +19,7 @@ describe('planning after code has landed', () => {
   }
   const amended = {
     changed: [node('T03', 1, ['T01'], { specMarkdown: 'New spec of T03.' })],
-    added: [], removedIds: [], unchangedIds: ['T02', 'T04']
+    added: [], removedIds: [], unchangedIds: ['T02', 'T04'], sizeJustification: ''
   }
   const setup = (over: Parameters<typeof setupEngine>[0] = {}) => {
     let wrong = true
@@ -68,6 +68,62 @@ describe('planning after code has landed', () => {
     t.log.length = 0
     expect(await t.engine.runImplement({ slug, resume: true })).toMatchObject({ outcome: 'ready-to-merge' })
     expect(t.builds()).not.toContain('T01')
+  })
+
+  describe('sizing', () => {
+    const graphFile = (dir: string) => path.join(dir, 'data/03-task-graph.json')
+    const readGraph = (dir: string) => JSON.parse(fs.readFileSync(graphFile(dir), 'utf-8'))
+    const setTarget = (targetTasks: { min: number; max: number }) => {
+      const config = JSON.parse(fs.readFileSync(path.join(repo, 'smartflows.json'), 'utf-8'))
+      config.planning = { synthesis: { agent: 'claude-opus', decomposerAgent: 'claude-opus', targetTasks } }
+      put('smartflows.json', JSON.stringify(config))
+    }
+
+    it('counts the whole graph and never saves text from a rejected answer', async () => {
+      const t = await setupEngine({
+        host: [
+          {
+            match: { promptIncludes: 'Amend the DAG' },
+            output: { ...amended, unchangedIds: [], sizeJustification: 'Rejected text.' }
+          },
+          { match: { promptIncludes: 'Your previous answer was rejected' }, output: amended }
+        ]
+      })
+      await t.engine.runImplement({ slug, wave: 0 })
+      const landed = readGraph(t.taskDir).tasks[0]
+      setTarget({ min: 1, max: 3 })
+      await t.engine.runSplit({ slug })
+      const graph = readGraph(t.taskDir)
+      // Three unlanded tasks are within the target; the landed one takes the graph above it.
+      expect(graph.tasks).toHaveLength(4)
+      expect(graph.tasks[0]).toEqual(landed)
+      expect(graph.sizing).toEqual({ targetTasks: { min: 1, max: 3 } })
+      expect(t.events).toContainEqual(expect.objectContaining({ reason: 'Split into 4 tasks (target 1–3)' }))
+      expect(t.host.calls).toHaveLength(2)
+    })
+
+    it('passes on the earlier justification and drops it once within target', async () => {
+      const t = await setupEngine({
+        host: [
+          { match: { promptIncludes: 'Amend the DAG' }, output: { ...amended, sizeJustification: 'Four parts.' } },
+          {
+            match: { promptIncludes: 'Amend the DAG' },
+            output: {
+              changed: [], added: [], removedIds: ['T04'], unchangedIds: ['T02', 'T03'],
+              sizeJustification: 'Four parts.'
+            }
+          }
+        ]
+      })
+      await t.engine.runImplement({ slug, wave: 0 })
+      setTarget({ min: 1, max: 3 })
+      await t.engine.runSplit({ slug })
+      expect(readGraph(t.taskDir).sizing.justification).toBe('Four parts.')
+      await t.engine.runSplit({ slug })
+      expect(t.host.calls[1]!.prompt).toContain('Four parts.')
+      expect(readGraph(t.taskDir).tasks).toHaveLength(3)
+      expect(readGraph(t.taskDir).sizing).toEqual({ targetTasks: { min: 1, max: 3 } })
+    })
   })
 
   it('keeps the graph when both amend answers are unsafe', async () => {

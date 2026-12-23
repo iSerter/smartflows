@@ -126,7 +126,7 @@ A builder or reviewer can report that the plan itself cannot work. The badge bec
 - **Change the plan.** `smartflows master <slug> --from-escalation` revises it with the evidence. Read it, then run `smartflows approve <slug> --split` and `smartflows implement <slug> --resume`.
 - **Keep the plan.** `smartflows dismiss-escalation <slug> E01 --rationale "…"`, with at least 20 characters. The finding opens again and needs a normal answer.
 
-**Splitting after code has landed (amend mode).** Landed tasks are frozen: they stay exactly as they are, and a split that changes one is refused. New work goes after the last landed wave. If landed code must change, that becomes a follow-up task.
+**Splitting after code has landed (amend mode).** Landed tasks are frozen: they stay exactly as they are, and a split that changes one is refused. New work goes after the last landed wave. If landed code must change, that becomes a follow-up task. The task sizing rules apply to new and changed tasks only, so a split does not merge existing tasks to reach the target. The notice about too many tasks counts the whole graph, including landed tasks.
 
 ## Merging
 

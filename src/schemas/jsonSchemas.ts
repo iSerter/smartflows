@@ -274,13 +274,15 @@ export const TASK_GRAPH_OUTPUT_JSON_SCHEMA = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   type: 'object',
   additionalProperties: false,
-  required: ['tasks'],
+  required: ['tasks', 'sizeJustification'],
   properties: {
     tasks: {
       type: 'array',
       minItems: 1,
       items: TASK_NODE_JSON_SCHEMA
-    }
+    },
+    // Required because strict structured output rejects optional keys. May be empty.
+    sizeJustification: { type: 'string' }
   }
 }
 
@@ -364,11 +366,12 @@ export const AMEND_SPLIT_OUTPUT_JSON_SCHEMA = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   type: 'object',
   additionalProperties: false,
-  required: ['changed', 'added', 'removedIds', 'unchangedIds'],
+  required: ['changed', 'added', 'removedIds', 'unchangedIds', 'sizeJustification'],
   properties: {
     changed: { type: 'array', items: TASK_NODE_JSON_SCHEMA },
     added: { type: 'array', items: TASK_NODE_JSON_SCHEMA },
     removedIds: { type: 'array', items: { type: 'string', minLength: 1 } },
-    unchangedIds: { type: 'array', items: { type: 'string', minLength: 1 } }
+    unchangedIds: { type: 'array', items: { type: 'string', minLength: 1 } },
+    sizeJustification: { type: 'string' }
   }
 }

@@ -11,7 +11,9 @@ import {
   type BatchCostPreview
 } from '../engine/configLoader'
 import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../engine/workflows'
+import type { TaskGraphArtifact } from '../schemas/artifacts'
 import type { PresetName } from '../schemas/config'
+import { describeTaskSizing, formatTaskSizingNotice } from '../schemas/taskSizing'
 import { startSmartFlowsServer } from '../server/app'
 import {
   createCliContext,
@@ -64,6 +66,16 @@ function printLiveEvent(ev: SmartFlowsLiveEvent): void {
       `  ${ev.ok ? '✔' : '✖'} [${ev.agentId}] finished in ${secs}s${tok}${ev.errorMessage ? ` — ${ev.errorMessage}` : ''}`
     )
   }
+}
+
+/** Prints nothing within target, or when an older server returns no graph or no target. */
+function printTaskSizing(
+  graph: Pick<TaskGraphArtifact, 'tasks' | 'sizing'> | undefined,
+  slug: string,
+  stream: NodeJS.WritableStream
+): void {
+  const notice = graph && describeTaskSizing(graph)
+  if (notice) stream.write(`${formatTaskSizingNotice(notice, slug).join('\n')}\n`)
 }
 
 async function confirmBatchIfRequired(
@@ -601,6 +613,8 @@ export async function runCli(argv = process.argv): Promise<void> {
         })
         if (delegated.delegated) {
           console.log(JSON.stringify(delegated.data, null, 2))
+          // stdout must stay valid JSON.
+          printTaskSizing(delegated.data?.splitGraph, slug, process.stderr)
           return
         }
       }
@@ -616,6 +630,7 @@ export async function runCli(argv = process.argv): Promise<void> {
       )
       if (res.splitGraph) {
         console.log(`Decomposed into ${res.splitGraph.tasks.length} task(s).`)
+        printTaskSizing(res.splitGraph, slug, process.stdout)
       }
     })
 
@@ -642,6 +657,8 @@ export async function runCli(argv = process.argv): Promise<void> {
         })
         if (delegated.delegated) {
           console.log(JSON.stringify(delegated.data, null, 2))
+          // stdout must stay valid JSON.
+          printTaskSizing(delegated.data?.taskGraph, slug, process.stderr)
           return
         }
       }
@@ -655,6 +672,7 @@ export async function runCli(argv = process.argv): Promise<void> {
       console.log(
         `Generated ${res.renderedFiles.length} task file(s): ${res.renderedFiles.join(', ')}`
       )
+      printTaskSizing(res.taskGraph, slug, process.stdout)
     })
 
   // ── smartflows archive-suggestion <slug> <suggestionId> ─────────────

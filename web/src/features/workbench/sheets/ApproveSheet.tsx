@@ -8,6 +8,7 @@ import {
 } from '../../../model/approvalChecklist'
 import { Button, Sheet, Switch } from '../../../ui'
 import { DiffView } from '../DiffView'
+import { TaskSizingNotice } from '../TaskSizingNotice'
 import { BatchPreviewBox, useActionPreview } from './BatchPreviewBox'
 
 export function ApproveSheet({
@@ -188,6 +189,8 @@ export function ApproveSheet({
               )}
             </div>
           )}
+
+        {detail.records.taskGraph && <TaskSizingNotice graph={detail.records.taskGraph} />}
 
         {(checklist.canApprove || state.canSplit) && (
           <BatchPreviewBox

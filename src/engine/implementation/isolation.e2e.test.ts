@@ -74,7 +74,7 @@ describe('hostile build output', () => {
         ...revisionSteps(planMarkdown('Again.')),
         {
           match: { promptIncludes: 'Amend the DAG' },
-          output: { changed: [], added: [], removedIds: [], unchangedIds: ['T02'] }
+          output: { changed: [], added: [], removedIds: [], unchangedIds: ['T02'], sizeJustification: '' }
         }
       ]
     })

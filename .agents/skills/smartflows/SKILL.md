@@ -50,7 +50,8 @@ smartflows wait <slug> --until-pause
 smartflows master <slug> --detach
 smartflows wait <slug> --until-pause
 
-# 7. After explicit human approval, record approval and decompose into Wave-0 + parallel Task DAG:
+# 7. After explicit human approval, record approval and decompose into a Task DAG
+#    (soft target of 3-10 tasks; Wave 0 only when several tasks share a contract):
 smartflows approve <slug> --split
 
 # 8. Manually mark a task completed (e.g. implemented directly), cancel it, or reopen it:

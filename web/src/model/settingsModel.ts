@@ -3,6 +3,7 @@ import {
   type GithubConfigLike,
   type GithubSafetyIssue
 } from '../../../src/schemas/githubSafety'
+import { DEFAULT_TARGET_TASKS, type TargetTasks } from '../../../src/schemas/taskSizing'
 
 export interface RawGithubConfigObject {
   enabled?: boolean
@@ -155,6 +156,7 @@ export interface RawConfigObject {
       decomposerAgent: string
       allowAutoApproveForSplit?: boolean
       maxAutoRevisionsPerInvocation?: number
+      targetTasks?: TargetTasks
     }
     masterReviewPasses?: Array<{
       id: string
@@ -297,7 +299,10 @@ export function computePreviewEffective(
       clarify: raw.planning?.clarify ?? preset.planning?.clarify,
       suggestions: raw.planning?.suggestions ?? preset.planning?.suggestions,
       crossReview: raw.planning?.crossReview ?? preset.planning?.crossReview,
-      synthesis: raw.planning?.synthesis ?? preset.planning?.synthesis,
+      // The server fills this field from the schema default, never from the preset.
+      synthesis: raw.planning?.synthesis
+        ? { targetTasks: { ...DEFAULT_TARGET_TASKS }, ...raw.planning.synthesis }
+        : preset.planning?.synthesis,
       masterReviewPasses:
         raw.planning?.masterReviewPasses ?? preset.planning?.masterReviewPasses ?? []
     },
@@ -308,6 +313,23 @@ export function computePreviewEffective(
     github: getGithubDraft(raw, preset.github),
     implementation: getImplementationDraft(raw, preset.implementation)
   }
+}
+
+/**
+ * Applies typed text to one bound of the soft task target. Returns null when the text is
+ * not an integer >= 1. When the bounds cross, the other bound moves to match.
+ */
+export function editTargetTasks(
+  current: TargetTasks,
+  bound: keyof TargetTasks,
+  text: string
+): TargetTasks | null {
+  const trimmed = text.trim()
+  const value = Number(trimmed)
+  if (!/^\d+$/.test(trimmed) || value < 1 || !Number.isSafeInteger(value)) return null
+  return bound === 'min'
+    ? { min: value, max: Math.max(value, current.max) }
+    : { min: Math.min(value, current.min), max: value }
 }
 
 /**

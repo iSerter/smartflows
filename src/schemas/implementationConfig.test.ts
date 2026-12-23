@@ -24,7 +24,8 @@ const synthesis = (rounds: number) => ({
   agent: 'claude-opus',
   decomposerAgent: 'claude-opus',
   allowAutoApproveForSplit: false,
-  maxAutoRevisionsPerInvocation: rounds
+  maxAutoRevisionsPerInvocation: rounds,
+  targetTasks: { min: 3, max: 10 }
 })
 const standardReview = {
   reviewsPerSuggestion: 1,
@@ -61,6 +62,34 @@ describe('implementation config', () => {
       crossReview: standardReview,
       synthesis: synthesis(1),
       masterReviewPasses: [sufficiency]
+    })
+  })
+
+  it('defaults the soft task target and validates its range', () => {
+    const slot = { agent: 'claude-opus', decomposerAgent: 'claude-opus' }
+    const config = (targetTasks?: unknown) => ({
+      version: 1,
+      planning: { synthesis: { ...slot, ...(targetTasks === undefined ? {} : { targetTasks }) } }
+    })
+    const target = (raw: object) => resolveEffectiveConfig(raw).planning.synthesis.targetTasks
+    expect(target({ version: 1 })).toEqual({ min: 3, max: 10 })
+    expect(target(config())).toEqual({ min: 3, max: 10 })
+    expect(target(config({ min: 2, max: 5 }))).toEqual({ min: 2, max: 5 })
+    expect(target(config({ min: 1, max: 1 }))).toEqual({ min: 1, max: 1 })
+
+    const parse = (t: unknown) => RawSmartFlowsConfigSchema.safeParse(config(t))
+    for (const bad of [{ min: 3 }, { max: 3 }, { min: 1.5, max: 3 }, { min: 0, max: 3 }, { min: '1', max: 3 }]) {
+      expect(parse(bad).success, JSON.stringify(bad)).toBe(false)
+    }
+    expect(parse({ min: 8, max: 4 }).error?.issues.map((i) => i.path)).toEqual([
+      ['planning', 'synthesis', 'targetTasks', 'max']
+    ])
+
+    const root = JSON.parse(fs.readFileSync(schemaPath, 'utf-8'))
+    expect(root.properties.planning.properties.synthesis.properties.targetTasks).toMatchObject({
+      required: ['min', 'max'],
+      additionalProperties: false,
+      default: { min: 3, max: 10 }
     })
   })
 

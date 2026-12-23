@@ -1011,6 +1011,8 @@ export function previewBatchCost(params: {
   } else if (params.action === 'split') {
     const decomp = params.agents?.[0] ?? config.planning.synthesis.decomposerAgent
     addRun(decomp, 1)
+    const { min, max } = config.planning.synthesis.targetTasks
+    notes.push(`Soft target: ${min}–${max} tasks. A split may exceed it with a justification.`)
   } else if (!config.implementation.enabled) {
     notes.push('Implementation is disabled. Set `implementation.enabled` to true in smartflows.json.')
     if (params.action === 'implement') range = { minRuns: 0, maxRuns: 0 }

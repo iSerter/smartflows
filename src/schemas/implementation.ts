@@ -416,7 +416,8 @@ export const AmendSplitPayloadSchema = z.object({
   changed: z.array(TaskNodeSchema).default([]),
   added: z.array(TaskNodeSchema).default([]),
   removedIds: z.array(z.string().min(1)).default([]),
-  unchangedIds: z.array(z.string().min(1)).default([])
+  unchangedIds: z.array(z.string().min(1)).default([]),
+  sizeJustification: z.string().optional()
 })
 export type AmendSplitPayload = z.infer<typeof AmendSplitPayloadSchema>
 

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { TaskGraphArtifact } from '../schemas/artifacts'
+import { DEFAULT_TARGET_TASKS, type TargetTasks } from '../schemas/taskSizing'
 import { REQUIRED_PLAN_HEADINGS, type ParsedHeading } from './headings'
 import { fenceUntrusted } from './implementation/prompts'
 import type { ActiveRequiredFinding } from './ledgerVerifier'
@@ -287,16 +288,38 @@ function hotFilesRule(hotFiles: string[] | undefined): string[] {
   ]
 }
 
+function taskSizingRules(): string[] {
+  return [
+    '1. A task is a coherent, independently verifiable slice of work that fills one focused agent session, including its tests.',
+    '2. Split only for a concrete reason: real parallelism, a risky or security-sensitive boundary, or a contract that several later tasks need.',
+    '3. Merge tiny tasks. Merge sequential tasks whose output has only one consumer, unless rule 2 gives a reason to keep them apart.',
+    '4. One task may own several related files. Avoiding path overlap is not a reason to split by file.',
+    '5. Reference Master Plan sections by exact heading instead of repeating them. Keep the task-specific detail a builder needs: files, contracts, edge cases and acceptance criteria.',
+    '6. Never drop or thin Master Plan scope to meet the target. Every deliverable must belong to a task.',
+    '',
+    'Always return `sizeJustification`. Use an empty string when the graph is within the target. Above it, explain why in one to three sentences.'
+  ]
+}
+
 export function buildSplitTaskGraphPrompt(params: {
   slug: string
   tasksDir: string
   /** `implementation.integration.hotFiles`, when implementation is enabled. */
   hotFiles?: string[]
+  /** `planning.synthesis.targetTasks`. */
+  targetTasks?: TargetTasks
 }): string {
+  const target = params.targetTasks ?? DEFAULT_TARGET_TASKS
   const taskRel = `${params.tasksDir}/${params.slug}`
   return [
     `Decompose the APPROVED Master Plan \`${taskRel}/02-master-plan.md\` (alongside \`${taskRel}/data/02-decisions.json\` and \`${taskRel}/data/00-context.json\`) into an acyclic execution Task DAG (\`03-task-graph.json\`).`,
-    '- Put shared TypeScript interfaces, schemas, and cross-cutting contracts in Wave `0` (`wave: 0, isSharedContractWave0: true`) so later parallel waves depend on locked contracts.',
+    '',
+    `Task sizing: Aim for ${target.min}–${target.max} tasks. This is a soft target. Small plans may use fewer, including one task.`,
+    ...taskSizingRules(),
+    '',
+    'Graph rules:',
+    '- Use Wave `0` only for contracts (interfaces, schemas) that several later tasks share, with `wave: 0, isSharedContractWave0: true`. Every later task will depend on them.',
+    '- If there are no such contracts, start at `wave: 1` with `isSharedContractWave0: false`. Do not put ordinary tasks in Wave `0`.',
     '- Every task MUST declare explicit `id` (`T01`, `T02`, ...), `slug`, `title`, `wave`, `dependsOn[]`, non-empty `ownedPaths[]` (exact repo file/dir globs it touches), non-empty `verifyCommands[]`, and detailed implementation `specMarkdown`.',
     '- Avoid overlapping `ownedPaths` across tasks in the same wave (any overlap will be automatically serialized by the engine).',
     ...hotFilesRule(params.hotFiles),
@@ -308,13 +331,17 @@ export function buildSplitTaskGraphPrompt(params: {
 export function buildAmendSplitPrompt(params: {
   slug: string
   tasksDir: string
-  currentGraph: Pick<TaskGraphArtifact, 'tasks'>
+  currentGraph: Pick<TaskGraphArtifact, 'tasks' | 'sizing'>
   landedTaskIds: string[]
   hotFiles?: string[]
+  /** `planning.synthesis.targetTasks`. */
+  targetTasks?: TargetTasks
   /** Exact rejection message of the previous attempt. */
   retryError?: string
 }): string {
   const taskRel = `${params.tasksDir}/${params.slug}`
+  const target = params.targetTasks ?? DEFAULT_TARGET_TASKS
+  const priorJustification = params.currentGraph.sizing?.justification?.trim()
   const landed = new Set(params.landedTaskIds)
   const idList = (ids: string[]): string => ids.map((id) => `\`${id}\``).join(', ') || '(none)'
   const unlandedIds = params.currentGraph.tasks.map((t) => t.id).filter((id) => !landed.has(id))
@@ -333,6 +360,17 @@ export function buildAmendSplitPrompt(params: {
     '- Do not remove a task that a remaining task still depends on.',
     '- Every node needs `id`, `slug`, `title`, `wave`, `isSharedContractWave0`, `dependsOn[]`, non-empty `ownedPaths[]`, non-empty `verifyCommands[]` and a detailed `specMarkdown`.',
     ...hotFilesRule(params.hotFiles),
+    '',
+    `Task sizing: the soft target is ${target.min}–${target.max} tasks. The target and \`sizeJustification\` refer to the whole resulting graph, including landed tasks.`,
+    'Apply these rules to `added` and `changed` tasks only. Do NOT merge, remove or reword existing unlanded tasks to reduce the count.',
+    ...taskSizingRules(),
+    ...(priorJustification
+      ? [
+          '',
+          'The current graph has a saved size justification. If the resulting graph is above the target, return it if it still holds, or update it.',
+          fenceUntrusted('Earlier size justification', priorJustification)
+        ]
+      : []),
     '',
     // Not truncated: a decomposer cannot classify nodes it cannot see.
     fenceUntrusted('Current task graph', JSON.stringify(params.currentGraph.tasks, null, 2), {

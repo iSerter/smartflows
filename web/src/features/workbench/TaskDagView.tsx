@@ -9,6 +9,7 @@ import {
 } from '../../model/implementationModel'
 import { PAUSE_REASON_PRESENTATION } from '../../model/taskPresentation'
 import { Button, CopyButton, EmptyState, StatusPill } from '../../ui'
+import { TaskSizingNotice } from './TaskSizingNotice'
 import { GateChips, WaveTaskCard } from './WaveTaskCard'
 
 export interface BoardHandlers {
@@ -144,6 +145,7 @@ export function TaskDagView({
       laterTaskId: string
       overlappingPaths: string[]
     }>
+    sizing?: { targetTasks: { min: number; max: number }; justification?: string }
   } | null
   splitTaskPaths: string[]
   onOpenTaskSpec: (docKey: string) => void
@@ -188,6 +190,7 @@ export function TaskDagView({
     return (
       <div className="h-full overflow-y-auto px-6 py-6 space-y-6">
         <BoardHeader board={board} state={state.implementation!} handlers={handlers} />
+        <TaskSizingNotice graph={taskGraph} />
         {board.waves.map((wave) => (
           <section key={wave.wave} aria-label={`Wave ${wave.wave}`} className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -253,6 +256,8 @@ export function TaskDagView({
         )}
       </div>
 
+      <TaskSizingNotice graph={taskGraph} />
+
       <div className="space-y-5">
         {waves.map(([waveNum, nodes]) => (
           <section key={waveNum} className="space-y-2.5">
@@ -260,7 +265,7 @@ export function TaskDagView({
               <Layers className="h-3.5 w-3.5 text-accent" />
               <span>
                 Wave {waveNum}
-                {waveNum === 0 ? ' · Shared contract' : ''}
+                {waveNum === 0 && nodes.some((n) => n.isSharedContractWave0) ? ' · Shared contract' : ''}
               </span>
               <span className="text-fg-muted font-normal">({nodes.length} task{nodes.length === 1 ? '' : 's'})</span>
             </div>

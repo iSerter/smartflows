@@ -11,7 +11,7 @@ import {
   type CliRunResult,
   type DetectionResult
 } from '@iserter/cli-agents'
-import type { ZodType } from 'zod'
+import { z, type ZodType } from 'zod'
 import {
   ClarificationsArtifactSchema,
   DecisionsArtifactSchema,
@@ -2827,7 +2827,9 @@ export class SmartFlowsEngine {
         return zodSchema.parse(result.structuredOutput)
       }
 
+      const { targetTasks } = config.planning.synthesis
       let graph: Pick<TaskGraphArtifact, 'tasks' | 'autoSerializedOverlaps'>
+      let sizeJustification: string | undefined
       if (landedTaskIds.size > 0) {
         const currentGraph = readJsonFile(
           path.join(taskDir, 'data', '03-task-graph.json'),
@@ -2841,28 +2843,36 @@ export class SmartFlowsEngine {
               currentGraph,
               landedTaskIds: [...landedTaskIds],
               hotFiles,
+              targetTasks,
               retryError
             }),
             AMEND_SPLIT_OUTPUT_JSON_SCHEMA,
             AmendSplitPayloadSchema
           )
-          return applyAmendSplit({ currentGraph, landedTaskIds, payload }).graph
+          // Throws on an unusable answer, so its justification is never kept.
+          const amended = applyAmendSplit({ currentGraph, landedTaskIds, payload })
+          return { graph: amended.graph, sizeJustification: payload.sizeJustification }
         }
-        graph = await amend().catch((err) => {
+        ;({ graph, sizeJustification } = await amend().catch((err) => {
           if (err instanceof AmendSplitError) return amend(err.message)
           throw err
-        })
+        }))
       } else {
         const payload = await decompose(
-          buildSplitTaskGraphPrompt({ slug, tasksDir: config.tasksDir, hotFiles }),
+          buildSplitTaskGraphPrompt({ slug, tasksDir: config.tasksDir, hotFiles, targetTasks }),
           TASK_GRAPH_OUTPUT_JSON_SCHEMA,
-          TaskGraphArtifactSchema.pick({ tasks: true })
+          TaskGraphArtifactSchema.pick({ tasks: true }).extend({
+            sizeJustification: z.string().optional()
+          })
         ).catch((err) => {
           throw err instanceof AmendSplitError ? new Error(err.problems[0]) : err
         })
         graph = validateAndNormalizeTaskGraph(payload.tasks.map((t) => TaskNodeSchema.parse(t)))
+        sizeJustification = payload.sizeJustification
       }
 
+      const overTarget = graph.tasks.length > targetTasks.max
+      const justification = overTarget ? sizeJustification?.trim() : undefined
       const approvedMasterSha = curManifest.approval.approvedSha256
       const taskGraph: TaskGraphArtifact = TaskGraphArtifactSchema.parse({
         version: 1,
@@ -2870,6 +2880,7 @@ export class SmartFlowsEngine {
         decomposerAgentId: decomposer.agentId,
         approvedMasterSha256: approvedMasterSha,
         autoSerializedOverlaps: graph.autoSerializedOverlaps,
+        sizing: { targetTasks, ...(justification ? { justification } : {}) },
         tasks: graph.tasks
       })
 
@@ -2914,7 +2925,11 @@ export class SmartFlowsEngine {
       })
 
       const { state } = await this.getTaskStatus(slug)
-      this.emitTaskUpdated(slug, state.badge, `Split into ${renderedPaths.length} tasks`)
+      this.emitTaskUpdated(
+        slug,
+        state.badge,
+        `Split into ${renderedPaths.length} tasks${overTarget ? ` (target ${targetTasks.min}–${targetTasks.max})` : ''}`
+      )
       return { taskGraph, renderedFiles: renderedPaths, state }
     } catch (err: any) {
       await lease.complete({ status: 'failed', errorMessage: err?.message })

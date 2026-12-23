@@ -369,6 +369,23 @@ const implement = (
 
 const sum = (counts: object): number => Object.values(counts).reduce((a: number, b: number) => a + b, 0)
 
+describe('previewBatchCost for split', () => {
+  it('shows the configured soft target without adding runs', () => {
+    const preview = (planning?: object) =>
+      previewBatchCost({ action: 'split', config: resolveEffectiveConfig({ version: 1, planning }) })
+    expect(preview()).toMatchObject({
+      totalPlannedRuns: 1,
+      notes: ['Soft target: 3–10 tasks. A split may exceed it with a justification.']
+    })
+    const synthesis = {
+      agent: 'claude-opus', decomposerAgent: 'claude-opus', targetTasks: { min: 2, max: 5 }
+    }
+    expect(preview({ synthesis }).notes).toEqual([
+      'Soft target: 2–5 tasks. A split may exceed it with a justification.'
+    ])
+  })
+})
+
 describe('previewBatchCost for implementation', () => {
   it('counts full-factory runs', () => {
     const p = implement('full-factory')

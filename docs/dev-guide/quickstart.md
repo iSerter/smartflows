@@ -143,15 +143,17 @@ During `smartflows master`:
 
 You can edit `tasks/01-realtime-sync/02-master-plan.md` directly in your IDE at any time:
 - Minor human edits do **not** force re-running every AI review pass: SmartFlows runs zero-token heading + `LedgerVerifier` checks immediately and lets you approve directly against the diff since the last verified SHA.
-- Once satisfied, record human approval and decompose the plan into a Wave-0 + parallel Task DAG:
+- Once satisfied, record human approval and decompose the plan into a Task DAG:
 
 ```bash
 smartflows approve 01-realtime-sync --split
 ```
 
 This emits:
-- `tasks/01-realtime-sync/data/03-task-graph.json` (validated acyclic DAG with Wave-0 shared contracts and automatic wave serialization of any tasks with overlapping `ownedPaths`)
+- `tasks/01-realtime-sync/data/03-task-graph.json` (validated acyclic DAG with automatic wave serialization of any tasks with overlapping `ownedPaths`; Wave 0 appears only when several tasks share a contract)
 - `tasks/01-realtime-sync/tasks/01-*.md`, `02-*.md`, ...
+
+The split aims for 3–10 tasks. This is a soft target: small plans may use fewer, and a split above it still succeeds. The CLI and the Web UI then show the task count and the decomposer's reason, so you can accept the result or split again. See [the setting](#task-count-target) to change it.
 
 ### Step 6: Build It in Sandboxes (Optional, Experimental)
 
@@ -248,6 +250,23 @@ Any top-level slot specified under `planning` in `smartflows.json` (`clarify`, `
   }
 }
 ```
+
+### Task Count Target
+`planning.synthesis.targetTasks` sets the soft number of tasks for `smartflows split`. Both keys are required, and `min` must not exceed `max`:
+
+```json
+{
+  "planning": {
+    "synthesis": {
+      "agent": "claude-opus",
+      "decomposerAgent": "claude-opus",
+      "targetTasks": { "min": 3, "max": 10 }
+    }
+  }
+}
+```
+
+A `synthesis` override replaces the whole slot, so include its other fields too. If `targetTasks` is missing, the default of 3–10 applies.
 
 ---
 

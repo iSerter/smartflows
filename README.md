@@ -47,7 +47,7 @@ smartflows serve
 - `smartflows review <slug> --target <S01|master> [--rubric builtin:plan-sufficiency|prompts/*.md]` — Unbounded follow-up reviews.
 - `smartflows master <slug> [--notes "..."]` — Two-step read-only synthesis (`02-master-plan.md` + `LedgerVerifier`-checked `data/02-ledger.json`) and forward-only `masterReviewPasses[]`.
 - `smartflows approve <slug> [--split]` — Human approval (including diff-based approval on direct IDE edits) and optional Task DAG decomposition.
-- `smartflows split <slug>` — Emit `data/03-task-graph.json` and `tasks/<slug>/tasks/NN-*.md` with Wave-0 contracts and automatic `ownedPaths` overlap serialization.
+- `smartflows split <slug>` — Emit `data/03-task-graph.json` and `tasks/<slug>/tasks/NN-*.md` with automatic `ownedPaths` overlap serialization. It aims for 3–10 tasks, a soft target you can change with `planning.synthesis.targetTasks`. Wave 0 is used only when several tasks share a contract.
 - `smartflows implement <slug> [--wave n] [--task T03] [--resume]` — **Experimental.** Build the approved task graph in Docker or Tart sandboxes, with checks and cross-family code review, on its own branch. You do the merge.
 - `smartflows check <slug>` / `smartflows stop <slug>` — Run the checks again without AI, or stop a build after its current step.
 - `smartflows sandbox build` / `smartflows sandbox prune` — Build the sandbox image, or remove leftovers.

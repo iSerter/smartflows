@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DEFAULT_TARGET_TASKS } from './taskSizing'
 
 export const CliProviderIdSchema = z.enum([
   'claude-code',
@@ -138,11 +139,23 @@ export const CrossReviewSlotSchema = z.object({
   rubric: z.string().min(1).default('builtin:cross-review')
 })
 
+/** Soft number of tasks to aim for in a split. Exceeding it never fails anything. */
+export const TargetTasksSchema = z
+  .object({
+    min: z.number().int().min(1),
+    max: z.number().int().min(1)
+  })
+  .refine((t) => t.min <= t.max, {
+    message: 'max must be greater than or equal to min',
+    path: ['max']
+  })
+
 export const SynthesisSlotSchema = z.object({
   agent: z.string().min(1),
   decomposerAgent: z.string().min(1),
   allowAutoApproveForSplit: z.boolean().default(false),
-  maxAutoRevisionsPerInvocation: z.number().int().min(0).optional()
+  maxAutoRevisionsPerInvocation: z.number().int().min(0).optional(),
+  targetTasks: TargetTasksSchema.default(() => ({ ...DEFAULT_TARGET_TASKS }))
 })
 
 export const PlanningConfigPartialSchema = z.object({
