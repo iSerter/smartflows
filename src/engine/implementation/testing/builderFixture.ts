@@ -22,7 +22,7 @@ import type { DiffAuditResult } from '../../../schemas/implementation'
 import type { SmartFlowsLiveEvent } from '../../workflows'
 import { createBuilderInvoker, type CreateBuilderInvokerOptions } from '../builder'
 import type { BuildRequest, PhaseSessionRequest, WorkItem } from '../contracts'
-import { computeTaskSpecSha256 } from '../hashing'
+import { computeSubtaskSpecSha256 } from '../hashing'
 import { loadImplementationRecords } from '../records'
 import { GRAPH, sh, startRun, taskDir, tmp } from './landingFixture'
 
@@ -159,13 +159,13 @@ export async function setupBuilder(
   const node = GRAPH.subtasks[0]!
   const item: WorkItem = {
     scopeId: node.id,
-    kind: 'task',
+    kind: 'subtask',
     wave: 0,
     title: node.title,
     specMarkdown: node.specMarkdown,
     ownedPaths: node.ownedPaths,
     verifyCommands: node.verifyCommands,
-    taskSpecSha256: computeTaskSpecSha256(node),
+    subtaskSpecSha256: computeSubtaskSpecSha256(node),
     node
   }
   const baseCommitSha = tip()

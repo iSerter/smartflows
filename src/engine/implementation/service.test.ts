@@ -56,10 +56,10 @@ describe('runImplement', () => {
     const t = await setupEngine()
     const refuse = (options: object, message: RegExp) =>
       expect(t.engine.runImplement({ slug, ...options })).rejects.toThrow(message)
-    await refuse({ fresh: true }, /needs a task ID/)
+    await refuse({ fresh: true }, /needs a subtask ID/)
     await refuse({ builder: 'nobody' }, /Unknown agent 'nobody'/)
     await refuse({ sandbox: 'nothing' }, /Unknown sandbox backend/)
-    await refuse({ taskId: 'T04' }, /depends on T02, T03/)
+    await refuse({ subtaskId: 'T04' }, /depends on T02, T03/)
     const manifest = loadManifest(t.taskDir)
     manifest.approval!.status = 'APPROVED_AUTO'
     saveManifestUnsafe(t.taskDir, manifest)
@@ -87,7 +87,7 @@ describe('runImplement', () => {
         write(...own(scopeId))
       }
     })
-    await t.engine.runImplement({ slug, taskId: 'T01', note: 'Use the small parser.' })
+    await t.engine.runImplement({ slug, subtaskId: 'T01', note: 'Use the small parser.' })
     expect(prompts[0]).toContain('Use the small parser.')
     const { notes } = JSON.parse(fs.readFileSync(path.join(t.taskDir, 'data/00-notes.json'), 'utf-8'))
     expect(notes).toMatchObject([{ text: 'Use the small parser.', scope: 'scoped', targetIds: ['T01'] }])
@@ -113,7 +113,7 @@ describe('runImplement', () => {
     expect(t.records().build).toHaveLength(1)
     expect(t.records().landing).toEqual([])
 
-    // The task is resolved while the second task builds. Branches stay.
+    // The task is resolved while the second subtask builds. Branches stay.
     action = undefined
     await t.engine.runImplement({ slug, wave: 0 })
     const tip = t.tip()
@@ -138,7 +138,7 @@ describe('runImplement', () => {
   })
 
   it('lets GitHub-style worktree tasks run through the parent', async () => {
-    const t = await setupEngine({ worktree: true, tasks: [node('T01', 0)] })
+    const t = await setupEngine({ worktree: true, subtasks: [node('T01', 0)] })
     const milestones: MilestoneEvent[] = []
     t.engine.setMilestoneHandler(async (event) => {
       milestones.push(event)
@@ -165,7 +165,7 @@ describe('runCheck', () => {
     await t.engine.runImplement({ slug, wave: 0 })
     t.log.length = 0
     const tip = t.tip()
-    expect(await t.engine.runCheck({ slug, taskId: 'T01' })).toMatchObject({
+    expect(await t.engine.runCheck({ slug, subtaskId: 'T01' })).toMatchObject({
       passed: true, scopeId: 'T01', source: 'integration-tip', commands: ['lint', 'verify T01'],
       recordPath: 'T01/check-02.json', message: null
     })
@@ -176,19 +176,19 @@ describe('runCheck', () => {
     expect(t.log).toEqual(['checks:lint', 'checks:verify T01', 'checks:lint'])
     expect(t.records().check.filter((c) => c.kind === 'manual').map((c) => c.passed)).toEqual([true, false])
     expect(t.tip()).toBe(tip)
-    await expect(t.engine.runCheck({ slug, taskId: 'T02' })).rejects.toThrow(/no build to check/)
-    await expect(t.engine.runCheck({ slug, taskId: 'T99' })).rejects.toThrow(/Unknown task/)
+    await expect(t.engine.runCheck({ slug, subtaskId: 'T02' })).rejects.toThrow(/no build to check/)
+    await expect(t.engine.runCheck({ slug, subtaskId: 'T99' })).rejects.toThrow(/Unknown subtask/)
   })
 })
 
 describe('human decisions', () => {
   it('continues after protected paths were accepted', async () => {
     const t = await setupEngine({
-      tasks: [node('T01', 0, [], { ownedPaths: ['AGENTS.md'] })],
+      subtasks: [node('T01', 0, [], { ownedPaths: ['AGENTS.md'] })],
       build: ({ write }) => write('AGENTS.md', 'new rules\n')
     })
     expect(await t.engine.runImplement({ slug })).toMatchObject({ reasons: [{ reason: 'protected-path' }] })
-    const accept = (paths?: string[]) => t.engine.acknowledgeProtectedPaths({ slug, taskId: 'T01', paths })
+    const accept = (paths?: string[]) => t.engine.acknowledgeProtectedPaths({ slug, subtaskId: 'T01', paths })
     await expect(accept(['CLAUDE.md'])).rejects.toThrow(/Not among them: CLAUDE.md/)
     expect(await accept()).toMatchObject({ decision: { paths: ['AGENTS.md'] } })
     await expect(accept()).rejects.toThrow(/no protected paths/)
@@ -198,7 +198,7 @@ describe('human decisions', () => {
 
   it('continues after a red baseline was accepted', async () => {
     const t = await setupEngine({
-      tasks: [node('T01', 0)],
+      subtasks: [node('T01', 0)],
       implementation: { checks: ['lint'] },
       shell: (_c, spec) => (fs.existsSync(path.join(spec.treePath, 'src/T01.ts')) ? 0 : 1)
     })
@@ -229,7 +229,7 @@ describe('reads', () => {
 
   it('lists findings that block the build, and marks those that point nowhere', async () => {
     const t = await setupEngine({
-      tasks: [node('T01', 0)],
+      subtasks: [node('T01', 0)],
       review: () => [finding('F-1', 'src/T01.ts'), finding('F-2', 'src/nowhere.ts')],
       build: ({ attempt, write }) => {
         write('src/T01.ts', `T01 ${attempt}\n`)
@@ -247,7 +247,7 @@ describe('reads', () => {
 
   it('returns record summaries, answered findings and a capped diff', async () => {
     const t = await setupEngine({
-      tasks: [node('T01', 0)],
+      subtasks: [node('T01', 0)],
       review: ({ scopeId, attempt }) =>
         scopeId === 'T01' && attempt === 1 ? [finding('F-1', 'src/T01.ts')] : [],
       build: ({ attempt, write }) => write('src/T01.ts', `T01 ${attempt}\n`)
@@ -259,13 +259,13 @@ describe('reads', () => {
     expect(detail.findingsLedgerEntries).toMatchObject([{ scopeId: 'T01', resolution: 'fixed' }])
     expect(detail.openFindings).toEqual([])
     expect(await t.engine.getImplementationDiff(slug, 'T01', 40)).toMatchObject({ truncated: true })
-    await expect(t.engine.getImplementationDiff(slug, 'HEAD')).rejects.toThrow(/Unknown task/)
+    await expect(t.engine.getImplementationDiff(slug, 'HEAD')).rejects.toThrow(/Unknown subtask/)
   })
 })
 
 describe('runUntilPause', () => {
   it('builds only when the caller allows it', async () => {
-    const t = await setupEngine({ tasks: [node('T01', 0)] })
+    const t = await setupEngine({ subtasks: [node('T01', 0)] })
     expect(await t.engine.runUntilPause(slug)).toMatchObject({ paused: false, exitCode: 0 })
     expect(t.log).toEqual([])
     expect(await t.engine.runUntilPause(slug, { allowImplement: true })).toMatchObject({

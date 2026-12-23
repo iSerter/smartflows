@@ -38,7 +38,7 @@ export interface CombinedFindingItem {
   summary?: string
   noteId?: string
   codeAnchor?: CodeAnchor
-  /** Task or wave that a code finding belongs to. */
+  /** Subtask or wave that a code finding belongs to. */
   scopeId?: string
   /** The reviewer named a file or line that the code does not have. */
   anchorUnresolved?: boolean

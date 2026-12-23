@@ -114,15 +114,15 @@ describe('implementation progress', () => {
     readyToMerge: false,
     currentWave: 1,
     waves: [
-      { wave: 0, status: 'passed', taskIds: ['T01'], checks: 'passed', passes: [] },
-      { wave: 1, status: 'open', taskIds: ['T02', 'T03'], checks: 'none', passes: [] }
+      { wave: 0, status: 'passed', subtaskIds: ['T01'], checks: 'passed', passes: [] },
+      { wave: 1, status: 'open', subtaskIds: ['T02', 'T03'], checks: 'none', passes: [] }
     ],
-    tasks: ['T01', 'T02', 'T03'].map((taskId) => ({
-      taskId, title: `Title of ${taskId} for @bob`, wave: 0, status: 'ready', audit: 'none', checks: 'none',
+    subtasks: ['T01', 'T02', 'T03'].map((subtaskId) => ({
+      subtaskId, title: `Title of ${subtaskId} for @bob`, wave: 0, status: 'ready', audit: 'none', checks: 'none',
       passes: [], unacknowledgedProtectedPaths: [], unsandboxed: false
     })),
-    readyTaskIds: [],
-    landedTaskIds: ['T01', 'T02'],
+    readySubtaskIds: [],
+    landedSubtaskIds: ['T01', 'T02'],
     pause: null,
     openEscalations: [],
     warnings: [],
@@ -139,10 +139,10 @@ describe('implementation progress', () => {
     )
     expect(comment(state())).toContain(
       [
-        '**Progress:** 2 of 3 tasks landed, 1 of 2 waves complete',
+        '**Progress:** 2 of 3 subtasks landed, 1 of 2 waves complete',
         '',
-        '- Wave 0: complete, 1 of 1 tasks landed',
-        '- Wave 1: in progress, 1 of 2 tasks landed'
+        '- Wave 0: complete, 1 of 1 subtasks landed',
+        '- Wave 1: in progress, 1 of 2 subtasks landed'
       ].join('\n')
     )
   })

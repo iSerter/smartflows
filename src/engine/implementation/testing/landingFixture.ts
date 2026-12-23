@@ -7,7 +7,7 @@ import type { TaskGraphArtifact, SubtaskNode } from '../../../schemas/artifacts'
 import { computeRepoId, sha256Text, writeJsonAtomic } from '../../utils'
 import type { LandingGates, LandingRequest, RunContext, WorkItem } from '../contracts'
 import { HardenedGit } from '../gitPlumbing'
-import { computeTaskSpecSha256 } from '../hashing'
+import { computeSubtaskSpecSha256 } from '../hashing'
 import { ensureIntegrationBranch, resolveIntegrationTarget } from '../integrationBranch'
 import { createLander, type LandingStep } from '../landing'
 import { loadImplementationRecords, writeImplementationRecord } from '../records'
@@ -51,10 +51,10 @@ export function installLandingFixture(): void {
   })
 }
 
-const task = (id: string): SubtaskNode => ({
+const subtask = (id: string): SubtaskNode => ({
   id,
   slug: id.toLowerCase(),
-  title: `Task ${id}`,
+  title: `Subtask ${id}`,
   wave: 0,
   isSharedContractWave0: false,
   dependsOn: [],
@@ -69,7 +69,7 @@ export const GRAPH: TaskGraphArtifact = {
   decomposerAgentId: 'a',
   approvedMasterSha256: 'x',
   autoSerializedOverlaps: [],
-  subtasks: [task('T01'), task('T02')]
+  subtasks: [subtask('T01'), subtask('T02')]
 }
 
 /** Writes an approved, split task as the planning engine leaves it. */
@@ -107,7 +107,7 @@ export function writeApprovedTask(): Pick<RunContext, 'graphSha256' | 'masterSha
   return { graphSha256, masterSha256 }
 }
 
-/** A run whose branch exists, ready to land tasks built from its tip. */
+/** A run whose branch exists, ready to land subtasks built from its tip. */
 export async function startRun(worktreeDir: string | null = null) {
   const git = await HardenedGit.open(repo)
   const hashes = writeApprovedTask()
@@ -177,15 +177,15 @@ export async function startRun(worktreeDir: string | null = null) {
       treeSha,
       codeTreeSha,
       checkpointRef,
-      taskSpecSha256: computeTaskSpecSha256(node),
+      subtaskSpecSha256: computeSubtaskSpecSha256(node),
       audit: null,
       report: null
     })
     const item = {
-      kind: 'task',
+      kind: 'subtask',
       scopeId: id,
       node,
-      taskSpecSha256: computeTaskSpecSha256(node)
+      subtaskSpecSha256: computeSubtaskSpecSha256(node)
     } as unknown as WorkItem
     return (gates: LandingGates, message = `feat: ${id}`): LandingRequest => ({
       ctx,

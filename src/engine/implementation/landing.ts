@@ -6,7 +6,7 @@ import { sha256FileIfExists } from '../utils'
 import type { GateFailure, GateOutcome, Lander, LandingRequest, RunContext } from './contracts'
 import { matchPathGlob } from './diffAudit'
 import { GitSigningError, type HardenedGit, type TrailerCommit } from './gitPlumbing'
-import { computeTaskSpecSha256 } from './hashing'
+import { computeSubtaskSpecSha256 } from './hashing'
 import {
   IntegrationWorktree,
   branchDiverged,
@@ -124,7 +124,7 @@ async function landLocked(opts: CreateLanderOptions, req: LandingRequest): Promi
         trailers: {
           scopeId: item.scopeId,
           buildId: build.id,
-          taskSpecSha256: item.taskSpecSha256
+          subtaskSpecSha256: item.subtaskSpecSha256
         }
       })
     } catch (err) {
@@ -161,7 +161,7 @@ async function landLocked(opts: CreateLanderOptions, req: LandingRequest): Promi
       treeSha,
       codeTreeSha,
       patchId: await git.stablePatchId(tipTreeSha, treeSha),
-      taskSpecSha256: item.taskSpecSha256,
+      subtaskSpecSha256: item.subtaskSpecSha256,
       rebased,
       reviewCarriedOver,
       hotFiles: build.audit?.hot ?? [],
@@ -272,13 +272,13 @@ async function recoverCommit(
   const build = records.build.find((b) => b.scopeId === scopeId && b.id === buildId)
   const describe = `Commit ${commitSha} claims to land ${scopeId} (${buildId}), but`
   if (!build) return `${describe} there is no record of that build.`
-  if (build.taskSpecSha256 !== commit.taskSpecSha256) {
-    return `${describe} its task spec does not match the build record.`
+  if (build.subtaskSpecSha256 !== commit.subtaskSpecSha256) {
+    return `${describe} its subtask spec does not match the build record.`
   }
   if (!parentSha) return `${describe} it has no parent commit.`
   return writeImplementationRecord(opts.taskDir, 'landing', {
     scopeId,
-    kind: /^W\d+$/.test(scopeId) && commit.taskSpecSha256 === null ? 'integration-fix' : 'task',
+    kind: /^W\d+$/.test(scopeId) && commit.subtaskSpecSha256 === null ? 'integration-fix' : 'subtask',
     runId: build.runId,
     buildId,
     parentSha,
@@ -286,7 +286,7 @@ async function recoverCommit(
     treeSha,
     codeTreeSha: await git.computeCodeTreeSha(treeSha, opts.tasksDir),
     patchId: await git.stablePatchId(await git.treeOf(parentSha), treeSha),
-    taskSpecSha256: commit.taskSpecSha256,
+    subtaskSpecSha256: commit.subtaskSpecSha256,
     rebased: parentSha !== build.baseCommitSha,
     hotFiles: build.audit?.hot ?? [],
     recovered: true,
@@ -296,7 +296,7 @@ async function recoverCommit(
 
 /**
  * Rebuilds landing records lost in a crash from the commit trailers on the branch. Run it
- * before evaluating state, so a landed task is never built again.
+ * before evaluating state, so a landed subtask is never built again.
  */
 export async function recoverLandings(
   opts: Pick<CreateLanderOptions, 'git' | 'taskDir' | 'tasksDir' | 'target'> & {
@@ -311,11 +311,11 @@ export async function recoverLandings(
   await withLandingLock({ taskDir, slug: opts.slug, signal: opts.signal }, async () => {
     const tipSha = await git.resolveCommit(target.ref)
     if (!tipSha || !(await git.isAncestor(target.baseSha, tipSha))) return
-    const specs = new Map(opts.graph.subtasks.map((t) => [t.id, computeTaskSpecSha256(t)]))
+    const specs = new Map(opts.graph.subtasks.map((t) => [t.id, computeSubtaskSpecSha256(t)]))
     const records = loadImplementationRecords(taskDir)
     for (const commit of await git.listTrailerCommits(target.baseSha, tipSha)) {
       if (records.landing.some((l) => l.commitSha === commit.commitSha)) continue
-      if (commit.taskSpecSha256 && specs.get(commit.scopeId) !== commit.taskSpecSha256) {
+      if (commit.subtaskSpecSha256 && specs.get(commit.scopeId) !== commit.subtaskSpecSha256) {
         warnings.push(
           `Commit ${commit.commitSha} landed an earlier version of ${commit.scopeId}, so it was not counted.`
         )

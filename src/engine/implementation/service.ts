@@ -64,10 +64,10 @@ import {
   type ImplementationRecords
 } from './records'
 import { renderImplementationMarkdown } from './render'
-import { createLandingQueue, runSchedule, selectTasks, type ScheduleResult } from './scheduler'
+import { createLandingQueue, runSchedule, selectSubtasks, type ScheduleResult } from './scheduler'
 import { createDependencySetup, type DependencySetup } from './setup'
 import { evaluateImplementationState } from './state'
-import { createTaskRunner } from './taskRunner'
+import { createSubtaskRunner } from './subtaskRunner'
 
 const MAX_RECORD_SUMMARIES = 200
 const MAX_SUMMARY_CHARS = 300
@@ -302,9 +302,9 @@ export async function implementTask(
   const { slug, taskDir, config } = env
   const { tasksDir, implementation } = config
   const { signal } = host
-  const { wave, taskId, fresh, note } = options
-  if (fresh && taskId === undefined) {
-    throw new ImplementRefusedError('A fresh build needs a task ID, such as `--task T03 --fresh`.')
+  const { wave, subtaskId, fresh, note } = options
+  if (fresh && subtaskId === undefined) {
+    throw new ImplementRefusedError('A fresh build needs a subtask ID, such as `--subtask T03 --fresh`.')
   }
   const sandboxOverride = parseBackend(options.sandbox)
   if (options.builder !== undefined && !config.agents[options.builder]) {
@@ -358,10 +358,10 @@ export async function implementTask(
       escalations: records.escalation.filter((e) => open.has(e.id))
     })
   }
-  if (state.readyToMerge && wave === undefined && taskId === undefined) {
+  if (state.readyToMerge && wave === undefined && subtaskId === undefined) {
     return finish({ outcome: 'ready-to-merge' })
   }
-  const tasks = selectTasks(approved.graph.subtasks, state, { wave, taskId })
+  const subtasks = selectSubtasks(approved.graph.subtasks, state, { wave, subtaskId })
 
   const registries = createRegistries(env, (err) => {
     warnings.push(`A sandbox could not be removed: ${err instanceof Error ? err.message : String(err)}`)
@@ -371,7 +371,7 @@ export async function implementTask(
     git,
     config,
     graph: approved.graph,
-    tasks,
+    subtasks,
     sandbox: env.sandbox,
     sandboxOverride,
     builderOverride: options.builder,
@@ -399,7 +399,7 @@ export async function implementTask(
     configHash: approved.configHash,
     selection: {
       ...(wave === undefined ? {} : { wave }),
-      ...(taskId === undefined ? {} : { taskId })
+      ...(subtaskId === undefined ? {} : { subtaskId })
     },
     ...(selection.unsandboxed ? { unsandboxed: true as const } : {})
   })
@@ -446,7 +446,7 @@ export async function implementTask(
   )
   const runnerFor = (item: WorkItem) => {
     const setup = setupFor(item.scopeId)
-    return createTaskRunner({
+    return createSubtaskRunner({
       git,
       taskDir,
       config,
@@ -480,7 +480,7 @@ export async function implementTask(
     config,
     target,
     ctx,
-    selection: { wave, taskId },
+    selection: { wave, subtaskId },
     checks: checksWith(setupFor('integration')),
     reviewer,
     runnerFor,
@@ -522,15 +522,15 @@ export async function checkTask(
   signal: AbortSignal
 ): Promise<CheckResult> {
   const { slug, taskDir, config } = env
-  const { wave, taskId } = options
-  if (wave !== undefined && taskId !== undefined) {
-    throw new ImplementRefusedError('Check either a task or a wave, not both.')
+  const { wave, subtaskId } = options
+  if (wave !== undefined && subtaskId !== undefined) {
+    throw new ImplementRefusedError('Check either a subtask or a wave, not both.')
   }
   const sandboxOverride = parseBackend(options.sandbox)
   const approved = requireApprovedGraph(taskDir, config)
   const { subtasks } = approved.graph
-  const node = subtasks.find((t) => t.id === taskId)
-  if (taskId !== undefined && !node) throw new ImplementRefusedError(`Unknown task '${taskId}'.`)
+  const node = subtasks.find((t) => t.id === subtaskId)
+  if (subtaskId !== undefined && !node) throw new ImplementRefusedError(`Unknown subtask '${subtaskId}'.`)
   if (wave !== undefined && !subtasks.some((t) => t.wave === wave)) {
     throw new ImplementRefusedError(`There is no wave ${wave}.`)
   }
@@ -547,9 +547,9 @@ export async function checkTask(
   const state = evaluateImplementationState({
     ...approved, records, gitFacts, config: config.implementation, leases: []
   })
-  const scopeId = taskId ?? `W${wave ?? state.currentWave ?? state.waves.at(-1)!.wave}`
+  const scopeId = subtaskId ?? `W${wave ?? state.currentWave ?? state.waves.at(-1)!.wave}`
   const checked = await resolveCheckTarget({
-    git, scopeId, landed: !node || state.landedTaskIds.includes(node.id), records, gitFacts
+    git, scopeId, landed: !node || state.landedSubtaskIds.includes(node.id), records, gitFacts
   })
   if (!checked.ok) throw new ImplementRefusedError(checked.message)
 
@@ -608,32 +608,32 @@ export async function checkTask(
 
 // ── Human decisions ────────────────────────────────────────────────────
 
-/** Accepts that a task changes protected files. Without `paths`, all that are waiting. */
+/** Accepts that a subtask changes protected files. Without `paths`, all that are waiting. */
 export async function acknowledgeProtectedPaths(
   env: StateEnv,
-  input: { taskId: string; paths?: string[]; by: string }
+  input: { subtaskId: string; paths?: string[]; by: string }
 ): Promise<DecisionRecord> {
   const current = await readImplementationState(env, loadManifest(env.taskDir), [])
-  const task = current?.state.tasks.find((t) => t.taskId === input.taskId)
-  if (!task) throw new ImplementRefusedError(`Unknown task '${input.taskId}'.`)
-  const waiting = task.unacknowledgedProtectedPaths
+  const subtask = current?.state.subtasks.find((t) => t.subtaskId === input.subtaskId)
+  if (!subtask) throw new ImplementRefusedError(`Unknown subtask '${input.subtaskId}'.`)
+  const waiting = subtask.unacknowledgedProtectedPaths
   const paths = input.paths ?? waiting
   if (waiting.length === 0) {
-    throw new ImplementRefusedError(`${input.taskId} has no protected paths waiting for you.`)
+    throw new ImplementRefusedError(`${input.subtaskId} has no protected paths waiting for you.`)
   }
   const unknown = paths.filter((p) => !waiting.includes(p))
   if (paths.length === 0 || unknown.length > 0) {
     throw new ImplementRefusedError(
-      `Only these paths of ${input.taskId} are waiting: ${waiting.join(', ')}${unknown.length > 0 ? `. Not among them: ${unknown.join(', ')}` : ''}`
+      `Only these paths of ${input.subtaskId} are waiting: ${waiting.join(', ')}${unknown.length > 0 ? `. Not among them: ${unknown.join(', ')}` : ''}`
     )
   }
   const { record } = await writeImplementationRecord(env.taskDir, 'decision', {
-    kind: 'ack-protected-paths', by: input.by, taskId: input.taskId, paths: [...new Set(paths)]
+    kind: 'ack-protected-paths', by: input.by, subtaskId: input.subtaskId, paths: [...new Set(paths)]
   })
   return record
 }
 
-/** Accepts that the checks already failed before any task ran. */
+/** Accepts that the checks already failed before any subtask ran. */
 export async function acknowledgeBaseline(
   env: Pick<StateEnv, 'taskDir'>,
   by: string
@@ -740,33 +740,33 @@ export function describeRecords(
 }
 
 export interface ImplementationDiff {
-  taskId: string
+  subtaskId: string
   diff: string
   /** True when the diff was cut at the size cap. */
   truncated: boolean
 }
 
-/** What a task changed: its landed commit, or else its latest build. */
+/** What a subtask changed: its landed commit, or else its latest build. */
 export async function readImplementationDiff(
   env: StateEnv,
-  taskId: string,
+  subtaskId: string,
   maxBytes = DEFAULT_DIFF_BYTES
 ): Promise<ImplementationDiff> {
   const current = await readImplementationState(env, loadManifest(env.taskDir), [])
-  const task = current?.state.tasks.find((t) => t.taskId === taskId)
-  if (!current || !task) throw new ImplementRefusedError(`Unknown task '${taskId}'.`)
+  const subtask = current?.state.subtasks.find((t) => t.subtaskId === subtaskId)
+  if (!current || !subtask) throw new ImplementRefusedError(`Unknown subtask '${subtaskId}'.`)
   const git = await HardenedGit.open(env.repoRoot)
   const landing = current.records.landing.findLast(
-    (l) => l.scopeId === taskId && l.commitSha === task.landedCommitSha
+    (l) => l.scopeId === subtaskId && l.commitSha === subtask.landedCommitSha
   )
-  const builds = current.records.build.filter((b) => b.scopeId === taskId)
+  const builds = current.records.build.filter((b) => b.scopeId === subtaskId)
   const build = builds.findLast((b) => b.status === 'completed') ?? builds.at(-1)
   const trees = landing
     ? [await git.treeOf(landing.parentSha), await git.treeOf(landing.commitSha)]
     : build && [build.baseTreeSha, build.treeSha]
-  if (!trees) return { taskId, diff: '', truncated: false }
+  if (!trees) return { subtaskId, diff: '', truncated: false }
   const { text, truncated } = await git.patchText(trees[0]!, trees[1]!, maxBytes)
-  return { taskId, diff: text, truncated }
+  return { subtaskId, diff: text, truncated }
 }
 
 // ── Planning after code has landed ─────────────────────────────────────
@@ -793,8 +793,8 @@ export async function findPlanningSource(env: ImplementationEnv): Promise<Snapsh
   }
 }
 
-/** Task IDs an amended split must leave alone. Finishes interrupted landings first. */
-export async function collectLandedTaskIds(env: ImplementationEnv): Promise<Set<string>> {
+/** Subtask IDs an amended split must leave alone. Finishes interrupted landings first. */
+export async function collectLandedSubtaskIds(env: ImplementationEnv): Promise<Set<string>> {
   const { taskDir, config, slug } = env
   const manifest = loadManifest(taskDir)
   const graph = readGraph(taskDir, manifest)
@@ -807,7 +807,7 @@ export async function collectLandedTaskIds(env: ImplementationEnv): Promise<Set<
     git, taskDir, tasksDir: config.tasksDir, target: resolved.target, slug, graph
   })
   const current = await readImplementationState(env, manifest, [])
-  return new Set(current?.state.landedTaskIds)
+  return new Set(current?.state.landedSubtaskIds)
 }
 
 // ── Artifact commits ───────────────────────────────────────────────────

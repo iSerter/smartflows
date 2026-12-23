@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type {
   ImplementationStateWire,
-  ImplementationTaskStateWire,
+  ImplementationSubtaskStateWire,
   PauseReasonWire
 } from '../../../src/schemas/wireTypes'
 import { buildWaveBoard, deriveMergeInstructions } from './implementationModel'
 import { PAUSE_REASON_PRESENTATION } from './taskPresentation'
 
-function makeTask(overrides: Partial<ImplementationTaskStateWire> = {}): ImplementationTaskStateWire {
+function makeTask(overrides: Partial<ImplementationSubtaskStateWire> = {}): ImplementationSubtaskStateWire {
   return {
-    taskId: 'T01',
+    subtaskId: 'T01',
     title: 'Contracts',
     wave: 0,
     status: 'ready',
@@ -23,7 +23,7 @@ function makeTask(overrides: Partial<ImplementationTaskStateWire> = {}): Impleme
 }
 
 function makeState(
-  tasks: ImplementationTaskStateWire[],
+  subtasks: ImplementationSubtaskStateWire[],
   overrides: Partial<ImplementationStateWire> = {}
 ): ImplementationStateWire {
   return {
@@ -32,11 +32,11 @@ function makeState(
     readyToMerge: false,
     currentWave: 0,
     waves: [
-      { wave: 0, status: 'open', taskIds: tasks.map((t) => t.taskId), checks: 'none', passes: [] }
+      { wave: 0, status: 'open', subtaskIds: subtasks.map((t) => t.subtaskId), checks: 'none', passes: [] }
     ],
-    tasks,
-    readyTaskIds: [],
-    landedTaskIds: tasks.filter((t) => t.status === 'landed').map((t) => t.taskId),
+    subtasks,
+    readySubtaskIds: [],
+    landedSubtaskIds: subtasks.filter((t) => t.status === 'landed').map((t) => t.subtaskId),
     pause: null,
     openEscalations: [],
     warnings: [],
@@ -81,7 +81,7 @@ describe('buildWaveBoard', () => {
             }
           ]
         }),
-        makeTask({ taskId: 'T02' })
+        makeTask({ subtaskId: 'T02' })
       ]),
       { canImplement: true }
     )!
@@ -103,7 +103,7 @@ describe('buildWaveBoard', () => {
   it('picks one primary action per status', () => {
     expect(card(makeState([makeTask()])).primaryAction?.request).toEqual({
       action: 'implement',
-      payload: { taskId: 'T01' }
+      payload: { subtaskId: 'T01' }
     })
     expect(card(makeState([makeTask({ status: 'blocked' })])).primaryAction).toBeNull()
     expect(
@@ -135,7 +135,7 @@ describe('buildWaveBoard', () => {
           })
         ])
       )
-      expect(c.primaryAction?.id).toBe(special[reason] ?? 'run-task')
+      expect(c.primaryAction?.id).toBe(special[reason] ?? 'run-subtask')
       expect(c.status.label).toBe(PAUSE_REASON_PRESENTATION[reason].label)
       expect(c.detail).toBe('why')
       const ids = [c.primaryAction!.id, ...c.menuActions.map((a) => a.id)]
@@ -148,14 +148,14 @@ describe('buildWaveBoard', () => {
     const c = card(makeState([makeTask({ status: 'paused', checkpointTreeSha: 'abc' })]))
     const fresh = c.menuActions.find((a) => a.id === 'rebuild-fresh')!
     expect(fresh.needsConfirmation).toBe(true)
-    expect(fresh.request).toEqual({ action: 'implement', payload: { taskId: 'T01', fresh: true } })
+    expect(fresh.request).toEqual({ action: 'implement', payload: { subtaskId: 'T01', fresh: true } })
   })
 
   it('offers nothing that starts work while running, disabled or escalated', () => {
-    const tasks = [makeTask({ status: 'paused', latestBuildId: 'build-01' })]
-    const running = buildWaveBoard(makeState(tasks, { running: true }), { canImplement: true })!
-    const disabled = buildWaveBoard(makeState(tasks), { canImplement: false })!
-    const escalated = buildWaveBoard(makeState(tasks, { openEscalations: [escalation] }), {
+    const subtasks = [makeTask({ status: 'paused', latestBuildId: 'build-01' })]
+    const running = buildWaveBoard(makeState(subtasks, { running: true }), { canImplement: true })!
+    const disabled = buildWaveBoard(makeState(subtasks), { canImplement: false })!
+    const escalated = buildWaveBoard(makeState(subtasks, { openEscalations: [escalation] }), {
       canImplement: true
     })!
     for (const board of [running, disabled, escalated]) {

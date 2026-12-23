@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Button, Sheet } from '../../../ui'
 
 export type Acknowledgement =
-  | { kind: 'protected-paths'; taskId: string; paths: string[] }
+  | { kind: 'protected-paths'; subtaskId: string; paths: string[] }
   | { kind: 'baseline'; message: string; evidencePaths: string[] }
 
 export function AcknowledgeSheet({
@@ -15,7 +15,7 @@ export function AcknowledgeSheet({
   request: Acknowledgement | null
   onClose: () => void
   busy: boolean
-  onViewDiff: (taskId: string) => void
+  onViewDiff: (subtaskId: string) => void
   onAccept: (request: Acknowledgement) => Promise<void>
 }) {
   const [confirmed, setConfirmed] = useState(false)
@@ -31,7 +31,7 @@ export function AcknowledgeSheet({
       title={
         request?.kind === 'baseline'
           ? 'Accept a failing baseline'
-          : `Accept protected files of ${request?.taskId ?? ''}`
+          : `Accept protected files of ${request?.subtaskId ?? ''}`
       }
       description={
         request?.kind === 'baseline'
@@ -64,7 +64,7 @@ export function AcknowledgeSheet({
                   </li>
                 ))}
               </ul>
-              <Button variant="secondary" size="xs" onClick={() => onViewDiff(request.taskId)}>
+              <Button variant="secondary" size="xs" onClick={() => onViewDiff(request.subtaskId)}>
                 View the changes
               </Button>
             </>

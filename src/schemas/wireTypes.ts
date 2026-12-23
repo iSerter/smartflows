@@ -70,7 +70,7 @@ export type LiveEventWire =
       projectId: string
       taskSlug: string
       reason: string
-      /** Task ID or `W<N>` whose records changed, when known. */
+      /** Subtask ID or `W<N>` whose records changed, when known. */
       scopeId?: string
     }
 
@@ -112,8 +112,8 @@ export interface ImplementationPauseWire {
   evidencePaths: string[]
 }
 
-export interface ImplementationTaskStateWire {
-  taskId: string
+export interface ImplementationSubtaskStateWire {
+  subtaskId: string
   title: string
   wave: number
   status: 'blocked' | 'ready' | 'in-progress' | 'paused' | 'escalated' | 'landed'
@@ -132,9 +132,9 @@ export interface ImplementationTaskStateWire {
 
 export interface ImplementationWaveStateWire {
   wave: number
-  /** `gate-pending`: every task landed, wave checks or reviews still to pass. */
+  /** `gate-pending`: every subtask landed, wave checks or reviews still to pass. */
   status: 'blocked' | 'open' | 'gate-pending' | 'passed'
-  taskIds: string[]
+  subtaskIds: string[]
   checks: GateStatusWire
   passes: PassBadgeWire[]
 }
@@ -162,9 +162,9 @@ export interface ImplementationStateWire {
   /** Lowest wave that has not passed its gate; null when all have. */
   currentWave: number | null
   waves: ImplementationWaveStateWire[]
-  tasks: ImplementationTaskStateWire[]
-  readyTaskIds: string[]
-  landedTaskIds: string[]
+  subtasks: ImplementationSubtaskStateWire[]
+  readySubtaskIds: string[]
+  landedSubtaskIds: string[]
   /** Null while running, before the first run, and when ready to merge. */
   pause: ImplementationPauseWire | null
   openEscalations: ImplementationEscalationWire[]

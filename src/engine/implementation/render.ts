@@ -58,7 +58,7 @@ export function renderImplementationMarkdown(state: ImplementationStateWire): st
     '# Implementation',
     '',
     `- **Status:** ${overallStatus(state)}`,
-    `- **Landed:** ${state.landedTaskIds.length} of ${state.tasks.length} tasks`
+    `- **Landed:** ${state.landedSubtaskIds.length} of ${state.subtasks.length} subtasks`
   ]
   if (state.currentWave !== null) lines.push(`- **Current wave:** ${state.currentWave}`)
   if (state.branch) lines.push(`- **Branch:** ${code(state.branch)}`)
@@ -66,7 +66,7 @@ export function renderImplementationMarkdown(state: ImplementationStateWire): st
   if (state.backend) lines.push(`- **Sandbox:** ${code(state.backend)}`)
   if (state.latestRunId) lines.push(`- **Latest run:** ${code(state.latestRunId)}`)
   if (state.pause) lines.push(`- **Paused:** ${pauseLine(state.pause)}`)
-  if (state.tasks.some((t) => t.unsandboxed)) {
+  if (state.subtasks.some((t) => t.unsandboxed)) {
     lines.push('- **Warning:** some work ran without a sandbox.')
   }
   lines.push('')
@@ -96,27 +96,27 @@ export function renderImplementationMarkdown(state: ImplementationStateWire): st
       '',
       `Wave checks: ${wave.checks}. Integration reviews: ${passes(wave.passes)}.`,
       '',
-      '| Task | Title | Status | Builder | Audit | Checks | Reviews | Commit |',
+      '| Subtask | Title | Status | Builder | Audit | Checks | Reviews | Commit |',
       '|---|---|---|---|---|---|---|---|'
     )
-    for (const task of state.tasks.filter((t) => t.wave === wave.wave)) {
+    for (const subtask of state.subtasks.filter((t) => t.wave === wave.wave)) {
       const cells = [
-        code(task.taskId),
-        text(task.title),
-        `${task.status}${task.unsandboxed ? ' (unsandboxed)' : ''}`,
-        task.builderAgentId ? code(task.builderAgentId) : '—',
-        task.audit,
-        task.checks,
-        passes(task.passes),
-        task.landedCommitSha ? code(task.landedCommitSha.slice(0, 12)) : '—'
+        code(subtask.subtaskId),
+        text(subtask.title),
+        `${subtask.status}${subtask.unsandboxed ? ' (unsandboxed)' : ''}`,
+        subtask.builderAgentId ? code(subtask.builderAgentId) : '—',
+        subtask.audit,
+        subtask.checks,
+        passes(subtask.passes),
+        subtask.landedCommitSha ? code(subtask.landedCommitSha.slice(0, 12)) : '—'
       ]
       lines.push(`| ${cells.join(' | ')} |`)
     }
     lines.push('')
-    for (const task of state.tasks.filter((t) => t.wave === wave.wave)) {
-      if (task.unacknowledgedProtectedPaths.length === 0) continue
-      const paths = task.unacknowledgedProtectedPaths.map((p) => code(p)).join(', ')
-      lines.push(`${code(task.taskId)} needs acknowledgement for: ${paths}`, '')
+    for (const subtask of state.subtasks.filter((t) => t.wave === wave.wave)) {
+      if (subtask.unacknowledgedProtectedPaths.length === 0) continue
+      const paths = subtask.unacknowledgedProtectedPaths.map((p) => code(p)).join(', ')
+      lines.push(`${code(subtask.subtaskId)} needs acknowledgement for: ${paths}`, '')
     }
   }
 

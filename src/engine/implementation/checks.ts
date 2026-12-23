@@ -200,7 +200,7 @@ export async function runBaselineChecks(
   return {
     ...failure,
     reason: 'baseline-red',
-    message: `The base already fails before any task ran. ${outcome.message}`,
+    message: `The base already fails before any subtask ran. ${outcome.message}`,
     repairable: false
   }
 }
@@ -220,7 +220,7 @@ export type CheckTarget =
 export async function resolveCheckTarget(params: {
   git: HardenedGit
   scopeId: string
-  /** `ImplementationState.landedTaskIds` holds the task, or the scope is a wave. */
+  /** `ImplementationState.landedSubtaskIds` holds the subtask, or the scope is a wave. */
   landed: boolean
   records: Pick<ImplementationRecords, 'build'>
   gitFacts: Pick<GitFacts, 'branch' | 'tipTreeSha' | 'tipCodeTreeSha'>

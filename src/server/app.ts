@@ -732,7 +732,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
               slug: c.req.param('slug'),
               action,
               config,
-              options: { wave: body.wave, taskId: body.taskId, builder: body.builder }
+              options: { wave: body.wave, subtaskId: body.subtaskId, builder: body.builder }
             })
           : {}
       const preview = previewBatchCost({
@@ -744,10 +744,10 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         autoReview: body.autoReview,
         skipInitialSynthesis: body.skipInitialSynthesis
       })
-      const { graph, landedTaskIds, wave, taskId } = implementation
-      if (action === 'implement' && graph && landedTaskIds) {
+      const { graph, landedSubtaskIds, wave, subtaskId } = implementation
+      if (action === 'implement' && graph && landedSubtaskIds) {
         preview.notes.push(
-          ...(await collectPreviewNotes({ engine, graph, landedTaskIds, wave, taskId }))
+          ...(await collectPreviewNotes({ engine, graph, landedSubtaskIds, wave, subtaskId }))
         )
       }
       return c.json({ ok: true, preview })

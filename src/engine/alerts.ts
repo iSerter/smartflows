@@ -101,7 +101,7 @@ function isLoopbackUrl(urlStr: string | null | undefined): boolean {
 function configuredBuilderIds(config: EffectiveSmartFlowsConfig): string[] {
   const { builder } = config.implementation
   return [
-    ...new Set([builder.agent, ...Object.values(builder.perWave), ...Object.values(builder.perTask)])
+    ...new Set([builder.agent, ...Object.values(builder.perWave), ...Object.values(builder.perSubtask)])
   ]
 }
 

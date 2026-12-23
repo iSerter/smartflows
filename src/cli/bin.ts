@@ -878,7 +878,7 @@ export async function runCli(argv = process.argv): Promise<void> {
       }
       for (const { state } of items) {
         console.log(
-          `${state.slug.padEnd(26)} [${state.badge}] — proposals=${state.activeProposalCount}, inFlight=${state.inFlightRuns.length}${state.implementation?.started ? `, landed=${state.implementation.landedTaskIds.length}/${state.implementation.tasks.length}` : ''}`
+          `${state.slug.padEnd(26)} [${state.badge}] — proposals=${state.activeProposalCount}, inFlight=${state.inFlightRuns.length}${state.implementation?.started ? `, landed=${state.implementation.landedSubtaskIds.length}/${state.implementation.subtasks.length}` : ''}`
         )
       }
     })

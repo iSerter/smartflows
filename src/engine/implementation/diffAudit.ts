@@ -163,14 +163,14 @@ export function parseRawDiff(bytes: Uint8Array | string): RawDiffEntry[] {
 // ── Audit ──────────────────────────────────────────────────────────────
 
 export interface ProtectedPathAcknowledgement {
-  taskId: string
+  subtaskId: string
   path: string
 }
 
 export interface AuditDiffInput {
   entries: readonly RawDiffEntry[]
-  task: { id: string; ownedPaths: readonly string[] }
-  /** Replaces `task.ownedPaths`, e.g. the union of a wave's paths for a fix attempt. */
+  subtask: { id: string; ownedPaths: readonly string[] }
+  /** Replaces `subtask.ownedPaths`, e.g. the union of a wave's paths for a fix attempt. */
   ownedPaths?: readonly string[]
   config: {
     tasksDir: string
@@ -258,10 +258,10 @@ function section(title: string, paths: string[]): string[] {
 
 /** Puts each changed path into the first matching class of the plan's path table. */
 export function auditDiff(input: AuditDiffInput): DiffAuditResult {
-  const owned = compileMatcher(input.ownedPaths ?? input.task.ownedPaths)
+  const owned = compileMatcher(input.ownedPaths ?? input.subtask.ownedPaths)
   const hot = compileMatcher(input.config.implementation.integration.hotFiles)
   const acknowledged = new Set(
-    input.acknowledgements.filter((a) => a.taskId === input.task.id).map((a) => a.path)
+    input.acknowledgements.filter((a) => a.subtaskId === input.subtask.id).map((a) => a.path)
   )
   const classes = {
     forbidden: new Set<string>(),
@@ -298,10 +298,10 @@ export function auditDiff(input: AuditDiffInput): DiffAuditResult {
   if (forbidden.length > 0 || outOfScope.length > 0) {
     reason = 'scope-violation'
     repairMessage = [
-      'The change touches paths this task may not modify. Revert every path listed below and keep the rest of the work.',
+      'The change touches paths this subtask may not modify. Revert every path listed below and keep the rest of the work.',
       '',
-      ...section('Forbidden for every task:', forbidden),
-      ...section('Outside the paths this task owns:', outOfScope),
+      ...section('Forbidden for every subtask:', forbidden),
+      ...section('Outside the paths this subtask owns:', outOfScope),
       ...section('Ignored invalid owned path patterns:', [...owned.invalid].sort())
     ]
       .join('\n')

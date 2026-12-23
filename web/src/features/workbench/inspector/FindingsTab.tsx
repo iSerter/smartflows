@@ -21,10 +21,10 @@ export function FindingsTab({
   detail: FullTaskDetail
   slug: string
   projectId: string
-  /** A task ID, when opened from its card. */
+  /** A subtask ID, when opened from its card. */
   initialSearch: string
   onJumpToMasterHeading: (heading: string) => void
-  onOpenCode: (target: { taskId: string; file: string; label: string }) => void
+  onOpenCode: (target: { subtaskId: string; file: string; label: string }) => void
 }) {
   const [filterRes, setFilterRes] = useState<FindingResolutionFilter>('all')
   const [search, setSearch] = useState(initialSearch)
@@ -50,7 +50,7 @@ export function FindingsTab({
     )
     return () => ac.abort()
   }, [built, slug, projectId, detail])
-  const taskIds = new Set(detail.state.implementation?.tasks.map((t) => t.taskId))
+  const subtaskIds = new Set(detail.state.implementation?.subtasks.map((t) => t.subtaskId))
 
   const allItems = useMemo(
     () => [
@@ -128,7 +128,7 @@ export function FindingsTab({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={built ? 'Filter by ID, task, title or file…' : 'Filter by ID, title, or heading…'}
+            placeholder={built ? 'Filter by ID, subtask, title or file…' : 'Filter by ID, title, or heading…'}
             className="h-9 w-full rounded-xl border border-hairline bg-canvas pl-9 pr-3 text-[13px] text-fg focus:border-accent focus:outline-none"
           />
         </div>
@@ -177,14 +177,14 @@ export function FindingsTab({
 
               {item.codeAnchor && (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  {item.scopeId && taskIds.has(item.scopeId) && !item.anchorUnresolved ? (
+                  {item.scopeId && subtaskIds.has(item.scopeId) && !item.anchorUnresolved ? (
                     <Button
                       variant="ghost"
                       size="xs"
                       className="-ml-2 h-auto min-h-8 text-accent-link"
                       onClick={() =>
                         onOpenCode({
-                          taskId: item.scopeId!,
+                          subtaskId: item.scopeId!,
                           file: item.codeAnchor!.file,
                           label: item.codeAnchor!.label
                         })

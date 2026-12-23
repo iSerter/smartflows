@@ -21,7 +21,7 @@ import {
 
 const item: BuilderPromptInput['item'] = {
   scopeId: 'T03',
-  kind: 'task',
+  kind: 'subtask',
   wave: 1,
   title: 'Add parser',
   specMarkdown: 'Write the parser.',
@@ -81,7 +81,7 @@ describe('buildBuilderPrompt', () => {
       'Never touch `tasks/`',
       'Never commit',
       '`pnpm test parser`',
-      '`/guest/context/task-spec.md`',
+      '`/guest/context/subtask-spec.md`',
       '`/guest/context/master-plan.md`'
     ]) {
       expect(prompt).toContain(text)
@@ -190,7 +190,7 @@ describe('review prompts', () => {
   })
 
   it('describes the wave for an integration review', () => {
-    const params = { ...input, wave: 2, tasks: [{ id: 'T03', title: 'Add parser' }] }
+    const params = { ...input, wave: 2, subtasks: [{ id: 'T03', title: 'Add parser' }] }
     const prompt = buildIntegrationReviewPrompt({ ...params, final: true })
     expect(prompt).toContain('wave 2')
     expect(prompt).toContain('T03: Add parser')
@@ -219,7 +219,7 @@ describe('rubrics and split prompts', () => {
     expect(prompt).toContain('must still own it')
   })
 
-  describe('task sizing', () => {
+  describe('subtask sizing', () => {
     const RULES = [
       'fills one focused agent session, including its tests',
       'Split only for a concrete reason',

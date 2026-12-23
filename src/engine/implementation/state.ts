@@ -16,10 +16,10 @@ import type {
 import type {
   GitFacts,
   ImplementationState,
-  ImplementationTaskState,
+  ImplementationSubtaskState,
   ImplementationWaveState
 } from './contracts'
-import { computeGateConfigHash, computeTaskSpecSha256 } from './hashing'
+import { computeGateConfigHash, computeSubtaskSpecSha256 } from './hashing'
 import { recordNumber, recordRelPath, type ImplementationRecords } from './records'
 
 export interface EvaluateImplementationStateInput {
@@ -195,7 +195,7 @@ export function evaluatePasses(params: {
   })
 }
 
-// ── Tasks ──────────────────────────────────────────────────────────────
+// ── Subtasks ──────────────────────────────────────────────────────────────
 
 /** Latest completed build, or the latest attempt when none has completed. */
 function currentBuild(builds: BuildRecord[]): BuildRecord | undefined {
@@ -207,11 +207,11 @@ function findLanding(
   records: ImplementationRecords,
   gitFacts: GitFacts | null
 ): LandingRecord | undefined {
-  const landings = inScope(records.landing, node.id).filter((l) => l.kind === 'task')
+  const landings = inScope(records.landing, node.id).filter((l) => l.kind === 'subtask')
   if (landings.length === 0 || !gitFacts) return undefined
-  const specSha256 = computeTaskSpecSha256(node)
+  const specSha256 = computeSubtaskSpecSha256(node)
   return landings.findLast(
-    (l) => l.taskSpecSha256 === specSha256 && gitFacts.ancestorShas.has(l.commitSha)
+    (l) => l.subtaskSpecSha256 === specSha256 && gitFacts.ancestorShas.has(l.commitSha)
   )
 }
 
@@ -221,7 +221,7 @@ function unacknowledgedPaths(node: SubtaskNode, records: ImplementationRecords):
   if (!audit || audit.unacknowledgedProtected.length === 0) return []
   const acknowledged = new Set(
     records.decision.flatMap((d) =>
-      d.kind === 'ack-protected-paths' && d.taskId === node.id ? d.paths : []
+      d.kind === 'ack-protected-paths' && d.subtaskId === node.id ? d.paths : []
     )
   )
   return audit.unacknowledgedProtected.filter((p) => !acknowledged.has(p))
@@ -326,7 +326,7 @@ export function evaluateImplementationState(
   let earlierPassed = true
   const waves = waveNumbers.map((wave): ImplementationWaveState => {
     const scopeId = `W${wave}`
-    const taskIds = nodes.filter((n) => n.wave === wave).map((n) => n.id)
+    const subtaskIds = nodes.filter((n) => n.wave === wave).map((n) => n.id)
     const isFinal = wave === finalWave
     const requiredPasses =
       isFinal || config.integration.reviewWaves === 'every' ? config.integrationReviewPasses : []
@@ -337,15 +337,15 @@ export function evaluateImplementationState(
     }
     const checks = evaluateChecks(records, scopeId, tip).status
     const gate = inScope(records.gate, scopeId).at(-1)
-    const allLanded = taskIds.every((id) => landings.has(id))
+    const allLanded = subtaskIds.every((id) => landings.has(id))
     const passed =
       gate !== undefined &&
       gate.passed &&
       allLanded &&
       !hasCorruptSince(records, 'gate', scopeId, recordNumber(gate.id)) &&
       gitFacts?.ancestorShas.has(gate.tipSha) === true &&
-      new Set(gate.taskIds).size === taskIds.length &&
-      taskIds.every((id) => gate.taskIds.includes(id)) &&
+      new Set(gate.subtaskIds).size === subtaskIds.length &&
+      subtaskIds.every((id) => gate.subtaskIds.includes(id)) &&
       requiredPasses.every((p) => gate.approvedPassIds.includes(p.id)) &&
       (!isFinal || (gate.final && matchesBinding(gate, tip) && checks !== 'failed'))
 
@@ -380,17 +380,17 @@ export function evaluateImplementationState(
     return {
       wave,
       status,
-      taskIds,
+      subtaskIds,
       // A passed gate stays valid after later waves move the tip.
       checks: passed ? (gate.checkId ? 'passed' : checks === 'stale' ? 'none' : checks) : checks,
       passes
     }
   })
 
-  const landedTaskIds = nodes.filter((n) => landings.has(n.id)).map((n) => n.id)
+  const landedSubtaskIds = nodes.filter((n) => landings.has(n.id)).map((n) => n.id)
   const readyToMerge =
     nodes.length > 0 &&
-    landedTaskIds.length === nodes.length &&
+    landedSubtaskIds.length === nodes.length &&
     waves.every((w) => w.status === 'passed') &&
     openEscalations.length === 0 &&
     // It could be an open escalation, so a human has to look at it first.
@@ -398,7 +398,7 @@ export function evaluateImplementationState(
 
   const pauses = running || readyToMerge ? [] : runPauses(records, openEscalations.length > 0)
 
-  // Tasks
+  // Subtasks
   const openWave = waves.find((w) => w.status !== 'passed')
   const canStart = (node: SubtaskNode): boolean =>
     openWave?.status === 'open' &&
@@ -406,21 +406,21 @@ export function evaluateImplementationState(
     !landings.has(node.id) &&
     node.dependsOn.every((id) => landings.has(id))
 
-  const tasks = nodes.map((node): ImplementationTaskState => {
+  const subtasks = nodes.map((node): ImplementationSubtaskState => {
     const landing = landings.get(node.id)
     const builds = inScope(records.build, node.id)
     const latestBuild = builds.at(-1)
     const landedBuild = landing && builds.find((b) => b.id === landing.buildId)
     const candidate = landedBuild ?? currentBuild(builds)
     const specIsCurrent =
-      !candidate?.taskSpecSha256 || candidate.taskSpecSha256 === computeTaskSpecSha256(node)
+      !candidate?.subtaskSpecSha256 || candidate.subtaskSpecSha256 === computeSubtaskSpecSha256(node)
     if (!landing && !specIsCurrent) {
-      warnings.push(`${node.id}: ${candidate!.id} was built from an older task spec.`)
+      warnings.push(`${node.id}: ${candidate!.id} was built from an older subtask spec.`)
     }
 
     const unacknowledged = landing ? [] : unacknowledgedPaths(node, records)
     const ownPause = pauses.find((p) => p.scopeId === node.id)
-    let status: ImplementationTaskState['status']
+    let status: ImplementationSubtaskState['status']
     if (landing) status = 'landed'
     else if (escalatedScopes.has(node.id)) status = 'escalated'
     else if (!canStart(node)) status = 'blocked'
@@ -436,7 +436,7 @@ export function evaluateImplementationState(
       ...(landing ? [landing] : [])
     ]
     return {
-      taskId: node.id,
+      subtaskId: node.id,
       title: node.title,
       wave: node.wave,
       status,
@@ -484,10 +484,10 @@ export function evaluateImplementationState(
     ...(gitFacts?.tipSha ? { tipSha: gitFacts.tipSha } : {}),
     currentWave: openWave?.wave ?? null,
     waves,
-    tasks,
-    // Includes tasks with a checkpoint to resume. Nothing new starts during an escalation.
-    readyTaskIds: openEscalations.length > 0 ? [] : nodes.filter(canStart).map((n) => n.id),
-    landedTaskIds,
+    subtasks,
+    // Includes subtasks with a checkpoint to resume. Nothing new starts during an escalation.
+    readySubtaskIds: openEscalations.length > 0 ? [] : nodes.filter(canStart).map((n) => n.id),
+    landedSubtaskIds,
     pause: pauses[0] ?? null,
     openEscalations,
     warnings

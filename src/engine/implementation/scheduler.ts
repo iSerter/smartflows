@@ -17,7 +17,7 @@ import type {
   WorkItem
 } from './contracts'
 import type { HardenedGit } from './gitPlumbing'
-import { computeTaskSpecSha256 } from './hashing'
+import { computeSubtaskSpecSha256 } from './hashing'
 import type { IntegrationTarget } from './integrationBranch'
 import { checkRunIsCurrent } from './landing'
 import { ImplementRefusedError, checkBaseline } from './preflight'
@@ -27,7 +27,7 @@ import {
   redactAndBound,
   writeImplementationRecord
 } from './records'
-import type { TaskRunOutcome, TaskRunner } from './taskRunner'
+import type { SubtaskRunOutcome, SubtaskRunner } from './subtaskRunner'
 import { evaluateRunState, runWaveGate } from './waveGate'
 
 const MAX_MESSAGE_BYTES = 4_096
@@ -35,7 +35,7 @@ const MAX_MESSAGE_BYTES = 4_096
 // ── Landing order ──────────────────────────────────────────────────────
 
 /**
- * Lets one task land at a time. When several wait, the lowest task ID goes first, so the
+ * Lets one subtask land at a time. When several wait, the lowest subtask ID goes first, so the
  * order does not depend on which sandbox happened to be faster.
  */
 export function createLandingQueue(lander: Lander): Lander {
@@ -51,7 +51,7 @@ export function createLandingQueue(lander: Lander): Lander {
     async land(req) {
       await new Promise<void>((resolve) => {
         waiting.push({ id: req.item.scopeId, start: resolve })
-        // Later, so that tasks which finish together are compared.
+        // Later, so that subtasks which finish together are compared.
         setImmediate(next)
       })
       try {
@@ -69,35 +69,35 @@ const compareIds = (a: string, b: string): number =>
 
 // ── Selection ──────────────────────────────────────────────────────────
 
-export interface TaskSelection {
+export interface SubtaskSelection {
   wave?: number
-  taskId?: string
+  subtaskId?: string
 }
 
-/** The unlanded tasks of a selection. Throws when their dependencies have not landed. */
-export function selectTasks(
+/** The unlanded subtasks of a selection. Throws when their dependencies have not landed. */
+export function selectSubtasks(
   nodes: SubtaskNode[],
-  state: Pick<ImplementationState, 'landedTaskIds' | 'waves'>,
-  selection: TaskSelection
+  state: Pick<ImplementationState, 'landedSubtaskIds' | 'waves'>,
+  selection: SubtaskSelection
 ): SubtaskNode[] {
-  const { wave, taskId } = selection
-  const landed = new Set(state.landedTaskIds)
+  const { wave, subtaskId } = selection
+  const landed = new Set(state.landedSubtaskIds)
   const refuse = (message: string): never => {
     throw new ImplementRefusedError(message)
   }
-  if (taskId !== undefined) {
-    const node = nodes.find((n) => n.id === taskId)
-    if (!node) return refuse(`Unknown task '${taskId}'.`)
+  if (subtaskId !== undefined) {
+    const node = nodes.find((n) => n.id === subtaskId)
+    if (!node) return refuse(`Unknown subtask '${subtaskId}'.`)
     if (wave !== undefined && node.wave !== wave) {
-      return refuse(`${taskId} belongs to wave ${node.wave}, not to wave ${wave}.`)
+      return refuse(`${subtaskId} belongs to wave ${node.wave}, not to wave ${wave}.`)
     }
-    if (landed.has(taskId)) return refuse(`${taskId} has already landed.`)
+    if (landed.has(subtaskId)) return refuse(`${subtaskId} has already landed.`)
     const missing = node.dependsOn.filter((id) => !landed.has(id))
     if (missing.length > 0) {
-      return refuse(`${taskId} depends on ${missing.join(', ')}, which has not landed.`)
+      return refuse(`${subtaskId} depends on ${missing.join(', ')}, which has not landed.`)
     }
   }
-  const target = taskId === undefined ? wave : nodes.find((n) => n.id === taskId)!.wave
+  const target = subtaskId === undefined ? wave : nodes.find((n) => n.id === subtaskId)!.wave
   if (target !== undefined) {
     if (!nodes.some((n) => n.wave === target)) return refuse(`There is no wave ${target}.`)
     const open = state.waves.find((w) => w.wave < target && w.status !== 'passed')
@@ -107,7 +107,7 @@ export function selectTasks(
     (n) =>
       !landed.has(n.id) &&
       (wave === undefined || n.wave === wave) &&
-      (taskId === undefined || n.id === taskId)
+      (subtaskId === undefined || n.id === subtaskId)
   )
 }
 
@@ -120,14 +120,14 @@ export interface RunScheduleOptions {
   target: IntegrationTarget
   /** After the run record was written and the integration branch exists. */
   ctx: RunContext
-  selection: TaskSelection
+  selection: SubtaskSelection
   checks: CheckRunner
   reviewer: ReviewInvoker
-  /** One runner per task. Their landers have to share one `createLandingQueue`. */
-  runnerFor: (item: WorkItem) => TaskRunner
-  /** Discards unlanded work of the selected tasks first. */
+  /** One runner per subtask. Their landers have to share one `createLandingQueue`. */
+  runnerFor: (item: WorkItem) => SubtaskRunner
+  /** Discards unlanded work of the selected subtasks first. */
   fresh?: boolean
-  /** For every selected task. */
+  /** For every selected subtask. */
   note?: string
   builderOverride?: string
   /** Lease ID of this command, for `MilestoneEvent.leaseRunId`. */
@@ -178,7 +178,7 @@ export function sortReasons(reasons: StopReason[]): StopReason[] {
   )
 }
 
-/** Runs ready tasks wave by wave until everything is done or a human is needed. */
+/** Runs ready subtasks wave by wave until everything is done or a human is needed. */
 export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleResult> {
   const { taskDir, config, ctx, selection } = opts
   const now = opts.now ?? Date.now
@@ -240,7 +240,7 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
   /** `scopeId` is null for a reason that concerns the whole run. */
   const settle = (
     scopeId: string | null,
-    outcome: Exclude<TaskRunOutcome, { status: 'landed' }>
+    outcome: Exclude<SubtaskRunOutcome, { status: 'landed' }>
   ): void => {
     if (outcome.status === 'cancelled') {
       cancelled = true
@@ -253,7 +253,7 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
       halted ??= `${scopeId ?? 'the run'} paused`
     }
   }
-  /** A broken sandbox or a bug. The other tasks still get to save their work. */
+  /** A broken sandbox or a bug. The other subtasks still get to save their work. */
   const settleError = (scopeId: string | null, err: unknown): void => {
     if (ctx.signal.aborted) return settle(scopeId, { status: 'cancelled' })
     const text = err instanceof Error ? err.message : String(err)
@@ -291,23 +291,23 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
     return true
   }
 
-  // ── Tasks of one wave ────────────────────────────────────────────────
+  // ── Subtasks of one wave ────────────────────────────────────────────────
 
   const selected = new Set(
-    selectTasks(ctx.graph.subtasks, (await evaluate()).state, selection).map((n) => n.id)
+    selectSubtasks(ctx.graph.subtasks, (await evaluate()).state, selection).map((n) => n.id)
   )
   const attempted = new Set<string>()
-  const runTasks = async (): Promise<void> => {
+  const runSubtasks = async (): Promise<void> => {
     const running = new Map<string, Promise<void>>()
     const startReady = async (): Promise<void> => {
       const { state } = await evaluate()
-      for (const id of [...state.readyTaskIds].sort(compareIds)) {
+      for (const id of [...state.readySubtaskIds].sort(compareIds)) {
         if (running.size >= maxConcurrent) return
         if (!selected.has(id) || attempted.has(id)) continue
         if (!(await mayContinue())) return
         attempted.add(id)
         const node = ctx.graph.subtasks.find((n) => n.id === id)!
-        const work = runTask(node).finally(() => running.delete(id))
+        const work = runSubtask(node).finally(() => running.delete(id))
         running.set(id, work)
       }
     }
@@ -318,16 +318,16 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
       changed()
     }
   }
-  const runTask = async (node: SubtaskNode): Promise<void> => {
+  const runSubtask = async (node: SubtaskNode): Promise<void> => {
     const item: WorkItem = {
       scopeId: node.id,
-      kind: 'task',
+      kind: 'subtask',
       wave: node.wave,
       title: node.title,
       specMarkdown: node.specMarkdown,
       ownedPaths: node.ownedPaths,
       verifyCommands: node.verifyCommands,
-      taskSpecSha256: computeTaskSpecSha256(node),
+      subtaskSpecSha256: computeSubtaskSpecSha256(node),
       node
     }
     try {
@@ -349,11 +349,11 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
   // ── Waves ────────────────────────────────────────────────────────────
 
   const lastWave =
-    selection.wave ?? ctx.graph.subtasks.find((n) => n.id === selection.taskId)?.wave ?? Infinity
+    selection.wave ?? ctx.graph.subtasks.find((n) => n.id === selection.subtaskId)?.wave ?? Infinity
 
   const runBaseline = async (): Promise<void> => {
     const { state, records, gitFacts } = await evaluate()
-    if (state.landedTaskIds.length > 0 || !gitFacts.tipTreeSha || !gitFacts.tipCodeTreeSha) return
+    if (state.landedSubtaskIds.length > 0 || !gitFacts.tipTreeSha || !gitFacts.tipCodeTreeSha) return
     const outcome = await checkBaseline({
       ctx,
       config,
@@ -389,18 +389,18 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
         reasons.push({ reason: 'wave-complete', scopeId: `W${lastWave}`, message, evidencePaths: [] })
         return
       }
-      await runTasks()
+      await runSubtasks()
       if (halted) return
       const { state } = await evaluate()
       const current = state.waves.find((w) => w.wave === wave)!
       if (current.status === 'open') {
-        const left = current.taskIds.filter((id) => !state.landedTaskIds.includes(id)).join(', ')
-        const { taskId } = selection
+        const left = current.subtaskIds.filter((id) => !state.landedSubtaskIds.includes(id)).join(', ')
+        const { subtaskId } = selection
         reasons.push({
-          reason: taskId ? 'wave-complete' : 'interrupted',
-          scopeId: taskId ?? `W${wave}`,
-          message: taskId
-            ? `${taskId} landed. Wave ${wave} still needs ${left}.`
+          reason: subtaskId ? 'wave-complete' : 'interrupted',
+          scopeId: subtaskId ?? `W${wave}`,
+          message: subtaskId
+            ? `${subtaskId} landed. Wave ${wave} still needs ${left}.`
             : `${left} cannot start. Run \`smartflows status ${ctx.slug}\` for warnings.`,
           evidencePaths: []
         })

@@ -42,7 +42,7 @@ import { evaluateChecks, evaluatePasses } from './state'
 const MAX_MESSAGE_BYTES = 4_096
 const BODY_WIDTH = 72
 
-export interface CreateTaskRunnerOptions {
+export interface CreateSubtaskRunnerOptions {
   git: HardenedGit
   taskDir: string
   config: EffectiveSmartFlowsConfig
@@ -50,7 +50,7 @@ export interface CreateTaskRunnerOptions {
   /** `HookDiscovery.trackedHooksDir` of the run. */
   trackedHooksDir: string | null
   builder: BuilderInvoker
-  /** Of this one task: its cache is deleted once the task has landed. */
+  /** Of this one subtask: its cache is deleted once the subtask has landed. */
   setup: Pick<DependencySetup, 'refreshLockfile' | 'discardPrivateCache'>
   hooks: HookRunner
   checks: CheckRunner
@@ -58,10 +58,10 @@ export interface CreateTaskRunnerOptions {
   lander: Lander
 }
 
-export interface TaskRunRequest {
+export interface SubtaskRunRequest {
   ctx: RunContext
   item: WorkItem
-  /** `codeReviewPasses` for a task. Empty for a wave fix, which the wave gate reviews. */
+  /** `codeReviewPasses` for a subtask. Empty for a wave fix, which the wave gate reviews. */
   passes: ReviewPassConfig[]
   /** Discards unlanded work and builds again from the current tip. */
   fresh?: boolean
@@ -76,22 +76,22 @@ export interface TaskRunRequest {
   shouldStop: () => StopReason | null
 }
 
-export type TaskRunOutcome =
+export type SubtaskRunOutcome =
   | { status: 'landed'; record: LandingRecord; recordPath: string }
   | { status: 'paused'; reason: StopReason }
   | { status: 'escalated'; record: EscalationRecord; recordPath: string }
   /** The signal was aborted. Nothing landed. */
   | { status: 'cancelled' }
 
-export interface TaskRunner {
+export interface SubtaskRunner {
   /** Resolves for every expected pause. Rejects when the sandbox or git itself breaks. */
-  run(req: TaskRunRequest): Promise<TaskRunOutcome>
+  run(req: SubtaskRunRequest): Promise<SubtaskRunOutcome>
 }
 
 interface Candidate {
   build: BuildRecord
   path: string
-  ledgerVerified: boolean
+  findingsLedgerVerified: boolean
 }
 
 interface BuildPlan {
@@ -106,7 +106,7 @@ interface BuildPlan {
 type Action =
   | { do: 'build'; plan: BuildPlan }
   | { do: 'gates'; candidate: Candidate }
-  | { do: 'end'; outcome: TaskRunOutcome }
+  | { do: 'end'; outcome: SubtaskRunOutcome }
 
 const REPAIR_CAUSE: Partial<Record<GateFailure['reason'], BuildCause>> = {
   'scope-violation': 'scope-repair',
@@ -133,17 +133,17 @@ function wrap(text: string): string {
 
 export function buildCommitMessage(item: Pick<WorkItem, 'kind' | 'title'>, summary?: string): string {
   const title = redactAndBound(item.title, 200).replace(/\s+/g, ' ').trim()
-  const subject = `${item.kind === 'task' ? 'feat' : 'fix'}: ${title}`
+  const subject = `${item.kind === 'subtask' ? 'feat' : 'fix'}: ${title}`
   const body = summary ? wrap(redactAndBound(summary, MAX_MESSAGE_BYTES)) : ''
   return joinText(subject, body)
 }
 
-/** Moves one task from ready to landed. Every step it skips is proven by a record. */
-export function createTaskRunner(opts: CreateTaskRunnerOptions): TaskRunner {
+/** Moves one subtask from ready to landed. Every step it skips is proven by a record. */
+export function createSubtaskRunner(opts: CreateSubtaskRunnerOptions): SubtaskRunner {
   return {
     async run(req) {
       try {
-        return await runTask(opts, req)
+        return await runSubtask(opts, req)
       } catch (err) {
         // Aborting makes git and sandbox calls fail in many ways. None is a defect.
         if (req.ctx.signal.aborted) return { status: 'cancelled' }
@@ -162,7 +162,7 @@ export function createTaskRunner(opts: CreateTaskRunnerOptions): TaskRunner {
   }
 }
 
-async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Promise<TaskRunOutcome> {
+async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunRequest): Promise<SubtaskRunOutcome> {
   const { git, taskDir, config, setup } = opts
   const { ctx, item, passes } = req
   const { scopeId } = item
@@ -182,7 +182,7 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
 
   // ── Ending ───────────────────────────────────────────────────────────
 
-  const end = (outcome: TaskRunOutcome): Action => ({ do: 'end', outcome })
+  const end = (outcome: SubtaskRunOutcome): Action => ({ do: 'end', outcome })
   const pause = (failure: GateFailure, evidence: string[] = [], hint = ''): Action => {
     if (signal.aborted) return end({ status: 'cancelled' })
     return end({
@@ -300,7 +300,7 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
 
     let found: BuildRecord | null = null
     for (const build of req.fresh ? [] : unlanded.reverse()) {
-      if (build.taskSpecSha256 !== item.taskSpecSha256) break
+      if (build.subtaskSpecSha256 !== item.subtaskSpecSha256) break
       // An attempt that changed nothing would only hide the reason of the one before it.
       if (build.status !== 'completed' && build.treeSha === build.startTreeSha) continue
       if (!(await hasCheckpoint(git, build))) continue
@@ -355,7 +355,7 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
     if (note) return buildFrom(found, { cause: 'resume', feedback: note })
     return {
       do: 'gates',
-      candidate: { build: found, path, ledgerVerified: false }
+      candidate: { build: found, path, findingsLedgerVerified: false }
     }
   }
 
@@ -385,7 +385,7 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
     if (!outcome.ok) return pause(outcome)
     return {
       do: 'gates',
-      candidate: { build: outcome.record, path: outcome.recordPath, ledgerVerified: false }
+      candidate: { build: outcome.record, path: outcome.recordPath, findingsLedgerVerified: false }
     }
   }
 
@@ -460,7 +460,7 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
     )
     // A review of this build started only after its findings ledger was accepted.
     const accepted =
-      c.ledgerVerified ||
+      c.findingsLedgerVerified ||
       reviews.some((r) => r.buildId === build.id) ||
       records['findings-ledger'].some((l) => l.scopeId === scopeId && l.buildId === build.id)
     if (accepted || !hasFindings) return null
@@ -497,7 +497,7 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
     return opts.checks.run({
       ctx,
       scopeId,
-      kind: 'task',
+      kind: 'subtask',
       buildId: build.id,
       ...tree,
       commands,
@@ -619,7 +619,7 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
       const last = passes.at(-1)
       if (!last) return { ok: true }
       const { firstPassTreeSha: _, ...shared } = reviewRequest(build, last)
-      // The diff since the first pass would show the work of other tasks as well.
+      // The diff since the first pass would show the work of other subtasks as well.
       return opts.reviewer.review({
         ...shared,
         baseTreeSha,
@@ -667,7 +667,7 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
     }
     const answered = await checkLedger(c)
     if (answered) return answered
-    c = { ...c, ledgerVerified: true }
+    c = { ...c, findingsLedgerVerified: true }
 
     const explained = report?.noChangeReason || report?.findingsLedgerEntries.length
     if (c.build.treeSha === c.build.baseTreeSha && !explained) {
@@ -678,7 +678,7 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
         evidencePaths: [],
         repairable: true,
         repairMessage:
-          'You changed no files. Do the work now. If the repository already does everything the task asks for, explain that in `noChangeReason`.'
+          'You changed no files. Do the work now. If the repository already does everything the subtask asks for, explain that in `noChangeReason`.'
       }
       return repair(c, failure, 'resume')
     }
@@ -745,6 +745,6 @@ function describeAnswer(
     (d) => d.kind === 'dismiss-escalation' && d.escalationId === escalation.id
   )
   return dismissal?.kind === 'dismiss-escalation'
-    ? `A human dismissed your escalation ${escalation.id}, so the plan stays as it is. Finish the task without raising it again. Their reason:\n\n${dismissal.rationale}`
-    : `The plan was revised after your escalation ${escalation.id}. Read the current plan and finish the task.`
+    ? `A human dismissed your escalation ${escalation.id}, so the plan stays as it is. Finish the subtask without raising it again. Their reason:\n\n${dismissal.rationale}`
+    : `The plan was revised after your escalation ${escalation.id}. Read the current plan and finish the subtask.`
 }

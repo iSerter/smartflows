@@ -1,20 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { SandboxUnavailableError } from '../../sandbox/drivers/unavailable'
 import { writeImplementationRecord } from './records'
-import { buildCommitMessage } from './taskRunner'
+import { buildCommitMessage } from './subtaskRunner'
 import { installLandingFixture, sh, taskDir } from './testing/landingFixture'
 import { NEW, NEWER, fixes, gateFailure, pass, paused, setupRunner } from './testing/runnerFixture'
 
 installLandingFixture()
 
-describe('createTaskRunner gates', () => {
+describe('createSubtaskRunner gates', () => {
   it('runs every gate in order and lands the reviewed tree', async () => {
     const t = await setupRunner({ steps: [NEW] })
     const outcome = await t.run({ passes: [pass('p1'), pass('p2')] })
     expect(outcome).toMatchObject({ status: 'landed', record: { buildId: 'build-01' } })
     expect(t.log).toEqual(['build:initial', 'hooks', 'checks', 'review:p1', 'review:p2'])
     expect(sh(['show', `${t.tip()}:src/new.ts`])).toBe('one')
-    expect(t.message()).toMatch(/^feat: Task T01\n\nDid it\n\nSmartFlows-Task: T01/)
+    expect(t.message()).toMatch(/^feat: Subtask T01\n\nDid it\n\nSmartFlows-Subtask: T01/)
     expect(t.setup.discardPrivateCache).toHaveBeenCalledOnce()
     expect(t.reviewed[0]).not.toHaveProperty('firstPassTreeSha')
     expect(t.reviewed[1]!.firstPassTreeSha).toBe(t.reviewed[0]!.treeSha)
@@ -85,7 +85,7 @@ describe('createTaskRunner gates', () => {
     expect(await t.run({ item })).toMatchObject(paused('protected-path', /AGENTS\.md/))
     expect(t.log).toEqual(['build:initial'])
     await writeImplementationRecord(taskDir, 'decision', {
-      kind: 'ack-protected-paths', by: 'h', taskId: 'T01', paths: ['AGENTS.md']
+      kind: 'ack-protected-paths', by: 'h', subtaskId: 'T01', paths: ['AGENTS.md']
     })
     expect(await t.run({ item })).toMatchObject({ status: 'landed' })
     expect(t.log).toEqual(['hooks', 'checks', 'review:p1'])
@@ -110,7 +110,7 @@ describe('createTaskRunner gates', () => {
   })
 })
 
-describe('createTaskRunner reviews', () => {
+describe('createSubtaskRunner reviews', () => {
   it('revises for the rejecting pass and never repeats an approved one', async () => {
     const t = await setupRunner({
       steps: [NEW, { ...NEWER, report: { findingsLedgerEntries: [fixes('F-build-01')] } }],
@@ -160,7 +160,7 @@ describe('createTaskRunner reviews', () => {
 
 describe('buildCommitMessage', () => {
   it('wraps the summary and keeps the subject on one line', () => {
-    const message = buildCommitMessage({ kind: 'task', title: 'Add\nthings' }, 'word '.repeat(40))
+    const message = buildCommitMessage({ kind: 'subtask', title: 'Add\nthings' }, 'word '.repeat(40))
     const [subject, blank, ...body] = message.split('\n')
     expect([subject, blank]).toEqual(['feat: Add things', ''])
     expect(Math.max(...body.map((l) => l.length))).toBeLessThanOrEqual(72)

@@ -82,7 +82,7 @@ describe('host hooks', () => {
     const log = path.join(tmp, 'log')
     hook(company(), 'pre-commit', `{ pwd; ls -A; git diff --cached --name-only; git show :src/built.ts; } > '${log}'`)
     hook(company(), 'commit-msg', 'echo "Scanned: yes" >> "$1"')
-    // The user's branch moved on; the hook must still compare with the task base.
+    // The user's branch moved on; the hook must still compare with the subtask base.
     const { commit, treeSha } = await setup()
     put(path.join(repo, 'unrelated.ts'), 'x\n')
     commitAll()

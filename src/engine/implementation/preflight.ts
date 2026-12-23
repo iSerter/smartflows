@@ -88,7 +88,7 @@ export interface PreflightInput {
   config: EffectiveSmartFlowsConfig
   graph: TaskGraphArtifact
   /** Work of this run. Only these need a builder and reviewers. */
-  tasks: SubtaskNode[]
+  subtasks: SubtaskNode[]
   sandbox: Pick<SandboxRegistry, 'select'>
   /** The explicit `--sandbox` flag. */
   sandboxOverride?: SandboxBackend
@@ -118,7 +118,7 @@ export async function runPreflight(
       `Implementation needs git ${version.minimum} or later. ${version.version ? `Git ${version.version} is installed.` : 'The git version could not be read.'}`
     )
   }
-  const { config, tasks } = input
+  const { config, subtasks } = input
   const selection = await input.sandbox.select({
     config: config.implementation.sandbox,
     override: input.sandboxOverride
@@ -126,7 +126,7 @@ export async function runPreflight(
   if (!selection.ok) {
     return failure('sandbox-unavailable', `${selection.detail} ${selection.remediation}`)
   }
-  if (tasks.length > 0) {
+  if (subtasks.length > 0) {
     const [build, review] = await Promise.all([input.detect.build(), input.detect.review()])
     const missing = findMissingAgent(input, build, review)
     if (missing) return failure('agent-unavailable', missing)
@@ -147,10 +147,10 @@ function findMissingAgent(
   const { builder, codeReviewPasses } = config.implementation
   try {
     const builders = new Set(
-      input.tasks.map((t) => {
+      input.subtasks.map((t) => {
         const requestedAgentId =
           input.builderOverride ??
-          builder.perTask[t.id] ??
+          builder.perSubtask[t.id] ??
           builder.perWave[String(t.wave)] ??
           builder.agent
         return resolveCallableAgentId({ requestedAgentId, config, detections: build }).agentId
@@ -176,7 +176,7 @@ function findMissingAgent(
 }
 
 async function collectRepositoryWarnings(input: PreflightInput): Promise<string[]> {
-  const { git, tasks } = input
+  const { git, subtasks } = input
   const warnings: string[] = []
   const files = await git.listTree(await git.treeOf(input.tipSha))
   if ([...files.values()].some((e) => e.type === 'commit')) {
@@ -190,20 +190,20 @@ async function collectRepositoryWarnings(input: PreflightInput): Promise<string[
     }
   }
 
-  const dirty = await findUncommittedOwnedPaths(git, tasks)
+  const dirty = await findUncommittedOwnedPaths(git, subtasks)
   if (dirty.length > 0) {
     const more = dirty.length > 5 ? ` and ${dirty.length - 5} more` : ''
     warnings.push(
-      `Uncommitted changes are not part of the build, but this task owns these paths: ${dirty.slice(0, 5).join(', ')}${more}`
+      `Uncommitted changes are not part of the build, but this subtask owns these paths: ${dirty.slice(0, 5).join(', ')}${more}`
     )
   }
   return warnings
 }
 
-/** Changes in the checkout that no builder will see, although one of `tasks` owns the file. */
+/** Changes in the checkout that no builder will see, although one of `subtasks` owns the file. */
 export async function findUncommittedOwnedPaths(
   git: HardenedGit,
-  tasks: Array<Pick<SubtaskNode, 'ownedPaths'>>
+  subtasks: Array<Pick<SubtaskNode, 'ownedPaths'>>
 ): Promise<string[]> {
   // A linked worktree has its own index and HEAD.
   const dotGit = path.join(git.repoRoot, '.git')
@@ -214,7 +214,7 @@ export async function findUncommittedOwnedPaths(
     ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all'],
     { workTree: git.repoRoot, gitDir, indexFile: path.join(gitDir, 'index') }
   )
-  const owned = tasks.flatMap((t) => t.ownedPaths)
+  const owned = subtasks.flatMap((t) => t.ownedPaths)
   return splitNul(status.stdout)
     .map((line) => line.slice(3))
     .filter((p) => owned.some((pattern) => matchesQuietly(pattern, p)))

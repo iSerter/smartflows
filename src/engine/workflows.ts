@@ -69,7 +69,7 @@ import {
   acknowledgeBaseline,
   acknowledgeProtectedPaths,
   checkTask,
-  collectLandedTaskIds,
+  collectLandedSubtaskIds,
   describeRecords,
   findPlanningSource,
   implementTask,
@@ -2797,7 +2797,7 @@ export class SmartFlowsEngine {
       const hotFiles = config.implementation.enabled
         ? config.implementation.integration.hotFiles
         : undefined
-      const landedSubtaskIds = await collectLandedTaskIds(this.implementationEnv(slug, config))
+      const landedSubtaskIds = await collectLandedSubtaskIds(this.implementationEnv(slug, config))
       let tokensIn = 0
       let tokensOut = 0
       const decompose = async <T>(
@@ -3339,7 +3339,7 @@ export class SmartFlowsEngine {
           slug,
           text: note,
           scope: 'scoped',
-          targetIds: options.taskId ? [options.taskId] : []
+          targetIds: options.subtaskId ? [options.subtaskId] : []
         })
       }
       return outcome
@@ -3391,15 +3391,15 @@ export class SmartFlowsEngine {
 
   async acknowledgeProtectedPaths(params: {
     slug: string
-    taskId: string
+    subtaskId: string
     /** Default: every path that is waiting. */
     paths?: string[]
     by?: string
   }): Promise<EvaluatedTaskState & { decision: DecisionRecord }> {
     const { env } = this.implementationOwner(params.slug)
-    const { taskId, paths, by = this.userLabel() } = params
-    const decision = await acknowledgeProtectedPaths(env, { taskId, paths, by })
-    const state = await this.afterDecision(params.slug, `Accepted protected paths of ${taskId}`)
+    const { subtaskId, paths, by = this.userLabel() } = params
+    const decision = await acknowledgeProtectedPaths(env, { subtaskId, paths, by })
+    const state = await this.afterDecision(params.slug, `Accepted protected paths of ${subtaskId}`)
     return { ...state, decision }
   }
 
@@ -3423,10 +3423,10 @@ export class SmartFlowsEngine {
 
   async getImplementationDiff(
     slug: string,
-    taskId: string,
+    subtaskId: string,
     maxBytes?: number
   ): Promise<ImplementationDiff> {
-    return readImplementationDiff(this.implementationOwner(slug).env, taskId, maxBytes)
+    return readImplementationDiff(this.implementationOwner(slug).env, subtaskId, maxBytes)
   }
 
   /** For GitHub sync, once the task branch holds built code. */

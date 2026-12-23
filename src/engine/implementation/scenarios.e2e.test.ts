@@ -21,7 +21,7 @@ vi.setConfig({ testTimeout: 120_000 })
 const graphOf = (taskDir: string): SubtaskNode[] =>
   JSON.parse(fs.readFileSync(path.join(taskDir, 'data/03-task-graph.json'), 'utf-8')).subtasks
 
-/** Changes one line of the hot `package.json`, which no task owns. */
+/** Changes one line of the hot `package.json`, which no subtask owns. */
 const setVersion = ({ read, write }: GuestBuild, key: string, value: number): void =>
   write('package.json', read('package.json')!.replace(new RegExp(`"${key}": \\d+`), `"${key}": ${value}`))
 
@@ -74,7 +74,7 @@ describe('acceptance', () => {
     expect(first).toMatchObject({
       outcome: 'escalated', escalations: [{ scopeId: 'T04' }], state: { badge: 'PLAN_INVALIDATED' }
     })
-    expect(first.state.implementation!.landedTaskIds).toEqual(['T01', 'T02', 'T03'])
+    expect(first.state.implementation!.landedSubtaskIds).toEqual(['T01', 'T02', 'T03'])
     expect(t.records().build.find((b) => b.scopeId === 'T01' && b.cause === 'check-repair')).toBeTruthy()
     // The second of the two landings had to combine both edits and pass its checks again.
     expect(t.records().landing.filter((l) => l.rebased)).toMatchObject([{ scopeId: 'T03' }])
@@ -113,10 +113,22 @@ describe('acceptance', () => {
 })
 
 describe('record files', () => {
-  it('stores answered findings as findings-ledger-NN.json and finds them again', async () => {
+  it('names the spec, the findings ledger and the commit trailer after their new terms', async () => {
+    const contexts = new Set<string>()
+    const look = ({ spec }: Pick<GuestBuild, 'spec'>): void => {
+      const context = spec.readOnlyMounts.find((m) => m.name === 'context')!.hostPath
+      for (const file of fs.readdirSync(context)) contexts.add(file)
+    }
     const t = await setupEngine({
-      tasks: [node('T01', 0)],
-      review: ({ scopeId, attempt }) => (scopeId === 'T01' && attempt === 1 ? [finding('F-1', 'src/T01.ts')] : [])
+      subtasks: [node('T01', 0)],
+      build: (call) => {
+        look(call)
+        call.write('src/T01.ts', 'T01\n')
+      },
+      review: (call) => {
+        look(call)
+        return call.scopeId === 'T01' && call.attempt === 1 ? [finding('F-1', 'src/T01.ts')] : []
+      }
     })
     expect(await t.engine.runImplement({ slug })).toMatchObject({ outcome: 'ready-to-merge' })
     const files = fs.readdirSync(path.join(t.taskDir, 'data/04-implementation/T01'))
@@ -124,6 +136,11 @@ describe('record files', () => {
     expect(t.records()['findings-ledger']).toMatchObject([
       { id: 'findings-ledger-01', scopeId: 'T01', entries: [{ resolution: 'fixed' }] }
     ])
+    expect([...contexts]).toEqual(expect.arrayContaining(['subtask-spec.md', 'findings-ledger.json']))
+    expect(contexts).not.toContain('task-spec.md')
+    const body = sh(['log', '-1', '--format=%B', 'smartflows/demo'])
+    expect(body).toMatch(/^SmartFlows-Subtask: T01$/m)
+    expect(body).not.toContain('SmartFlows-Task')
   })
 })
 
@@ -158,7 +175,7 @@ describe('primary checkout', () => {
 describe('hot files', () => {
   it('pauses on a real conflict and recovers with a fresh build', async () => {
     const t = await setupEngine({
-      tasks: threeWaves().slice(0, 3),
+      subtasks: threeWaves().slice(0, 3),
       build: (call) => {
         call.write(`src/${call.scopeId}.ts`, `${call.scopeId}\n`)
         if (call.scopeId === 'T02') setVersion(call, 'c', 2)
@@ -169,12 +186,12 @@ describe('hot files', () => {
       outcome: 'paused',
       reasons: [{ reason: 'rebase-conflict', scopeId: 'T03', message: expect.stringContaining('package.json') }]
     })
-    expect(await t.engine.runImplement({ slug, taskId: 'T03' })).toMatchObject({
+    expect(await t.engine.runImplement({ slug, subtaskId: 'T03' })).toMatchObject({
       reasons: [{ reason: 'rebase-conflict' }]
     })
     expect(t.builds()).toEqual(expect.arrayContaining(['T01', 'T02', 'T03']))
     expect(t.builds()).toHaveLength(3)
-    await t.engine.runImplement({ slug, taskId: 'T03', fresh: true })
+    await t.engine.runImplement({ slug, subtaskId: 'T03', fresh: true })
     expect(await t.engine.runImplement({ slug })).toMatchObject({ outcome: 'ready-to-merge' })
     expect(sh(['show', 'smartflows/demo:package.json'])).toContain('"c": 3')
   })
@@ -183,10 +200,10 @@ describe('hot files', () => {
 describe('amend', () => {
   const reword = (t: SubtaskNode): SubtaskNode => ({ ...t, title: `Better ${t.title}`, specMarkdown: 'Better.' })
 
-  it.each(['split', 'approve --split'])('%s never changes landed tasks', async (route) => {
-    const tasks = threeWaves()
-    const everything = { changed: tasks.map(reword), added: [], removedIds: [], unchangedIds: [], sizeJustification: '' }
-    const unlanded = { ...everything, changed: tasks.slice(1).map(reword) }
+  it.each(['split', 'approve --split'])('%s never changes landed subtasks', async (route) => {
+    const subtasks = threeWaves()
+    const everything = { changed: subtasks.map(reword), added: [], removedIds: [], unchangedIds: [], sizeJustification: '' }
+    const unlanded = { ...everything, changed: subtasks.slice(1).map(reword) }
     const t = await setupEngine({
       host: [
         { match: { promptIncludes: 'Your previous answer was rejected' }, output: unlanded },
@@ -205,6 +222,6 @@ describe('amend', () => {
     const after = graphOf(t.taskDir)
     expect(after[0]).toEqual(landed)
     expect(after.slice(1).every((n) => n.title.startsWith('Better'))).toBe(true)
-    expect((await t.engine.getTaskStatus(slug)).state.implementation!.landedTaskIds).toEqual(['T01'])
+    expect((await t.engine.getTaskStatus(slug)).state.implementation!.landedSubtaskIds).toEqual(['T01'])
   })
 })

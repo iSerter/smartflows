@@ -7,7 +7,7 @@ installLandingFixture()
 
 const ESCALATION = { evidence: 'The plan is wrong.', proposedPlanDelta: 'Change it.' }
 
-describe('createTaskRunner escalations', () => {
+describe('createSubtaskRunner escalations', () => {
   it('raises a builder escalation, and continues once a human dismissed it', async () => {
     const t = await setupRunner({
       steps: [{ ...NEW, report: { escalation: { findingIds: [], affectedHeadings: [], ...ESCALATION } } }, NEWER]
@@ -43,7 +43,7 @@ describe('createTaskRunner escalations', () => {
   })
 })
 
-describe('createTaskRunner resume', () => {
+describe('createSubtaskRunner resume', () => {
   it('continues after each gate without repeating paid work', async () => {
     const t = await setupRunner({ steps: [NEW], verdicts: ['approve'] })
     // Stops before the hooks, before the second pass, and before landing.
@@ -102,16 +102,16 @@ describe('createTaskRunner resume', () => {
     expect(sh(['for-each-ref', '--format=%(refname)', 'refs/smartflows'])).not.toContain('build-01')
   })
 
-  it('starts over when the task spec changed', async () => {
+  it('starts over when the subtask spec changed', async () => {
     const t = await setupRunner({ steps: [NEW, NEWER], checks: [gateFailure({ repairable: false })] })
     await t.run()
-    const item = { ...t.item, taskSpecSha256: 'd'.repeat(64) }
+    const item = { ...t.item, subtaskSpecSha256: 'd'.repeat(64) }
     await t.run({ item })
     expect(t.requests[1]!.cause).toBe('initial')
   })
 })
 
-describe('createTaskRunner stop and landing', () => {
+describe('createSubtaskRunner stop and landing', () => {
   it('lets the running step finish and checkpoint on stop', async () => {
     const t = await setupRunner({ steps: [NEW] })
     t.steps[0]!.before = t.stop

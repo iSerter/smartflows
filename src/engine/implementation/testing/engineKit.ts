@@ -31,7 +31,7 @@ export interface GuestBuild {
 export type GuestReview = Pick<GuestBuild, 'scopeId' | 'attempt' | 'prompt' | 'spec'>
 
 export interface GuestScript {
-  /** Default: writes the task's own file. Open findings are answered as fixed. */
+  /** Default: writes the subtask's own file. Open findings are answered as fixed. */
   build?: (call: GuestBuild) => Partial<BuilderReport> | void | Promise<Partial<BuilderReport> | void>
   /** Default: approves. */
   review?: (call: GuestReview) => CodeFinding[] | Promise<CodeFinding[]>
@@ -80,7 +80,7 @@ export function createGuestDriver(script: GuestScript, log: string[]): FakeSandb
       if (request?.op !== 'agent') throw new Error('Unexpected guest request')
       const { prompt } = request.agent
       const wave = /(?:fix for|result of) wave (\d+)/.exec(prompt)?.[1]
-      const scopeId = wave ? `W${wave}` : /task `(T\d+)`/.exec(prompt)![1]!
+      const scopeId = wave ? `W${wave}` : /subtask `(T\d+)`/.exec(prompt)![1]!
       const key = `${spec.phase}:${scopeId}`
       const attempt = (attempts.get(key) ?? 0) + 1
       attempts.set(key, attempt)

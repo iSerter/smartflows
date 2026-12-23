@@ -6,7 +6,7 @@ import {
   IMPLEMENTATION_RECORD_SCHEMAS,
   ImplementationIndexSchema,
   PauseReasonSchema,
-  buildTaskSpecHashInput,
+  buildSubtaskSpecHashInput,
   type ImplementationRecordKind
 } from './implementation'
 
@@ -65,7 +65,7 @@ const samples: Record<ImplementationRecordKind, Record<string, unknown>> = {
     startTreeSha: git,
     ...tree,
     checkpointRef: 'refs/smartflows/x/T01/build-01',
-    taskSpecSha256: sha,
+    subtaskSpecSha256: sha,
     audit,
     report: { summary: 'did it', testsAdded: [], findingsLedgerEntries: [] }
   },
@@ -73,7 +73,7 @@ const samples: Record<ImplementationRecordKind, Record<string, unknown>> = {
     ...base,
     id: 'check-01',
     scopeId: 'T01',
-    kind: 'task',
+    kind: 'subtask',
     buildId: 'build-01',
     ...tree,
     graphSha256: sha,
@@ -130,14 +130,14 @@ const samples: Record<ImplementationRecordKind, Record<string, unknown>> = {
     ...base,
     id: 'landing-01',
     scopeId: 'T01',
-    kind: 'task',
+    kind: 'subtask',
     runId: 'run-01',
     buildId: 'build-02',
     parentSha: git,
     commitSha: git,
     ...tree,
     patchId: git,
-    taskSpecSha256: sha,
+    subtaskSpecSha256: sha,
     rebased: false,
     reviewCarriedOver: false,
     hotFiles: [],
@@ -153,7 +153,7 @@ const samples: Record<ImplementationRecordKind, Record<string, unknown>> = {
     ...tree,
     graphSha256: sha,
     configHash: sha,
-    taskIds: ['T01'],
+    subtaskIds: ['T01'],
     checkId: 'check-01',
     reviewIds: ['review-01'],
     approvedPassIds: ['integration-review'],
@@ -213,8 +213,8 @@ describe('implementation records', () => {
     expect(bad('run-end', { reasons: [] })).toBe(false)
     expect(bad('check', { passed: true })).toBe(false)
     expect(bad('review', { reviewerVerdict: false, approved: true })).toBe(false)
-    expect(bad('landing', { taskSpecSha256: null })).toBe(false)
-    expect(bad('landing', { taskSpecSha256: null, kind: 'integration-fix' })).toBe(true)
+    expect(bad('landing', { subtaskSpecSha256: null })).toBe(false)
+    expect(bad('landing', { subtaskSpecSha256: null, kind: 'integration-fix' })).toBe(true)
     expect(bad('decision', { rationale: `short${' '.repeat(30)}` })).toBe(false)
     expect(bad('build', { scopeId: '../escape' })).toBe(false)
     expect(bad('build', { unsandboxed: false })).toBe(false)
@@ -247,7 +247,7 @@ describe('implementation records', () => {
     })
   })
 
-  it('hashes the work of a task but not its scheduling', () => {
+  it('hashes the work of a subtask but not its scheduling', () => {
     const node: SubtaskNode = {
       id: 'T01',
       slug: 'a',
@@ -259,8 +259,8 @@ describe('implementation records', () => {
       verifyCommands: ['true'],
       specMarkdown: 'spec'
     }
-    const input = buildTaskSpecHashInput(node)
-    expect(buildTaskSpecHashInput({ ...node, wave: 3, dependsOn: ['T09'] } as SubtaskNode)).toBe(input)
+    const input = buildSubtaskSpecHashInput(node)
+    expect(buildSubtaskSpecHashInput({ ...node, wave: 3, dependsOn: ['T09'] } as SubtaskNode)).toBe(input)
     for (const patch of [
       { id: 'T02' },
       { slug: 'b' },
@@ -269,7 +269,7 @@ describe('implementation records', () => {
       { ownedPaths: ['src/b.ts'] },
       { verifyCommands: ['false'] }
     ]) {
-      expect(buildTaskSpecHashInput({ ...node, ...patch })).not.toBe(input)
+      expect(buildSubtaskSpecHashInput({ ...node, ...patch })).not.toBe(input)
     }
   })
 

@@ -166,14 +166,14 @@ describe('settingsModel', () => {
   it('lists implementation references to an agent only when implementation is enabled', () => {
     const implementation = {
       enabled: true,
-      builder: { agent: 'codex', perWave: { '1': 'codex' }, perTask: { T03: 'codex', T04: 'x' } },
+      builder: { agent: 'codex', perWave: { '1': 'codex' }, perSubtask: { T03: 'codex', T04: 'x' } },
       codeReviewPasses: [{ id: 'sec', reviewers: ['codex'] }],
       integrationReviewPasses: [{ id: 'int', reviewers: 'different-family' }]
     }
     expect(findAgentReferences('codex', { implementation })).toEqual([
       'implementation.builder.agent',
       'implementation.builder.perWave[1]',
-      'implementation.builder.perTask[T03]',
+      'implementation.builder.perSubtask[T03]',
       'implementation.codeReviewPasses[sec].reviewers'
     ])
     expect(

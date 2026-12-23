@@ -27,7 +27,7 @@ function runAndDie(homeDir: string, killAt: string): void {
 }
 
 const landingCommits = (): string[] =>
-  sh(['log', '--format=%(trailers:key=SmartFlows-Task,valueonly,separator=%x2C)', 'smartflows/demo'])
+  sh(['log', '--format=%(trailers:key=SmartFlows-Subtask,valueonly,separator=%x2C)', 'smartflows/demo'])
     .split('\n')
     .filter(Boolean)
 
@@ -48,7 +48,7 @@ describe('killed without cleanup', () => {
   const GITHUB: typeof LOCAL = [['commit', 0], ['ref', 0], ['record:landing', 0]]
 
   const recover = async (killAt: string, builds: number, worktree: boolean) => {
-    const t = await setupEngine({ tasks: [node('T01', 0)], worktree })
+    const t = await setupEngine({ subtasks: [node('T01', 0)], worktree })
     put('src/a.ts', 'my unfinished edit\n')
     const before = hashPrimaryCheckout()
     runAndDie(t.homeDir, killAt)
@@ -83,12 +83,12 @@ describe('killed without cleanup', () => {
 
 describe('records and branch', () => {
   it('rebuilds a missing or broken index', async () => {
-    const t = await setupEngine({ tasks: threeWaves().slice(0, 3) })
+    const t = await setupEngine({ subtasks: threeWaves().slice(0, 3) })
     await t.engine.runImplement({ slug, wave: 0 })
     const index = path.join(t.taskDir, 'data/04-implementation/index.json')
     fs.writeFileSync(index, '{ broken')
-    expect((await t.engine.getTaskStatus(slug)).state.implementation!.landedTaskIds).toEqual(['T01'])
-    await t.engine.runImplement({ slug, taskId: 'T02' })
+    expect((await t.engine.getTaskStatus(slug)).state.implementation!.landedSubtaskIds).toEqual(['T01'])
+    await t.engine.runImplement({ slug, subtaskId: 'T02' })
     fs.rmSync(index)
     expect(await t.engine.runImplement({ slug })).toMatchObject({ outcome: 'ready-to-merge' })
     expect(t.builds()).toEqual(['T01', 'T02', 'T03'])
@@ -97,7 +97,7 @@ describe('records and branch', () => {
   })
 
   it('runs only the final gate again after a human commit', async () => {
-    const t = await setupEngine({ tasks: [node('T01', 0)], implementation: { checks: ['lint'] } })
+    const t = await setupEngine({ subtasks: [node('T01', 0)], implementation: { checks: ['lint'] } })
     await t.engine.runImplement({ slug })
     const clone = path.join(tmp, 'clone')
     sh(['clone', '-q', '-b', 'smartflows/demo', repo, clone])

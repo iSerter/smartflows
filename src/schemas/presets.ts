@@ -445,8 +445,8 @@ function validateAgentReferences(cfg: EffectiveSmartFlowsConfig): void {
   for (const [wave, id] of Object.entries(impl.builder.perWave)) {
     check(id, `implementation.builder.perWave[${wave}]`)
   }
-  for (const [taskId, id] of Object.entries(impl.builder.perTask)) {
-    check(id, `implementation.builder.perTask[${taskId}]`)
+  for (const [subtaskId, id] of Object.entries(impl.builder.perSubtask)) {
+    check(id, `implementation.builder.perSubtask[${subtaskId}]`)
   }
   for (const slot of ['codeReviewPasses', 'integrationReviewPasses'] as const) {
     for (const pass of impl[slot]) {

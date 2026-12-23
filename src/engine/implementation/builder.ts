@@ -426,7 +426,7 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
         startTreeSha,
         treeSha,
         codeTreeSha,
-        taskSpecSha256: item.taskSpecSha256,
+        subtaskSpecSha256: item.subtaskSpecSha256,
         audit,
         report: problem ? null : (result.structuredOutput as BuilderReport),
         ...(problem ? { errorMessage: `Builder '${agentId}' ${problem}` } : {}),
@@ -526,7 +526,7 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
     const contextFiles = collectContext(req, plan)
     const requestedAgentId =
       req.builderOverride ??
-      builder.perTask[item.scopeId] ??
+      builder.perSubtask[item.scopeId] ??
       builder.perWave[String(item.wave)] ??
       builder.agent
 

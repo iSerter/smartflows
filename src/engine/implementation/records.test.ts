@@ -34,7 +34,7 @@ const run: RecordDraft<'run'> = {
 }
 const check = (scopeId = 'T01'): RecordDraft<'check'> => ({
   scopeId,
-  kind: 'task',
+  kind: 'subtask',
   treeSha: GIT,
   codeTreeSha: GIT,
   graphSha256: SHA,
@@ -92,7 +92,7 @@ describe('implementation record store', () => {
       await writeImplementationRecord(taskDir, 'decision', {
         kind: 'ack-protected-paths',
         by: 'human',
-        taskId: 'T01',
+        subtaskId: 'T01',
         paths: ['CLAUDE.md']
       })
     ].map((w) => w.path)

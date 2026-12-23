@@ -37,7 +37,7 @@ export const GuestCredentialsSchema = z.object({
 export type GuestCredentials = z.infer<typeof GuestCredentialsSchema>
 
 /**
- * Synthetic repository: one root commit whose tree is the task base. Its objects come
+ * Synthetic repository: one root commit whose tree is the subtask base. Its objects come
  * from a pack in a read-only mount, so the tree SHA is exact and no filter can run.
  */
 export const GuestRepositorySchema = z.object({

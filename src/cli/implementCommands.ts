@@ -7,7 +7,7 @@ import { previewBatchCost, type BatchCostPreview, type DoctorReport } from '../e
 import { HardenedGit } from '../engine/implementation/gitPlumbing'
 import { findUncommittedOwnedPaths, requireApprovedGraph } from '../engine/implementation/preflight'
 import { recordRelPath } from '../engine/implementation/records'
-import { selectTasks } from '../engine/implementation/scheduler'
+import { selectSubtasks } from '../engine/implementation/scheduler'
 import type { CheckResult, ImplementResult } from '../engine/implementation/service'
 import type { EvaluatedTaskState } from '../engine/state'
 import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../engine/workflows'
@@ -113,12 +113,12 @@ export function nextCommand(
 ): string {
   const { slug } = ref
   const { message, scopeId } = reason
-  const isTask = scopeId !== undefined && scopeId !== 'baseline' && !/^W\d+$/.test(scopeId)
+  const isSubtask = scopeId !== undefined && scopeId !== 'baseline' && !/^W\d+$/.test(scopeId)
   const resume = command(ref, 'implement', slug, '--resume')
   if (state?.resolution) return command(ref, 'reopen', slug)
   switch (reason.reason) {
     case 'protected-path':
-      return isTask ? command(ref, 'ack-protected-paths', slug, '--task', scopeId) : resume
+      return isSubtask ? command(ref, 'ack-protected-paths', slug, '--subtask', scopeId) : resume
     case 'baseline-red':
       return command(ref, 'ack-baseline', slug)
     case 'approval-changed':
@@ -134,8 +134,8 @@ export function nextCommand(
     case 'agent-unavailable':
       return command(ref, 'doctor')
     default:
-      return isTask && message.includes('--fresh')
-        ? command(ref, 'implement', slug, '--task', scopeId, '--fresh')
+      return isSubtask && message.includes('--fresh')
+        ? command(ref, 'implement', slug, '--subtask', scopeId, '--fresh')
         : resume
   }
 }
@@ -245,14 +245,14 @@ export function describeImplementation(
   const lines: string[] = []
   if (part === 'all') {
     lines.push(
-      `Implementation: ${impl.landedTaskIds.length} of ${impl.tasks.length} task(s) landed · branch=${impl.branch ?? 'none'}${impl.tipSha ? ` · tip=${impl.tipSha.slice(0, 12)}` : ''}`
+      `Implementation: ${impl.landedSubtaskIds.length} of ${impl.subtasks.length} subtask(s) landed · branch=${impl.branch ?? 'none'}${impl.tipSha ? ` · tip=${impl.tipSha.slice(0, 12)}` : ''}`
     )
-    const byId = new Map(impl.tasks.map((t) => [t.taskId, t]))
+    const byId = new Map(impl.subtasks.map((t) => [t.subtaskId, t]))
     for (const w of impl.waves) {
-      const tasks = w.taskIds.map((id) => `${id}:${byId.get(id)?.status ?? 'unknown'}`).join(', ')
-      lines.push(`  Wave ${w.wave} [${w.status}] ${tasks}`)
+      const subtasks = w.subtaskIds.map((id) => `${id}:${byId.get(id)?.status ?? 'unknown'}`).join(', ')
+      lines.push(`  Wave ${w.wave} [${w.status}] ${subtasks}`)
     }
-    if (impl.tasks.some((t) => t.unsandboxed)) lines.push('  ⚠ Some work was done without a sandbox.')
+    if (impl.subtasks.some((t) => t.unsandboxed)) lines.push('  ⚠ Some work was done without a sandbox.')
     lines.push(...impl.warnings.map((w) => `  ⚠ ${indent(w)}`))
   }
   if (impl.openEscalations.length > 0) lines.push(...escalationLines(ref, impl.openEscalations))
@@ -515,7 +515,7 @@ function requireTask({ slug, taskDir }: TaskRef): void {
 
 interface ImplementCliOptions {
   wave?: number
-  task?: string
+  subtask?: string
   builder?: string
   sandbox?: SandboxBackend
   resume?: boolean
@@ -548,8 +548,8 @@ async function prepareImplement(
   slug: string,
   opts: ImplementCliOptions
 ): Promise<Prepared> {
-  const { wave, task: taskId, builder } = opts
-  if (opts.fresh && taskId === undefined) throw new Error('--fresh needs --task <TXX>.')
+  const { wave, subtask: subtaskId, builder } = opts
+  if (opts.fresh && subtaskId === undefined) throw new Error('--fresh needs --subtask <TXX>.')
   if (opts.fresh && opts.resume) throw new Error('Use either --fresh or --resume, not both.')
   const config = engine.getConfig()
   if (builder !== undefined && !Object.hasOwn(config.agents, builder)) {
@@ -579,12 +579,12 @@ async function prepareImplement(
     ctx.out(escalationLines(ref, impl.openEscalations).join('\n'))
     return { ready: false, exitCode: EXIT_PAUSED }
   }
-  if (impl.readyToMerge && wave === undefined && taskId === undefined) {
+  if (impl.readyToMerge && wave === undefined && subtaskId === undefined) {
     return finish({ outcome: 'ready-to-merge' })
   }
-  const tasks = selectTasks(graph.subtasks, impl, { wave, taskId })
+  const subtasks = selectSubtasks(graph.subtasks, impl, { wave, subtaskId })
   const preview = previewBatchCost({
-    action: 'implement', config, graph, landedTaskIds: impl.landedTaskIds, wave, taskId, builder
+    action: 'implement', config, graph, landedSubtaskIds: impl.landedSubtaskIds, wave, subtaskId, builder
   })
 
   const selection = await engine
@@ -600,11 +600,11 @@ async function prepareImplement(
   ctx.warn(`Implementation (experimental) of '${ref.slug}' in the ${selection.driverId} sandbox`)
   ctx.warn(`  Runs: at least ${preview.minRuns ?? 0}, at worst ${preview.maxRuns ?? preview.totalPlannedRuns}`)
   for (const w of selection.warnings) ctx.warn(`  ⚠ ${indent(w)}`)
-  const dirty = await findUncommittedOwnedPaths(await HardenedGit.open(repoRoot), tasks)
+  const dirty = await findUncommittedOwnedPaths(await HardenedGit.open(repoRoot), subtasks)
   if (dirty.length > 0) {
     const more = dirty.length > 5 ? ` and ${dirty.length - 5} more` : ''
     ctx.warn(
-      `  ⚠ Uncommitted changes are not part of the build, but these tasks own the paths: ${plain(dirty.slice(0, 5).join(', '))}${more}`
+      `  ⚠ Uncommitted changes are not part of the build, but these subtasks own the paths: ${plain(dirty.slice(0, 5).join(', '))}${more}`
     )
   }
   await ctx.confirm(preview, opts.yes)
@@ -691,7 +691,7 @@ async function implementAction(
 
   const payload = {
     wave: opts.wave,
-    taskId: opts.task,
+    subtaskId: opts.subtask,
     builder: opts.builder,
     sandbox: opts.sandbox,
     resume: opts.resume,
@@ -763,17 +763,17 @@ export async function runAction(
 async function checkAction(
   ctx: CliContext,
   slug: string,
-  opts: { wave?: number; task?: string }
+  opts: { wave?: number; subtask?: string }
 ): Promise<void> {
-  const { wave, task: taskId } = opts
-  if (wave !== undefined && taskId !== undefined) {
-    throw new Error('Use either --task or --wave, not both.')
+  const { wave, subtask: subtaskId } = opts
+  if (wave !== undefined && subtaskId !== undefined) {
+    throw new Error('Use either --subtask or --wave, not both.')
   }
   const repoRoot = ctx.repoRoot()
   const engine = ctx.createEngine(repoRoot)
   const ref = { repoRoot, slug, taskDir: engine.getTaskDir(slug) }
   requireTask(ref)
-  const payload = { wave, taskId }
+  const payload = { wave, subtaskId }
   let result: CheckResult | undefined
   if (!ctx.direct()) {
     const params = { config: engine.getConfig(), repoRoot, slug, action: 'check', payload }
@@ -811,11 +811,11 @@ export function registerImplementCommands(program: Command, ctx: CliContext): vo
       '[experimental] Build, check, review and land the approved task graph in sandboxes, on its own branch (exits 42 when paused, 0 when ready to merge)'
     )
     .option('--wave <n>', 'Only this wave', parseWave)
-    .option('--task <id>', 'Only this task, such as T03')
+    .option('--subtask <id>', 'Only this subtask, such as T03')
     .option('--builder <agent>', 'Agent ID that builds, instead of the configured ones')
     .option('--sandbox <driver>', 'Sandbox backend: auto, docker, tart or unsafe-local', parseSandbox)
-    .option('--resume', 'Continue all remaining work, or that of --task or --wave', false)
-    .option('--fresh', 'Discard the unlanded work of --task and build it again', false)
+    .option('--resume', 'Continue all remaining work, or that of --subtask or --wave', false)
+    .option('--fresh', 'Discard the unlanded work of --subtask and build it again', false)
     .option('--note <text>', 'Guidance for the builders of this run')
     .option('--detach', 'Run in background and return once it has started', false)
     .option('-y, --yes', 'Confirm large batches automatically', false)
@@ -824,9 +824,9 @@ export function registerImplementCommands(program: Command, ctx: CliContext): vo
   program
     .command('check <slug>')
     .description('Run the deterministic checks on built work, without AI (exits 1 when they fail)')
-    .option('--task <id>', 'Check this task')
+    .option('--subtask <id>', 'Check this subtask')
     .option('--wave <n>', 'Check this wave', parseWave)
-    .action((slug: string, opts: { wave?: number; task?: string }) =>
+    .action((slug: string, opts: { wave?: number; subtask?: string }) =>
       guarded(checkAction(ctx, slug, opts))
     )
 
@@ -846,23 +846,23 @@ export function registerImplementCommands(program: Command, ctx: CliContext): vo
 
   program
     .command('ack-protected-paths <slug>')
-    .description('Human decision: accept that a task changes protected files')
-    .requiredOption('--task <id>', 'Task that changes them')
+    .description('Human decision: accept that a subtask changes protected files')
+    .requiredOption('--subtask <id>', 'Subtask that changes them')
     .option('--path <path...>', 'Accept only these paths (default: all that are waiting)')
-    .action(async (slug: string, opts: { task: string; path?: string[] }) => {
-      const options = { taskId: opts.task, paths: opts.path }
+    .action(async (slug: string, opts: { subtask: string; path?: string[] }) => {
+      const options = { subtaskId: opts.subtask, paths: opts.path }
       const { result, ref } = await quickAction(ctx, slug, 'ack-protected-paths', options, (engine) =>
         engine.acknowledgeProtectedPaths({ slug, ...options })
       )
       const { decision } = result
       const paths = decision.kind === 'ack-protected-paths' ? decision.paths : []
-      ctx.out(`Accepted for ${opts.task}: ${plain(paths.join(', '))}`)
+      ctx.out(`Accepted for ${opts.subtask}: ${plain(paths.join(', '))}`)
       ctx.out(`Next: ${command(ref, 'implement', slug, '--resume')}`)
     })
 
   program
     .command('ack-baseline <slug>')
-    .description('Human decision: continue although the checks failed before any task was built')
+    .description('Human decision: continue although the checks failed before any subtask was built')
     .action(async (slug: string) => {
       const { ref } = await quickAction(ctx, slug, 'ack-baseline', {}, (engine) =>
         engine.acknowledgeBaseline({ slug })

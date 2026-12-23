@@ -215,35 +215,35 @@ export const PAUSE_REASON_PRESENTATION: Record<PauseReasonWire, PauseReasonPrese
   'checks-failed': {
     label: 'Checks failed',
     title: 'Checks still fail after the repair rounds',
-    guidance: 'Read the failing command, then retry the task with a note or another builder.',
+    guidance: 'Read the failing command, then retry the subtask with a note or another builder.',
     ctaLabel: 'See failing checks',
     action: 'resolve-implementation'
   },
   'scope-violation': {
     label: 'Edited outside its scope',
-    title: 'A builder changed files its task does not own',
-    guidance: 'Look at the listed files, then retry the task or change its owned paths in the plan.',
+    title: 'A builder changed files its subtask does not own',
+    guidance: 'Look at the listed files, then retry the subtask or change its owned paths in the plan.',
     ctaLabel: 'See the files',
     action: 'resolve-implementation'
   },
   'protected-path': {
     label: 'Protected files changed',
-    title: 'A task changed protected files and needs your approval',
+    title: 'A subtask changed protected files and needs your approval',
     guidance: 'These files can affect security or automation. Check them before you accept the change.',
     ctaLabel: 'Review protected files',
     action: 'ack-protected-paths'
   },
   'rebase-conflict': {
     label: 'Conflicts with landed work',
-    title: 'A task conflicts with work that already landed',
-    guidance: 'Rebuild the task from the current branch, which is the usual way out.',
+    title: 'A subtask conflicts with work that already landed',
+    guidance: 'Rebuild the subtask from the current branch, which is the usual way out.',
     ctaLabel: 'See the conflict',
     action: 'resolve-implementation'
   },
   'review-blocked': {
     label: 'Review found problems',
     title: 'Review findings are still open after the revision rounds',
-    guidance: 'Read the open findings, then retry the task with a note.',
+    guidance: 'Read the open findings, then retry the subtask with a note.',
     ctaLabel: 'See review findings',
     action: 'resolve-implementation'
   },
@@ -263,7 +263,7 @@ export const PAUSE_REASON_PRESENTATION: Record<PauseReasonWire, PauseReasonPrese
   },
   'approval-changed': {
     label: 'Plan changed during the build',
-    title: 'The approved plan or task list changed during the build',
+    title: 'The approved plan or subtask list changed during the build',
     guidance: 'Finished work is kept. Resume to continue with the current plan.',
     ctaLabel: 'Resume build',
     action: 'resume-implementation'
@@ -458,9 +458,9 @@ export function deriveNextAction(
       title: 'Building in the sandbox',
       ctaLabel: 'Watch live',
       reason:
-        impl && impl.tasks.length > 0
-          ? `${impl.landedTaskIds.length} of ${impl.tasks.length} tasks landed. Builders, checks and reviewers are working on the rest.`
-          : 'Builders, checks and reviewers are working through the task waves.',
+        impl && impl.subtasks.length > 0
+          ? `${impl.landedSubtaskIds.length} of ${impl.subtasks.length} subtasks landed. Builders, checks and reviewers are working on the rest.`
+          : 'Builders, checks and reviewers are working through the subtask waves.',
       tone: 'info',
       secondaryChips
     }
@@ -575,11 +575,11 @@ export function deriveNextAction(
         const started = Boolean(state.implementation?.started)
         return {
           action: started ? 'resume-implementation' : 'start-implementation',
-          title: started ? 'Tasks are ready to continue building' : 'Tasks are ready to build',
+          title: started ? 'Subtasks are ready to continue building' : 'Subtasks are ready to build',
           ctaLabel: started ? 'Resume build' : 'Start build',
           reason: started
-            ? 'Landed work is kept. The build continues with the remaining tasks.'
-            : 'Agents build each task in a sandbox, wave by wave, and land it on a separate branch after checks and review.',
+            ? 'Landed work is kept. The build continues with the remaining subtasks.'
+            : 'Agents build each subtask in a sandbox, wave by wave, and land it on a separate branch after checks and review.',
           tone: 'attention',
           secondaryChips
         }
@@ -598,14 +598,14 @@ export function deriveNextAction(
       if (pause) {
         const pres = PAUSE_REASON_PRESENTATION[pause.reason]
         // Other scopes are waves and the baseline, which mean little to a reader
-        const isTaskPause = state.implementation!.tasks.some((t) => t.taskId === pause.scopeId)
+        const isSubtaskPause = state.implementation!.subtasks.some((t) => t.subtaskId === pause.scopeId)
         const message = /[.!?]$/.test(pause.message) ? pause.message : `${pause.message}.`
         // The server refuses to resume while implementation is switched off.
         const cannotResume =
           pres.action === 'resume-implementation' && state.canImplement === false
         return {
           action: cannotResume ? 'resolve-implementation' : pres.action,
-          title: isTaskPause ? `${pause.scopeId}: ${pres.title}` : pres.title,
+          title: isSubtaskPause ? `${pause.scopeId}: ${pres.title}` : pres.title,
           ctaLabel: cannotResume ? 'See build status' : pres.ctaLabel,
           reason: cannotResume
             ? 'Implementation is switched off in the settings. Enable it to resume the build.'

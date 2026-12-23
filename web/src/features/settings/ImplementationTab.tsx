@@ -69,7 +69,7 @@ export function findMalformedSlot(
   }
   if (typeof reference === 'object') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return path
-    if (/\.per(Wave|Task)$/.test(path)) {
+    if (/\.per(Wave|Subtask)$/.test(path)) {
       const bad = Object.entries(value).find(([, v]) => typeof v !== 'string')
       return bad ? `${path}.${bad[0]}` : null
     }
@@ -918,7 +918,7 @@ export function ImplementationTab({
             <StatusPill label="Experimental" tone="attention" />
           </div>
           <p className="max-w-2xl text-sm text-fg-secondary">
-            Builds the tasks of an approved plan in a sandbox, checks and reviews the code, and
+            Builds the subtasks of an approved plan in a sandbox, checks and reviews the code, and
             lands it on a separate branch. This feature is experimental, so read the result before
             you merge it.
           </p>
@@ -947,7 +947,7 @@ export function ImplementationTab({
       <SlotSection title="Enable implementation" {...slotProps('enabled')}>
         <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-hairline bg-canvas px-3 py-2.5">
           <div>
-            <div className="font-medium text-fg">Let SmartFlows build tasks (experimental)</div>
+            <div className="font-medium text-fg">Let SmartFlows build subtasks (experimental)</div>
             <div className={HINT_CLASS}>
               While this is off, SmartFlows only plans. You can still edit the settings below.
             </div>
@@ -986,7 +986,7 @@ export function ImplementationTab({
           </Field>
           <NumberField
             label="Automatic repair rounds"
-            hint="How often the builder may fix failing checks of one task before the run pauses."
+            hint="How often the builder may fix failing checks of one subtask before the run pauses."
             min={0}
             value={builder.autoRepairRounds}
             error={issue('builder.autoRepairRounds')}
@@ -1009,23 +1009,23 @@ export function ImplementationTab({
             onChange={(v) => setBuilder('perWave', v)}
           />
           <OverrideEditor
-            title="Builder per task"
-            keyLabel="Add a task ID"
-            itemName="task"
+            title="Builder per subtask"
+            keyLabel="Add a subtask ID"
+            itemName="subtask"
             placeholder="T01"
-            validateKey={(k) => (k ? null : 'Enter a task ID, such as T01.')}
-            overrides={builder.perTask}
+            validateKey={(k) => (k ? null : 'Enter a subtask ID, such as T01.')}
+            overrides={builder.perSubtask}
             agents={agents}
             defaultAgent={builder.agent}
-            issueFor={(k) => issue(`builder.perTask[${k}]`, `builder.perTask.${k}`)}
-            onChange={(v) => setBuilder('perTask', v)}
+            issueFor={(k) => issue(`builder.perSubtask[${k}]`, `builder.perSubtask.${k}`)}
+            onChange={(v) => setBuilder('perSubtask', v)}
           />
         </div>
       </SlotSection>
 
       <SlotSection
         title="Checks"
-        description="Commands that must pass for every task and every wave, in addition to the checks each task brings. They run without network access."
+        description="Commands that must pass for every subtask and every wave, in addition to the checks each subtask brings. They run without network access."
         {...slotProps('checks')}
       >
         <ListField
@@ -1096,7 +1096,7 @@ export function ImplementationTab({
 
       <SlotSection
         title="Code review passes"
-        description="Reviews of each task, in this order. Codex can build, but cannot review in the sandbox."
+        description="Reviews of each subtask, in this order. Codex can build, but cannot review in the sandbox."
         {...slotProps('codeReviewPasses')}
       >
         <PassListEditor
@@ -1229,7 +1229,7 @@ export function ImplementationTab({
 
       <SlotSection
         title="Integration branch"
-        description="Finished tasks land here. SmartFlows never merges it for you."
+        description="Finished subtasks land here. SmartFlows never merges it for you."
         {...slotProps('integration')}
       >
         <div className="grid gap-3 sm:grid-cols-2">
@@ -1258,7 +1258,7 @@ export function ImplementationTab({
         <ListField
           label="Hot files"
           itemName="hot file"
-          hint="Shared files that any task may change, such as manifests and lockfiles. Patterns are allowed."
+          hint="Shared files that any subtask may change, such as manifests and lockfiles. Patterns are allowed."
           placeholder="**/package.json"
           values={integration.hotFiles}
           error={issue('integration.hotFiles')}

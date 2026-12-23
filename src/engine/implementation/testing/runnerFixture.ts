@@ -21,12 +21,12 @@ import type {
   RunContext,
   WorkItem
 } from '../contracts'
-import { computeGateConfigHash, computeTaskSpecSha256 } from '../hashing'
+import { computeGateConfigHash, computeSubtaskSpecSha256 } from '../hashing'
 import { createLander } from '../landing'
 import { loadImplementationRecords, writeImplementationRecord } from '../records'
 import { createLandingQueue } from '../scheduler'
 import type { DependencySetup } from '../setup'
-import { createTaskRunner, type TaskRunRequest } from '../taskRunner'
+import { createSubtaskRunner, type SubtaskRunRequest } from '../subtaskRunner'
 import { GRAPH, sh, startRun, taskDir } from './landingFixture'
 
 /** What one scripted builder does. Files with null are deleted. */
@@ -85,7 +85,7 @@ export async function setupRunner(
     lockfile?: Array<Record<string, string> | GateFailure | null>
     autoRepairRounds?: number
     implementation?: RawImplementationConfig
-    /** Used instead of the lists above when one run has several tasks. */
+    /** Used instead of the lists above when one run has several subtasks. */
     stepFor?: (req: BuildRequest) => Step | Promise<Step>
     verdictFor?: (req: ReviewRequest) => Verdict
     checkFor?: (input: Parameters<CheckRunner['run']>[0]) => true | GateFailure
@@ -159,7 +159,7 @@ export async function setupRunner(
           startTreeSha: req.startTreeSha,
           treeSha,
           codeTreeSha: await git.computeCodeTreeSha(treeSha, 'tasks'),
-          taskSpecSha256: req.item.taskSpecSha256,
+          subtaskSpecSha256: req.item.subtaskSpecSha256,
           audit: await req.audit(treeSha),
           report:
             status === 'completed'
@@ -266,7 +266,7 @@ export async function setupRunner(
     }
   }
 
-  const runner = createTaskRunner({
+  const runner = createSubtaskRunner({
     git,
     taskDir,
     config,
@@ -282,13 +282,13 @@ export async function setupRunner(
   const node = GRAPH.subtasks[0]!
   const item: WorkItem = {
     scopeId: node.id,
-    kind: 'task',
+    kind: 'subtask',
     wave: 0,
     title: node.title,
     specMarkdown: node.specMarkdown,
     ownedPaths: node.ownedPaths,
     verifyCommands: node.verifyCommands,
-    taskSpecSha256: computeTaskSpecSha256(node),
+    subtaskSpecSha256: computeSubtaskSpecSha256(node),
     node
   }
   let stop: StopReason | null = null
@@ -314,7 +314,7 @@ export async function setupRunner(
     stop: () => {
       stop = { reason: 'stopped', message: 'A stop was requested.', evidencePaths: [] }
     },
-    run: (req: Partial<TaskRunRequest> = {}) => {
+    run: (req: Partial<SubtaskRunRequest> = {}) => {
       log.length = 0
       return runner.run({ ctx, item, passes: [pass('p1')], shouldStop: () => stop, ...req })
     },

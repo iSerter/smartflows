@@ -203,7 +203,7 @@ export interface ImplementationDetailDto {
 }
 
 export interface ImplementationDiffDto {
-  taskId: string
+  subtaskId: string
   diff: string
   /** True when the server cut the diff at its size cap. */
   truncated: boolean
@@ -424,7 +424,7 @@ export async function previewBatchApi(
     skipInitialSynthesis?: boolean
     /** `implement` and `check` only. */
     wave?: number
-    taskId?: string
+    subtaskId?: string
     builder?: string
   },
   signal?: AbortSignal
@@ -466,11 +466,11 @@ export async function fetchImplementation(
 
 export async function fetchImplementationDiff(
   slug: string,
-  taskId: string,
+  subtaskId: string,
   projectId?: string,
   signal?: AbortSignal
 ): Promise<ImplementationDiffDto> {
-  const params = new URLSearchParams({ task: taskId })
+  const params = new URLSearchParams({ subtask: subtaskId })
   if (projectId) params.set('projectId', projectId)
   return apiFetch(
     `/api/tasks/${encodeURIComponent(slug)}/implementation/diff?${params.toString()}`,

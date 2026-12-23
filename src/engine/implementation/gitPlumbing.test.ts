@@ -153,19 +153,19 @@ describe('HardenedGit', () => {
     const first = await git.commitTree({
       treeSha: tree,
       parentSha: base,
-      message: 'feat: a\n\nBody.\n\nSmartFlows-Task: T99\n smartflows-build : build-77',
-      trailers: { scopeId: 'T01', buildId: 'build-02', taskSpecSha256: spec }
+      message: 'feat: a\n\nBody.\n\nSmartFlows-Subtask: T99\n smartflows-build : build-77',
+      trailers: { scopeId: 'T01', buildId: 'build-02', subtaskSpecSha256: spec }
     })
     const human = await git.commitTree({ treeSha: tree, parentSha: first, message: 'human edit' })
     const fix = await git.commitTree({
       treeSha: tree,
       parentSha: human,
       message: 'fix',
-      trailers: { scopeId: 'W0', buildId: 'build-01', taskSpecSha256: null }
+      trailers: { scopeId: 'W0', buildId: 'build-01', subtaskSpecSha256: null }
     })
     expect(await git.listTrailerCommits(base, fix)).toEqual([
-      { commitSha: first, parentSha: base, treeSha: tree, scopeId: 'T01', buildId: 'build-02', taskSpecSha256: spec },
-      { commitSha: fix, parentSha: human, treeSha: tree, scopeId: 'W0', buildId: 'build-01', taskSpecSha256: null }
+      { commitSha: first, parentSha: base, treeSha: tree, scopeId: 'T01', buildId: 'build-02', subtaskSpecSha256: spec },
+      { commitSha: fix, parentSha: human, treeSha: tree, scopeId: 'W0', buildId: 'build-01', subtaskSpecSha256: null }
     ])
   })
 

@@ -171,12 +171,12 @@ describe('runSchedule', () => {
 
   it('refuses a selection whose dependencies have not landed', async () => {
     const t = await setupSchedule()
-    await expect(t.schedule({ selection: { taskId: 'T04' } })).rejects.toThrow(/depends on T02, T03/)
+    await expect(t.schedule({ selection: { subtaskId: 'T04' } })).rejects.toThrow(/depends on T02, T03/)
     await expect(t.schedule({ selection: { wave: 1 } })).rejects.toThrow(/Wave 0 has to pass/)
-    await expect(t.schedule({ selection: { taskId: 'T99' } })).rejects.toThrow(/Unknown task/)
+    await expect(t.schedule({ selection: { subtaskId: 'T99' } })).rejects.toThrow(/Unknown subtask/)
     await t.schedule({ selection: { wave: 0 } })
-    await expect(t.schedule({ selection: { taskId: 'T01' } })).rejects.toThrow(/already landed/)
-    expect(await t.schedule({ selection: { taskId: 'T03' } })).toMatchObject({
+    await expect(t.schedule({ selection: { subtaskId: 'T01' } })).rejects.toThrow(/already landed/)
+    expect(await t.schedule({ selection: { subtaskId: 'T03' } })).toMatchObject({
       reasons: [{ reason: 'wave-complete', message: expect.stringContaining('still needs T02') }]
     })
     expect(landedOrder()).toEqual(['T01', 'T03'])

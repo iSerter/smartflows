@@ -86,7 +86,7 @@ const runner = (over: Partial<CreateCheckRunnerOptions> = {}) =>
 const input = (list: string[], abort = signal) => ({
   ctx,
   scopeId: 'T01',
-  kind: 'task' as const,
+  kind: 'subtask' as const,
   buildId: 'build-01',
   treeSha: tree,
   codeTreeSha: tree,
@@ -116,7 +116,7 @@ afterAll(() => fs.rmSync(root, { recursive: true, force: true }))
 
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(root, 'test-'))
-  taskDir = path.join(tmp, 'task')
+  taskDir = path.join(tmp, 'subtask')
   fs.mkdirSync(taskDir)
   driver = createFakeSandboxDriver({ imageDigest: 'sha256:img' })
   commands = []
@@ -148,7 +148,7 @@ describe('check runner', () => {
       ok: true,
       recordPath: 'T01/check-01.json',
       record: {
-        kind: 'task',
+        kind: 'subtask',
         runId: 'run-01',
         buildId: 'build-01',
         treeSha: tree,

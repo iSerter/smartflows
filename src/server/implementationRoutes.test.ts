@@ -80,7 +80,7 @@ function start(t: Awaited<ReturnType<typeof setupEngine>>, over: Partial<CreateS
 }
 
 async function setup(opts: EngineFixtureOptions = {}) {
-  const t = await setupEngine({ tasks: [node('T01', 0)], ...opts })
+  const t = await setupEngine({ subtasks: [node('T01', 0)], ...opts })
   return { ...t, ...start(t) }
 }
 
@@ -104,11 +104,11 @@ describe('implement and check', () => {
     })
     expect(detail.json.records[0]).toMatchObject({ kind: 'run', id: 'run-01', path: 'runs/run-01.json' })
 
-    // Anything but the task ID is ignored.
-    expect((await t.get('/diff?task=T01&ref=HEAD&path=/etc/passwd')).json).toEqual({
-      ok: true, taskId: 'T01', diff: expect.stringContaining('+T01 2'), truncated: false
+    // Anything but the subtask ID is ignored.
+    expect((await t.get('/diff?subtask=T01&ref=HEAD&path=/etc/passwd')).json).toEqual({
+      ok: true, subtaskId: 'T01', diff: expect.stringContaining('+T01 2'), truncated: false
     })
-    expect((await t.act('check', { wait: true, taskId: 'T01' })).json).toMatchObject({
+    expect((await t.act('check', { wait: true, subtaskId: 'T01' })).json).toMatchObject({
       ok: true, result: { passed: true, scopeId: 'T01' }
     })
   })
@@ -116,7 +116,7 @@ describe('implement and check', () => {
   it('cuts a large diff and says so', async () => {
     const t = await setup({ build: ({ write }) => write('src/T01.ts', 'long line of text\n'.repeat(40_000)) })
     await t.act('implement', { wait: true })
-    const { json } = await t.get('/diff?task=T01')
+    const { json } = await t.get('/diff?subtask=T01')
     expect(json.truncated).toBe(true)
     expect(json.diff.length).toBeLessThanOrEqual(512 * 1024)
   })
@@ -139,7 +139,7 @@ describe('implement and check', () => {
     const t = await setup()
     const run = vi.spyOn(SmartFlowsEngine.prototype, 'runImplement').mockResolvedValue({} as never)
     const options = {
-      wave: 0, taskId: 'T01', builder: 'claude-opus', sandbox: 'docker', resume: true, fresh: true, note: 'Hi'
+      wave: 0, subtaskId: 'T01', builder: 'claude-opus', sandbox: 'docker', resume: true, fresh: true, note: 'Hi'
     }
     const { id: projectId } = t.server.projectsRegistry.list()[0]!
     // The CLI sends `repoRoot`, the browser `projectId`.
@@ -159,10 +159,10 @@ describe('implement and check', () => {
     await refused('implement', { sandbox: 'vm' }, 400, /sandbox: /)
     await refused('implement', { wait: 'yes' }, 400, /wait: /)
     await refused('implement', { builder: 'constructor' }, 409, /Unknown agent 'constructor'/)
-    await refused('implement', { fresh: true }, 409, /needs a task ID/)
-    await refused('implement', { taskId: 'T99' }, 409, /Unknown task 'T99'/)
+    await refused('implement', { fresh: true }, 409, /needs a subtask ID/)
+    await refused('implement', { subtaskId: 'T99' }, 409, /Unknown subtask 'T99'/)
     await refused('implement', { wave: 7 }, 409, /no wave 7/)
-    await refused('check', { wave: 0, taskId: 'T01' }, 409, /not both/)
+    await refused('check', { wave: 0, subtaskId: 'T01' }, 409, /not both/)
     await refused('check', { wait: true }, 409, /Nothing was built yet/)
     fs.appendFileSync(path.join(t.taskDir, '02-master-plan.md'), 'More.\n')
     await refused('implement', {}, 409, /not approved/)
@@ -173,13 +173,13 @@ describe('implement and check', () => {
     expect(t.records().run).toEqual([])
   })
 
-  it('refuses unknown fields, which could widen a build to all tasks', async () => {
+  it('refuses unknown fields, which could widen a build to all subtasks', async () => {
     const t = await setup()
     const error = expect.stringContaining("'outdated'")
     for (const [action, body] of [
       ['implement', {}],
       ['check', {}],
-      ['ack-protected-paths', { taskId: 'T01' }]
+      ['ack-protected-paths', { subtaskId: 'T01' }]
     ] as const) {
       expect(await t.act(action, { ...body, wait: true, outdated: 'T01' })).toEqual({
         status: 400, json: { ok: false, error }
@@ -189,8 +189,15 @@ describe('implement and check', () => {
       status: 400, json: { ok: false, error }
     })
     expect((await t.preview({ action: 'suggest' })).status).toBe(400)
+    // The old name of `subtaskId` must not turn into a build of everything.
+    for (const action of ['implement', 'check', 'ack-protected-paths']) {
+      expect(await t.act(action, { taskId: 'T01', wait: true }), action).toMatchObject({
+        status: 400, json: { error: expect.stringContaining("'taskId'") }
+      })
+    }
+    expect((await t.preview({ action: 'implement', taskId: 'T01' })).status).toBe(400)
     // The browser sends its slug along.
-    expect((await t.preview({ slug, action: 'implement', taskId: 'T01' })).status).toBe(200)
+    expect((await t.preview({ slug, action: 'implement', subtaskId: 'T01' })).status).toBe(200)
     expect(t.log).toEqual([])
     expect(t.records().run).toEqual([])
   })
@@ -201,7 +208,7 @@ describe('implement and check', () => {
       expect((await t.send('POST', `/api/tasks/nope/actions/${action}`, {})).status).toBe(404)
     }
     expect((await t.send('GET', '/api/tasks/nope/implementation')).status).toBe(404)
-    expect((await t.send('GET', '/api/tasks/nope/implementation/diff?task=T01')).status).toBe(404)
+    expect((await t.send('GET', '/api/tasks/nope/implementation/diff?subtask=T01')).status).toBe(404)
     expect(fs.existsSync(path.join(repo, 'tasks/nope'))).toBe(false)
   })
 
@@ -266,7 +273,7 @@ describe('stopping', () => {
     let building = (): void => {}
     const started = new Promise<void>((resolve) => (building = resolve))
     const t = await setupEngine({
-      tasks: [node('T01', 0)],
+      subtasks: [node('T01', 0)],
       build: ({ signal }) =>
         new Promise<void>((_, reject) => {
           signal.addEventListener('abort', () => reject(new Error('aborted')))
@@ -326,13 +333,13 @@ describe('human decisions', () => {
 
   it('accepts protected paths, but only the ones that wait', async () => {
     const t = await setup({
-      tasks: [node('T01', 0, [], { ownedPaths: ['AGENTS.md'] })],
+      subtasks: [node('T01', 0, [], { ownedPaths: ['AGENTS.md'] })],
       build: ({ write }) => write('AGENTS.md', 'new rules\n')
     })
     expect((await t.act('implement', { wait: true })).json.result.reasons).toMatchObject([{ reason: 'protected-path' }])
     expect((await t.act('ack-protected-paths', {})).status).toBe(400)
-    expect((await t.act('ack-protected-paths', { taskId: 'T01', paths: ['CLAUDE.md'] })).status).toBe(409)
-    expect((await t.act('ack-protected-paths', { taskId: 'T01', paths: ['AGENTS.md'] })).json).toMatchObject({
+    expect((await t.act('ack-protected-paths', { subtaskId: 'T01', paths: ['CLAUDE.md'] })).status).toBe(409)
+    expect((await t.act('ack-protected-paths', { subtaskId: 'T01', paths: ['AGENTS.md'] })).json).toMatchObject({
       ok: true, result: { decision: { kind: 'ack-protected-paths', paths: ['AGENTS.md'] } }
     })
   })
@@ -347,13 +354,14 @@ describe('human decisions', () => {
 })
 
 describe('reads', () => {
-  it('serves a diff only for a task ID of the graph', async () => {
+  it('serves a diff only for a subtask ID of the graph', async () => {
     const t = await setup()
     expect((await t.get('/diff')).status).toBe(400)
-    for (const task of ['HEAD', 'main', '../T01', '--output=x', sh(['rev-parse', 'HEAD'])]) {
-      expect(await t.get(`/diff?task=${encodeURIComponent(task)}`)).toMatchObject({ status: 404, json: { ok: false } })
+    expect((await t.get('/diff?task=T01')).status).toBe(400)
+    for (const subtask of ['HEAD', 'main', '../T01', '--output=x', sh(['rev-parse', 'HEAD'])]) {
+      expect(await t.get(`/diff?subtask=${encodeURIComponent(subtask)}`)).toMatchObject({ status: 404, json: { ok: false } })
     }
-    expect((await t.get('/diff?task=T01')).json).toEqual({ ok: true, taskId: 'T01', diff: '', truncated: false })
+    expect((await t.get('/diff?subtask=T01')).json).toEqual({ ok: true, subtaskId: 'T01', diff: '', truncated: false })
   })
 
   it('keeps every route behind the host, origin and session guards', async () => {
@@ -363,7 +371,7 @@ describe('reads', () => {
     const posts = [
       'implement', 'check', 'stop-implementation', 'dismiss-escalation', 'ack-protected-paths', 'ack-baseline'
     ].map((a) => ['POST', `${base}/actions/${a}`] as const)
-    const gets = [`${base}/implementation`, `${base}/implementation/diff?task=T01`].map((u) => ['GET', u] as const)
+    const gets = [`${base}/implementation`, `${base}/implementation/diff?subtask=T01`].map((u) => ['GET', u] as const)
     const status = async (method: string, url: string, headers: Record<string, string>) =>
       (await t.server.app.request(`${ORIGIN}${url}`, { method, headers })).status
     for (const [method, url] of [...posts, ...gets]) {
@@ -380,15 +388,15 @@ describe('reads', () => {
 
 describe('preview', () => {
   it('counts the work that is left, and none for check', async () => {
-    const t = await setup({ tasks: [node('T01', 0), node('T02', 1, ['T01'])] })
+    const t = await setup({ subtasks: [node('T01', 0), node('T02', 1, ['T01'])] })
     const all = (await t.preview({ action: 'implement' })).json.preview
     expect(all).toMatchObject({ action: 'implement', minRuns: expect.any(Number), maxRuns: all.totalPlannedRuns })
     await t.act('implement', { wait: true, wave: 0 })
     const rest = (await t.preview({ action: 'implement' })).json.preview
     expect(rest.minRuns).toBeLessThan(all.minRuns)
-    expect((await t.preview({ action: 'implement', taskId: 'T02' })).json.preview.minRuns).toBeLessThanOrEqual(rest.minRuns)
+    expect((await t.preview({ action: 'implement', subtaskId: 'T02' })).json.preview.minRuns).toBeLessThanOrEqual(rest.minRuns)
     expect((await t.preview({ action: 'check' })).json.preview).toMatchObject({ action: 'check', totalPlannedRuns: 0 })
-    expect((await t.preview({ action: 'implement', taskId: 'T99' })).status).toBe(400)
+    expect((await t.preview({ action: 'implement', subtaskId: 'T99' })).status).toBe(400)
     expect((await t.preview({ action: 'implement', wave: 'x' })).status).toBe(400)
     expect((await t.preview({ action: 'implement', builder: 'nobody' })).json.error).toContain("Unknown agent 'nobody'")
     writeConfig({ implementation: { enabled: false } })

@@ -110,7 +110,7 @@ describe('raising', () => {
     expect(listOpenEscalations(taskDir)).toEqual([])
   })
 
-  it('deduplicates the same task and finding set, even when raised at once', async () => {
+  it('deduplicates the same subtask and finding set, even when raised at once', async () => {
     const results = await Promise.all([
       raise({ findingIds: ['a', 'b'] }),
       raise({ findingIds: ['b', 'a', 'a'], evidence: 'Other words.' })
@@ -162,7 +162,7 @@ describe('raising', () => {
 })
 
 describe('resolution', () => {
-  it('records two tasks escalating together, and one plan revision resolves both', async () => {
+  it('records two subtasks escalating together, and one plan revision resolves both', async () => {
     await Promise.all([raise({}, 'T01'), raise({}, 'T02')])
     expectOpen('E01', 'E02')
     const sha = sha256File(masterPath())

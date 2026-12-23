@@ -130,7 +130,7 @@ describe('implement', () => {
   })
 
   it('points to the pull request for a GitHub task', async () => {
-    const t = await setupEngine({ worktree: true, tasks: [node('T01', 0)] })
+    const t = await setupEngine({ worktree: true, subtasks: [node('T01', 0)] })
     const h = harness(t)
     expect(await h.run('--direct', 'implement', SLUG)).toBe(0)
     expect(h.text()).toContain(`cd '${repo}' && gh pr merge 'smartflows/demo' --merge`)
@@ -142,14 +142,14 @@ describe('implement', () => {
     const h = harness(t)
     const refuse = (message: RegExp, ...args: string[]) =>
       expect(h.run('--direct', 'implement', SLUG, ...args)).rejects.toThrow(message)
-    await refuse(/--fresh needs --task/, '--fresh')
-    await refuse(/not both/, '--fresh', '--resume', '--task', 'T01')
+    await refuse(/--fresh needs --subtask/, '--fresh')
+    await refuse(/not both/, '--fresh', '--resume', '--subtask', 'T01')
     await refuse(/Invalid --wave '1x'/, '--wave', '1x')
     await refuse(/Invalid --wave '-1'/, '--wave', '-1')
     await refuse(/no wave 9/, '--wave', '9')
-    await refuse(/Unknown task 'T99'/, '--task', 'T99')
-    await refuse(/depends on T02, T03/, '--task', 'T04')
-    await refuse(/belongs to wave 0/, '--task', 'T01', '--wave', '1')
+    await refuse(/Unknown subtask 'T99'/, '--subtask', 'T99')
+    await refuse(/depends on T02, T03/, '--subtask', 'T04')
+    await refuse(/belongs to wave 0/, '--subtask', 'T01', '--wave', '1')
     await refuse(/Unknown agent 'nobody'/, '--builder', 'nobody')
     await refuse(/Invalid --sandbox 'vmware'/, '--sandbox', 'vmware')
     const manifest = loadManifest(t.taskDir)
@@ -184,7 +184,7 @@ describe('implement', () => {
 
   it('prints evidence and a next command that solves the pause', async () => {
     const t = await setupEngine({
-      tasks: [node('T01', 0, [], { ownedPaths: ['AGENTS.md'] })],
+      subtasks: [node('T01', 0, [], { ownedPaths: ['AGENTS.md'] })],
       build: ({ write }) => write('AGENTS.md', 'new rules\n')
     })
     const h = harness(t)
@@ -192,15 +192,15 @@ describe('implement', () => {
     expect(h.text()).toMatch(/Paused \(protected-path, T01\)/)
     const file = /Evidence: (.+)/.exec(h.text())![1]!
     expect(fs.existsSync(file)).toBe(true)
-    expect(h.text()).toContain(`ack-protected-paths ${SLUG} --task T01`)
+    expect(h.text()).toContain(`ack-protected-paths ${SLUG} --subtask T01`)
 
     // The engine shut down with the command, so a new one answers.
     const status = await t.engine.getTaskStatus(SLUG)
     expect(status.state.badge).toBe('IMPLEMENTATION_PAUSED')
     await expect(
-      h.run('--direct', 'ack-protected-paths', SLUG, '--task', 'T01', '--path', 'CLAUDE.md')
+      h.run('--direct', 'ack-protected-paths', SLUG, '--subtask', 'T01', '--path', 'CLAUDE.md')
     ).rejects.toThrow(/Not among them/)
-    expect(await h.run('--direct', 'ack-protected-paths', SLUG, '--task', 'T01')).toBe(0)
+    expect(await h.run('--direct', 'ack-protected-paths', SLUG, '--subtask', 'T01')).toBe(0)
     expect(h.text()).toContain('Accepted for T01: AGENTS.md')
   })
 
@@ -301,7 +301,7 @@ describe('delegation', () => {
     }))
     const h = harness(t)
     const code = await h.run(
-      'implement', SLUG, '--wave', '0', '--task', 'T01', '--builder', 'claude-opus',
+      'implement', SLUG, '--wave', '0', '--subtask', 'T01', '--builder', 'claude-opus',
       '--sandbox', 'fake', '--resume', '--note', 'Be brief.'
     )
     expect(code).toBe(0)
@@ -309,7 +309,7 @@ describe('delegation', () => {
       {
         action: 'implement',
         body: {
-          wave: 0, taskId: 'T01', builder: 'claude-opus', sandbox: 'fake', resume: true, fresh: false,
+          wave: 0, subtaskId: 'T01', builder: 'claude-opus', sandbox: 'fake', resume: true, fresh: false,
           note: 'Be brief.', repoRoot: repo, wait: true
         }
       }
@@ -382,14 +382,14 @@ describe('delegation', () => {
     const h = harness(t)
     expect(await h.run('check', SLUG, '--wave', '0')).toBe(1)
     await h.run('stop', SLUG)
-    await h.run('ack-protected-paths', SLUG, '--task', 'T01', '--path', 'AGENTS.md')
+    await h.run('ack-protected-paths', SLUG, '--subtask', 'T01', '--path', 'AGENTS.md')
     await h.run('ack-baseline', SLUG)
     await h.run('dismiss-escalation', SLUG, 'E01', '--rationale', 'why')
     const target = { repoRoot: repo, wait: true }
     expect(server.requests).toEqual([
       { action: 'check', body: { wave: 0, ...target } },
       { action: 'stop-implementation', body: target },
-      { action: 'ack-protected-paths', body: { taskId: 'T01', paths: ['AGENTS.md'], ...target } },
+      { action: 'ack-protected-paths', body: { subtaskId: 'T01', paths: ['AGENTS.md'], ...target } },
       { action: 'ack-baseline', body: target },
       { action: 'dismiss-escalation', body: { escalationId: 'E01', rationale: 'why', ...target } }
     ])
@@ -400,7 +400,7 @@ describe('--detach', () => {
   const child = () => Object.assign(new EventEmitter(), { pid: 4242 })
 
   it('returns once the background run is recorded', async () => {
-    const t = await setupEngine({ tasks: [node('T01', 0)] })
+    const t = await setupEngine({ subtasks: [node('T01', 0)] })
     let background: Promise<unknown> | undefined
     const h = harness(t, {
       spawnDetached: () => {
@@ -433,19 +433,19 @@ describe('--detach', () => {
 describe('check, stop and run', () => {
   it('exits 0 only for passing checks and shows the evidence of failed ones', async () => {
     let red = false
-    const t = await setupEngine({ tasks: [node('T01', 0)], shell: () => (red ? 1 : 0) })
+    const t = await setupEngine({ subtasks: [node('T01', 0)], shell: () => (red ? 1 : 0) })
     const shutdown = vi.spyOn(t.engine, 'shutdown').mockResolvedValue(true)
     const h = harness(t)
     await expect(h.run('--direct', 'check', SLUG)).rejects.toThrow(/Nothing was built yet/)
     expect(await h.run('--direct', 'implement', SLUG)).toBe(0)
-    expect(await h.run('--direct', 'check', SLUG, '--task', 'T01')).toBe(0)
+    expect(await h.run('--direct', 'check', SLUG, '--subtask', 'T01')).toBe(0)
     expect(h.text()).toContain('PASSED')
     red = true
-    expect(await h.run('--direct', 'check', SLUG, '--task', 'T01')).toBe(1)
+    expect(await h.run('--direct', 'check', SLUG, '--subtask', 'T01')).toBe(1)
     expect(h.text()).toContain('FAILED')
     expect(fs.existsSync(/Evidence: (.+)/.exec(h.text())![1]!)).toBe(true)
     expect(shutdown).toHaveBeenCalledTimes(4)
-    await expect(h.run('--direct', 'check', SLUG, '--wave', '0', '--task', 'T01')).rejects.toThrow(/not both/)
+    await expect(h.run('--direct', 'check', SLUG, '--wave', '0', '--subtask', 'T01')).rejects.toThrow(/not both/)
   })
 
   it('says so when there is nothing to stop, and creates nothing for an unknown task', async () => {
@@ -458,7 +458,7 @@ describe('check, stop and run', () => {
   })
 
   it('confirms before `run` builds, and builds only then', async () => {
-    const t = await setupEngine({ tasks: [node('T01', 0)] })
+    const t = await setupEngine({ subtasks: [node('T01', 0)] })
     const refused = harness(t, {
       confirm: async () => {
         throw new Error('Pass --yes')
@@ -536,7 +536,7 @@ describe('text', () => {
       .toBe('smartflows sandbox build --backend docker')
     expect(next('sandbox-unavailable', "tart: The Tart image 'smartflows-sandbox-1' is missing."))
       .toBe('smartflows sandbox build --backend tart')
-    expect(next('rebase-conflict', 'Run it with --fresh')).toBe(`smartflows implement ${SLUG} --task T01 --fresh`)
+    expect(next('rebase-conflict', 'Run it with --fresh')).toBe(`smartflows implement ${SLUG} --subtask T01 --fresh`)
     expect(next('approval-changed', 'x', { resolution: { status: 'CANCELLED' } })).toBe(`smartflows reopen ${SLUG}`)
     expect(nextCommand({ ...ref, repoRoot: '/my repo' }, { reason: 'stopped', message: 'x' }))
       .toBe(`smartflows -C '/my repo' implement ${SLUG} --resume`)
@@ -558,13 +558,13 @@ describe('bin', () => {
   }
 
   it('waits with 0 for a ready branch and 42 for a pause, and shows progress', async () => {
-    const t = await setupEngine({ tasks: [node('T01', 0), node('T02', 1, ['T01'])] })
+    const t = await setupEngine({ subtasks: [node('T01', 0), node('T02', 1, ['T01'])] })
     await t.engine.runImplement({ slug: SLUG, wave: 0 })
     const paused = await cli('wait', SLUG)
     expect(paused.code).toBe(42)
     expect(paused.text).toContain('Paused (wave-complete, W0)')
     const status = await cli('status', SLUG)
-    expect(status.text).toContain('Implementation: 1 of 2 task(s) landed')
+    expect(status.text).toContain('Implementation: 1 of 2 subtask(s) landed')
     expect(status.text).toContain('Wave 0 [passed] T01:landed')
     expect(status.text).toContain(`implement ${SLUG} --resume`)
     await t.engine.runImplement({ slug: SLUG })

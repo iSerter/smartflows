@@ -31,7 +31,7 @@ function entry(filePath: string, over: Partial<RawDiffEntry> = {}): RawDiffEntry
 function audit(entries: Array<RawDiffEntry | string>, over: Partial<AuditDiffInput> = {}) {
   const result = auditDiff({
     entries: entries.map((e) => (typeof e === 'string' ? entry(e) : e)),
-    task: { id: 'T01', ownedPaths: ['src/a/**'] },
+    subtask: { id: 'T01', ownedPaths: ['src/a/**'] },
     config: {
       tasksDir: 'tasks',
       implementation: { integration: { hotFiles: ['pnpm-lock.yaml', '**/package.json'] } }
@@ -153,7 +153,7 @@ describe('auditDiff', () => {
   })
 
   it('classifies an owned hot file as owned', () => {
-    const res = audit(['package.json'], { task: { id: 'T01', ownedPaths: ['package.json'] } })
+    const res = audit(['package.json'], { subtask: { id: 'T01', ownedPaths: ['package.json'] } })
     expect(res).toMatchObject({ ok: true, owned: ['package.json'], hot: [] })
   })
 
@@ -165,15 +165,15 @@ describe('auditDiff', () => {
     ['added submodule', entry('src/a/sub', { newMode: '160000' })],
     ['removed submodule', entry('src/a/sub', { oldMode: '160000', newMode: '000000' })]
   ])('forbids %s even when owned', (_name, e) => {
-    const res = audit([e], { task: { id: 'T01', ownedPaths: ['**'] } })
+    const res = audit([e], { subtask: { id: 'T01', ownedPaths: ['**'] } })
     expect(res).toMatchObject({ ok: false, forbidden: [e.path], owned: [], outOfScope: [] })
     expect(res.reason).toBe('scope-violation')
   })
 
   it('honours a nested tasksDir', () => {
     const config = { tasksDir: './docs/tasks/', implementation: { integration: { hotFiles: [] } } }
-    const task = { id: 'T01', ownedPaths: ['**'] }
-    const res = audit(['docs/tasks/a', 'docs', 'docs/tasks2/a'], { config, task })
+    const subtask = { id: 'T01', ownedPaths: ['**'] }
+    const res = audit(['docs/tasks/a', 'docs', 'docs/tasks2/a'], { config, subtask })
     expect(res.forbidden).toEqual(['docs', 'docs/tasks/a'])
     expect(res.owned).toEqual(['docs/tasks2/a'])
   })
@@ -200,8 +200,8 @@ describe('auditDiff', () => {
 
   it('needs both ownership and an acknowledgement for protected paths', () => {
     const file = '.github/workflows/ci.yml'
-    const task = { id: 'T01', ownedPaths: [file] }
-    const waiting = audit([file], { task })
+    const subtask = { id: 'T01', ownedPaths: [file] }
+    const waiting = audit([file], { subtask })
     expect(waiting).toMatchObject({
       ok: false,
       protected: [file],
@@ -213,13 +213,13 @@ describe('auditDiff', () => {
     expect(waiting.repairMessage).toContain(file)
 
     const other = [
-      { taskId: 'T02', path: file },
-      { taskId: 'T01', path: '.github/workflows/other.yml' }
+      { subtaskId: 'T02', path: file },
+      { subtaskId: 'T01', path: '.github/workflows/other.yml' }
     ]
-    expect(audit([file], { task, acknowledgements: other }).ok).toBe(false)
+    expect(audit([file], { subtask, acknowledgements: other }).ok).toBe(false)
 
-    const acknowledgements = [{ taskId: 'T01', path: file }]
-    expect(audit([file], { task, acknowledgements })).toMatchObject({
+    const acknowledgements = [{ subtaskId: 'T01', path: file }]
+    expect(audit([file], { subtask, acknowledgements })).toMatchObject({
       ok: true,
       protected: [file],
       unacknowledgedProtected: []
@@ -234,7 +234,7 @@ describe('auditDiff', () => {
   })
 
   it('prefers scope-violation when both problems occur', () => {
-    const res = audit(['CLAUDE.md', 'other.ts'], { task: { id: 'T01', ownedPaths: ['CLAUDE.md'] } })
+    const res = audit(['CLAUDE.md', 'other.ts'], { subtask: { id: 'T01', ownedPaths: ['CLAUDE.md'] } })
     expect(res.reason).toBe('scope-violation')
     expect(res.unacknowledgedProtected).toEqual(['CLAUDE.md'])
     expect(res.repairMessage).toContain('- other.ts')
@@ -250,9 +250,9 @@ describe('auditDiff', () => {
     expect(a).toEqual(audit(['x\n- ok.ts', 'a.ts', 'z.ts', 'a.ts']))
     expect(a.repairMessage).toBe(
       [
-        'The change touches paths this task may not modify. Revert every path listed below and keep the rest of the work.',
+        'The change touches paths this subtask may not modify. Revert every path listed below and keep the rest of the work.',
         '',
-        'Outside the paths this task owns:',
+        'Outside the paths this subtask owns:',
         '- a.ts',
         '- "x\\n- ok.ts"',
         '- z.ts'
@@ -261,7 +261,7 @@ describe('auditDiff', () => {
   })
 
   it('never matches an invalid owned pattern and names it', () => {
-    const res = audit(['a.ts'], { task: { id: 'T01', ownedPaths: ['/a.ts'] } })
+    const res = audit(['a.ts'], { subtask: { id: 'T01', ownedPaths: ['/a.ts'] } })
     expect(res.ok).toBe(false)
     expect(res.repairMessage).toContain('- /a.ts')
   })

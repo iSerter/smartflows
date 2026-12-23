@@ -2,7 +2,7 @@ import type {
   GateStatusWire,
   ImplementationPauseWire,
   ImplementationStateWire,
-  ImplementationTaskStateWire,
+  ImplementationSubtaskStateWire,
   ImplementationWaveStateWire,
   PassBadgeWire,
   PauseReasonWire
@@ -15,7 +15,7 @@ export interface StatusLabel {
 }
 
 export type BoardActionId =
-  | 'run-task'
+  | 'run-subtask'
   | 'run-wave'
   | 'rerun-checks'
   | 'rebuild-fresh'
@@ -45,10 +45,10 @@ export interface PassBadge extends StatusLabel {
 }
 
 export interface WaveBoardCard {
-  taskId: string
+  subtaskId: string
   title: string
-  status: StatusLabel & { id: ImplementationTaskStateWire['status'] }
-  /** Why the task is paused, in the engine's own words. */
+  status: StatusLabel & { id: ImplementationSubtaskStateWire['status'] }
+  /** Why the subtask is paused, in the engine's own words. */
   detail?: string
   builderAgentId?: string
   audit: StatusLabel
@@ -80,7 +80,7 @@ export interface WaveBoard {
   control: 'start' | 'resume' | 'stop' | null
 }
 
-const TASK_STATUS: Record<ImplementationTaskStateWire['status'], StatusLabel> = {
+const SUBTASK_STATUS: Record<ImplementationSubtaskStateWire['status'], StatusLabel> = {
   blocked: { label: 'Waiting', tone: 'neutral' },
   ready: { label: 'Ready', tone: 'info' },
   'in-progress': { label: 'In progress', tone: 'info' },
@@ -138,15 +138,15 @@ const PAUSE_PRIMARY: Record<PauseReasonWire, PausePrimary> = {
   interrupted: 'resume'
 }
 
-function runTask(taskId: string, label: string): BoardAction {
-  return { id: 'run-task', label, request: { action: 'implement', payload: { taskId } } }
+function runSubtask(subtaskId: string, label: string): BoardAction {
+  return { id: 'run-subtask', label, request: { action: 'implement', payload: { subtaskId } } }
 }
 
-function rebuildFresh(taskId: string): BoardAction {
+function rebuildFresh(subtaskId: string): BoardAction {
   return {
     id: 'rebuild-fresh',
     label: 'Rebuild from current branch',
-    request: { action: 'implement', payload: { taskId, fresh: true } },
+    request: { action: 'implement', payload: { subtaskId, fresh: true } },
     needsConfirmation: true
   }
 }
@@ -166,7 +166,7 @@ function toPassBadge(pass: PassBadgeWire): PassBadge {
 }
 
 function pauseAction(
-  task: ImplementationTaskStateWire,
+  subtask: ImplementationSubtaskStateWire,
   pause: ImplementationPauseWire | undefined,
   canRun: boolean
 ): BoardAction | null {
@@ -185,29 +185,29 @@ function pauseAction(
         ? { id: 'ack-baseline', label: 'Review failing baseline', needsConfirmation: true }
         : null
     case 'rebuild-fresh':
-      return canRun ? rebuildFresh(task.taskId) : null
+      return canRun ? rebuildFresh(subtask.subtaskId) : null
     case 'retry':
-      return canRun ? runTask(task.taskId, 'Retry') : null
+      return canRun ? runSubtask(subtask.subtaskId, 'Retry') : null
     case 'resume':
-      return canRun ? runTask(task.taskId, 'Resume') : null
+      return canRun ? runSubtask(subtask.subtaskId, 'Resume') : null
   }
 }
 
 function primaryActionFor(
-  task: ImplementationTaskStateWire,
+  subtask: ImplementationSubtaskStateWire,
   running: boolean,
   canRun: boolean
 ): BoardAction | null {
-  switch (task.status) {
+  switch (subtask.status) {
     case 'blocked':
       return null
     case 'ready':
-      return canRun ? runTask(task.taskId, 'Run task') : null
+      return canRun ? runSubtask(subtask.subtaskId, 'Run subtask') : null
     case 'in-progress':
       if (running) return { id: 'watch-live', label: 'Watch live' }
-      return canRun ? runTask(task.taskId, 'Resume') : null
+      return canRun ? runSubtask(subtask.subtaskId, 'Resume') : null
     case 'paused':
-      return pauseAction(task, task.pause, canRun)
+      return pauseAction(subtask, subtask.pause, canRun)
     case 'escalated':
       return { id: 'revise-master', label: 'Revise Master Plan' }
     case 'landed':
@@ -216,49 +216,49 @@ function primaryActionFor(
 }
 
 function toCard(
-  task: ImplementationTaskStateWire,
+  subtask: ImplementationSubtaskStateWire,
   running: boolean,
   canRun: boolean,
   canCheck: boolean
 ): WaveBoardCard {
-  const primaryAction = primaryActionFor(task, running, canRun)
-  const hasCode = Boolean(task.latestBuildId || task.checkpointTreeSha || task.landedCommitSha)
-  const hasUnlandedCode = hasCode && task.status !== 'landed'
+  const primaryAction = primaryActionFor(subtask, running, canRun)
+  const hasCode = Boolean(subtask.latestBuildId || subtask.checkpointTreeSha || subtask.landedCommitSha)
+  const hasUnlandedCode = hasCode && subtask.status !== 'landed'
   const candidates: BoardAction[] = [
-    ...(canRun && task.status === 'paused' ? [runTask(task.taskId, 'Retry')] : []),
+    ...(canRun && subtask.status === 'paused' ? [runSubtask(subtask.subtaskId, 'Retry')] : []),
     ...(canCheck && hasCode
       ? [
           {
             id: 'rerun-checks' as const,
             label: 'Run checks again',
-            request: { action: 'check' as const, payload: { taskId: task.taskId } }
+            request: { action: 'check' as const, payload: { subtaskId: subtask.subtaskId } }
           }
         ]
       : []),
     ...(hasCode ? [VIEW_DIFF, VIEW_FINDINGS] : []),
-    ...(canRun && hasUnlandedCode ? [rebuildFresh(task.taskId)] : [])
+    ...(canRun && hasUnlandedCode ? [rebuildFresh(subtask.subtaskId)] : [])
   ]
 
   return {
-    taskId: task.taskId,
-    title: task.title,
+    subtaskId: subtask.subtaskId,
+    title: subtask.title,
     status: {
-      id: task.status,
-      ...TASK_STATUS[task.status],
+      id: subtask.status,
+      ...SUBTASK_STATUS[subtask.status],
       // The records only show a build once its first attempt has ended.
-      ...(task.status === 'ready' && running ? { label: 'Waiting or building' } : {}),
-      ...(task.status === 'paused' && task.pause
-        ? { label: PAUSE_REASON_PRESENTATION[task.pause.reason].label }
+      ...(subtask.status === 'ready' && running ? { label: 'Waiting or building' } : {}),
+      ...(subtask.status === 'paused' && subtask.pause
+        ? { label: PAUSE_REASON_PRESENTATION[subtask.pause.reason].label }
         : {})
     },
-    ...(task.pause ? { detail: task.pause.message } : {}),
-    ...(task.builderAgentId ? { builderAgentId: task.builderAgentId } : {}),
-    audit: GATE_STATUS[task.audit],
-    checks: GATE_STATUS[task.checks],
-    passes: task.passes.map(toPassBadge),
-    unacknowledgedProtectedPaths: task.unacknowledgedProtectedPaths,
-    ...(task.landedCommitSha ? { landedCommitSha: task.landedCommitSha } : {}),
-    unsandboxed: task.unsandboxed,
+    ...(subtask.pause ? { detail: subtask.pause.message } : {}),
+    ...(subtask.builderAgentId ? { builderAgentId: subtask.builderAgentId } : {}),
+    audit: GATE_STATUS[subtask.audit],
+    checks: GATE_STATUS[subtask.checks],
+    passes: subtask.passes.map(toPassBadge),
+    unacknowledgedProtectedPaths: subtask.unacknowledgedProtectedPaths,
+    ...(subtask.landedCommitSha ? { landedCommitSha: subtask.landedCommitSha } : {}),
+    unsandboxed: subtask.unsandboxed,
     primaryAction,
     menuActions: candidates.filter((a) => a.id !== primaryAction?.id)
   }
@@ -279,13 +279,13 @@ export function buildWaveBoard(
   const canRun = canCheck && state.openEscalations.length === 0
 
   const waves = state.waves.map((wave): WaveBoardColumn => {
-    const tasks = state.tasks.filter((t) => t.wave === wave.wave)
+    const subtasks = state.subtasks.filter((t) => t.wave === wave.wave)
     const runnable = wave.status === 'open' || wave.status === 'gate-pending'
     return {
       wave: wave.wave,
       status: { id: wave.status, ...WAVE_STATUS[wave.status] },
-      landedCount: tasks.filter((t) => t.status === 'landed').length,
-      totalCount: tasks.length,
+      landedCount: subtasks.filter((t) => t.status === 'landed').length,
+      totalCount: subtasks.length,
       checks: GATE_STATUS[wave.checks],
       passes: wave.passes.map(toPassBadge),
       runAction:
@@ -296,14 +296,14 @@ export function buildWaveBoard(
               request: { action: 'implement', payload: { wave: wave.wave } }
             }
           : null,
-      cards: tasks.map((t) => toCard(t, state.running, canRun, canCheck))
+      cards: subtasks.map((t) => toCard(t, state.running, canRun, canCheck))
     }
   })
 
   return {
     waves,
-    landedCount: state.landedTaskIds.length,
-    totalCount: state.tasks.length,
+    landedCount: state.landedSubtaskIds.length,
+    totalCount: state.subtasks.length,
     control: state.running
       ? 'stop'
       : !canRun || state.readyToMerge

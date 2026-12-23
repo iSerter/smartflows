@@ -32,7 +32,7 @@ export type PauseReason = z.infer<typeof PauseReasonSchema>
 export const GitShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, 'Invalid git SHA')
 export const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, 'Invalid SHA-256')
 
-/** Record directory name: a task ID, `W<N>` for a wave, or `baseline`. */
+/** Record directory name: a subtask ID, `W<N>` for a wave, or `baseline`. */
 export const RecordScopeIdSchema = z
   .string()
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, 'Invalid record scope')
@@ -65,7 +65,7 @@ export const ImplementationRunRecordSchema = RecordBaseSchema.extend({
   masterSha256: Sha256Schema,
   configHash: Sha256Schema,
   selection: z
-    .object({ wave: z.number().int().min(0).optional(), taskId: z.string().min(1).optional() })
+    .object({ wave: z.number().int().min(0).optional(), subtaskId: z.string().min(1).optional() })
     .default({}),
   unsandboxed: Unsandboxed
 })
@@ -161,14 +161,14 @@ export const BuildRecordSchema = RecordBaseSchema.extend({
   family: ModelFamilySchema,
   configuredModel: z.string().min(1),
   reportedModel: z.string().optional(),
-  /** Integration commit this task was started from. */
+  /** Integration commit this subtask was started from. */
   baseCommitSha: GitShaSchema,
   baseTreeSha: GitShaSchema,
   /** Tree this attempt started from (differs from the base after the first build). */
   startTreeSha: GitShaSchema,
   ...TreeBindingShape,
   checkpointRef: z.string().startsWith('refs/smartflows/'),
-  taskSpecSha256: Sha256Schema.nullable(),
+  subtaskSpecSha256: Sha256Schema.nullable(),
   audit: DiffAuditResultSchema.nullable(),
   report: BuilderReportSchema.nullable(),
   errorMessage: z.string().optional(),
@@ -193,7 +193,7 @@ export type CheckCommandResult = z.infer<typeof CheckCommandResultSchema>
 export const CheckRecordSchema = RecordBaseSchema.extend({
   id: recordId('check-'),
   scopeId: RecordScopeIdSchema,
-  kind: z.enum(['task', 'wave', 'baseline', 'manual']),
+  kind: z.enum(['subtask', 'wave', 'baseline', 'manual']),
   runId: recordId('run-').optional(),
   buildId: recordId('build-').optional(),
   ...TreeBindingShape,
@@ -272,7 +272,7 @@ export type CodeFindingsLedgerArtifact = z.infer<typeof CodeFindingsLedgerArtifa
 export const LandingRecordSchema = RecordBaseSchema.extend({
   id: recordId('landing-'),
   scopeId: RecordScopeIdSchema,
-  kind: z.enum(['task', 'integration-fix']),
+  kind: z.enum(['subtask', 'integration-fix']),
   runId: recordId('run-'),
   buildId: recordId('build-'),
   parentSha: GitShaSchema,
@@ -280,17 +280,17 @@ export const LandingRecordSchema = RecordBaseSchema.extend({
   ...TreeBindingShape,
   /** Null for a no-op landing, which has no patch. */
   patchId: GitShaSchema.nullable(),
-  /** Null only for integration fixes, which have no task node. */
-  taskSpecSha256: Sha256Schema.nullable(),
+  /** Null only for integration fixes, which have no subtask node. */
+  subtaskSpecSha256: Sha256Schema.nullable(),
   rebased: z.boolean().default(false),
   reviewCarriedOver: z.boolean().default(false),
   hotFiles: z.array(z.string()).default([]),
   /** True when rebuilt from commit trailers after a crash. */
   recovered: z.boolean().default(false),
   unsandboxed: Unsandboxed
-}).refine((r) => r.kind !== 'task' || r.taskSpecSha256 !== null, {
-  message: 'A task landing needs its spec hash',
-  path: ['taskSpecSha256']
+}).refine((r) => r.kind !== 'subtask' || r.subtaskSpecSha256 !== null, {
+  message: 'A subtask landing needs its spec hash',
+  path: ['subtaskSpecSha256']
 })
 export type LandingRecord = z.infer<typeof LandingRecordSchema>
 
@@ -303,8 +303,8 @@ export const WaveGateRecordSchema = RecordBaseSchema.extend({
   ...TreeBindingShape,
   graphSha256: Sha256Schema,
   configHash: Sha256Schema,
-  /** Tasks of this wave when the gate ran. The gate is stale if the set changes. */
-  taskIds: z.array(z.string().min(1)),
+  /** Subtasks of this wave when the gate ran. The gate is stale if the set changes. */
+  subtaskIds: z.array(z.string().min(1)),
   checkId: recordId('check-').nullable(),
   reviewIds: z.array(recordId('review-')).default([]),
   /** Pass IDs approved by this gate. Empty when `reviewWaves: 'final'` skips them. */
@@ -342,7 +342,7 @@ const DecisionBaseSchema = RecordBaseSchema.extend({
 export const DecisionRecordSchema = z.discriminatedUnion('kind', [
   DecisionBaseSchema.extend({
     kind: z.literal('ack-protected-paths'),
-    taskId: z.string().min(1),
+    subtaskId: z.string().min(1),
     paths: z.array(z.string().min(1)).min(1)
   }),
   DecisionBaseSchema.extend({
@@ -422,10 +422,10 @@ export const AmendSplitPayloadSchema = z.object({
 export type AmendSplitPayload = z.infer<typeof AmendSplitPayloadSchema>
 
 /**
- * Canonical input for `taskSpecSha256`. Excludes `wave` and `dependsOn`, which graph
+ * Canonical input for `subtaskSpecSha256`. Excludes `wave` and `dependsOn`, which graph
  * normalization may change without altering the work.
  */
-export function buildTaskSpecHashInput(
+export function buildSubtaskSpecHashInput(
   node: Pick<SubtaskNode, 'id' | 'slug' | 'title' | 'specMarkdown' | 'ownedPaths' | 'verifyCommands'>
 ): string {
   return JSON.stringify([

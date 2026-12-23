@@ -13,7 +13,7 @@ describe('commitTaskArtifacts', () => {
     t.write('.smartflows/staging/x.json', '{}')
     t.write('data/a b.json', '{}\n')
     const before = t.tip()
-    const res = await t.commit({ message: 'docs\n\nSmartFlows-Task: T01\nSmartFlows-Build: build-01' })
+    const res = await t.commit({ message: 'docs\n\nSmartFlows-Subtask: T01\nSmartFlows-Build: build-01' })
     expect(res).toEqual({ ok: true, committed: true, commitSha: t.tip() })
     expect(sh(['rev-parse', `${t.tip()}^`])).toBe(before)
     expect(t.changed()).toEqual(['.gitignore', '00-brief.md', 'data/a b.json'].map((f) => `${t.scope}/${f}`))

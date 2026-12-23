@@ -21,7 +21,7 @@ import {
   type ImplementationRecords
 } from './records'
 import { evaluateImplementationState } from './state'
-import type { TaskRunOutcome, TaskRunRequest, TaskRunner } from './taskRunner'
+import type { SubtaskRunOutcome, SubtaskRunRequest, SubtaskRunner } from './subtaskRunner'
 
 export interface WaveGateOptions {
   git: HardenedGit
@@ -32,7 +32,7 @@ export interface WaveGateOptions {
   checks: CheckRunner
   reviewer: ReviewInvoker
   /** Builds, checks and lands one fix. */
-  runnerFor: (item: WorkItem) => TaskRunner
+  runnerFor: (item: WorkItem) => SubtaskRunner
   builderOverride?: string
   shouldStop: () => StopReason | null
   /**
@@ -44,7 +44,7 @@ export interface WaveGateOptions {
 
 export type WaveGateOutcome =
   | { status: 'passed'; record: WaveGateRecord }
-  | Exclude<TaskRunOutcome, { status: 'landed' }>
+  | Exclude<SubtaskRunOutcome, { status: 'landed' }>
 
 type RoundResult =
   | { status: 'passed'; record: WaveGateRecord }
@@ -73,18 +73,18 @@ export async function evaluateRunState(
   return { state, records, gitFacts }
 }
 
-/** The work of repairing a wave: every owned path of its tasks, and all their checks. */
+/** The work of repairing a wave: every owned path of its subtasks, and all their checks. */
 export function createFixItem(ctx: Pick<RunContext, 'graph'>, wave: number): WorkItem {
-  const tasks = ctx.graph.subtasks.filter((t) => t.wave === wave)
+  const subtasks = ctx.graph.subtasks.filter((t) => t.wave === wave)
   return {
     scopeId: `W${wave}`,
     kind: 'integration-fix',
     wave,
     title: `integration of wave ${wave}`,
-    specMarkdown: tasks.map((t) => `# ${t.id}: ${t.title}\n\n${t.specMarkdown}`).join('\n\n'),
-    ownedPaths: [...new Set(tasks.flatMap((t) => t.ownedPaths))],
-    verifyCommands: combineCheckCommands(...tasks.map((t) => t.verifyCommands)),
-    taskSpecSha256: null,
+    specMarkdown: subtasks.map((t) => `# ${t.id}: ${t.title}\n\n${t.specMarkdown}`).join('\n\n'),
+    ownedPaths: [...new Set(subtasks.flatMap((t) => t.ownedPaths))],
+    verifyCommands: combineCheckCommands(...subtasks.map((t) => t.verifyCommands)),
+    subtaskSpecSha256: null,
     node: null
   }
 }
@@ -123,7 +123,7 @@ export async function runWaveGate(opts: WaveGateOptions, wave: number): Promise<
     if (round.status === 'stop') return round.outcome
     if (round.status === 'again') continue
 
-    let fix: NonNullable<TaskRunRequest['fix']>
+    let fix: NonNullable<SubtaskRunRequest['fix']>
     if (round.status === 'red') {
       if (repairs.used >= autoRepairRounds) {
         return pause(round.failure, `All ${autoRepairRounds} repair round(s) of the wave are used.`)
@@ -312,7 +312,7 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
     codeTreeSha,
     graphSha256: ctx.graphSha256,
     configHash: ctx.configHash,
-    taskIds: ctx.graph.subtasks.filter((t) => t.wave === wave).map((t) => t.id),
+    subtaskIds: ctx.graph.subtasks.filter((t) => t.wave === wave).map((t) => t.id),
     checkId: check?.id ?? null,
     reviewIds: records.review
       .filter((r) => r.scopeId === scopeId && r.kind === 'integration' && r.approved)

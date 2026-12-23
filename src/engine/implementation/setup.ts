@@ -528,11 +528,11 @@ export interface DependencySetup {
     treeSha: string
     signal: AbortSignal
   }): Promise<GateOutcome<{ treeSha: string; treeChanged: boolean }>>
-  /** Call when the task has landed. Otherwise eviction removes the cache later. */
+  /** Call when the subtask has landed. Otherwise eviction removes the cache later. */
   discardPrivateCache(): void
 }
 
-/** Setups running in this process, so parallel tasks with the same key install once. */
+/** Setups running in this process, so parallel subtasks with the same key install once. */
 const populating = new Map<string, Promise<'done' | 'aborted'>>()
 
 function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {

@@ -55,7 +55,7 @@ describe('one review', () => {
     const first = await t.tree({ 'src/a.ts': 'first\n' })
     const second = await t.tree({ 'src/b.ts': 'second\n' }, first)
     await writeImplementationRecord(taskDir, 'check', {
-      scopeId: 'T01', kind: 'task', treeSha: second, codeTreeSha: second,
+      scopeId: 'T01', kind: 'subtask', treeSha: second, codeTreeSha: second,
       graphSha256: 'a'.repeat(64), configHash: 'c'.repeat(64), imageDigest: null,
       results: [], passed: true, failureFingerprint: null
     })
@@ -63,9 +63,9 @@ describe('one review', () => {
     const { context, agent } = t.seen[0]!
     expect(Object.keys(context).sort()).toEqual([
       'changes-since-first-pass.diff', 'changes.diff', 'check-results.json', 'human-notes.md',
-      'master-plan.md', 'task-spec.md'
+      'master-plan.md', 'subtask-spec.md'
     ])
-    expect(context['task-spec.md']).toBe('Spec of T01.')
+    expect(context['subtask-spec.md']).toBe('Spec of T01.')
     expect(context['human-notes.md']).toContain('Keep it small.')
     expect(context['changes.diff']).toContain('+first')
     expect(context['changes.diff']).toContain('+second')
@@ -244,8 +244,8 @@ describe('integration review', () => {
     const { context, agent } = t.seen[0]!
     expect(context['changes.diff']).toContain('+new')
     expect(context['changes.diff']).not.toContain('artifact')
-    expect(context['task-spec.md']).toMatch(/Spec of T01\.[^]*Spec of T02\./)
-    expect(context['task-spec.md']).not.toContain('T03')
+    expect(context['subtask-spec.md']).toMatch(/Spec of T01\.[^]*Spec of T02\./)
+    expect(context['subtask-spec.md']).not.toContain('T03')
     expect(agent.prompt).toContain('integrated result of wave 0')
     expect(agent.prompt).not.toContain('final review')
 

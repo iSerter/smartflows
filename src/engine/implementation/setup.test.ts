@@ -165,7 +165,7 @@ describe('dependency cache', () => {
     expect(listDependencyCaches(cacheRootDir).map((e) => e.scope)).toEqual(['shared'])
   })
 
-  it('keeps changed key files in a cache private to the task', async () => {
+  it('keeps changed key files in a cache private to the subtask', async () => {
     const built = await treeWith({ lock: 'v2' })
     const mine = setupFor()
     const dir = target()

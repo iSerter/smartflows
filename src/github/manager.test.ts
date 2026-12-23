@@ -315,7 +315,7 @@ describe('GithubPollerManager and implementation', () => {
   vi.setConfig({ testTimeout: 120_000 })
 
   async function setup() {
-    const t = await setupEngine({ worktree: true, tasks: [node('T01', 0)] })
+    const t = await setupEngine({ worktree: true, subtasks: [node('T01', 0)] })
     const remote = path.join(tmp, 'remote.git')
     sh(['init', '-q', '--bare', '-b', 'main', remote])
     sh(['remote', 'add', 'origin', remote])

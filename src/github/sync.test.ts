@@ -480,7 +480,7 @@ describe('GateSyncer.syncMilestone', () => {
   ) {
     const t = await setupEngine({
       worktree: true,
-      tasks: [node('T01', 0), node('T02', 1, ['T01'])],
+      subtasks: [node('T01', 0), node('T02', 1, ['T01'])],
       shell: (command) => (command.includes('pre-push') ? (opts.prePush?.() ?? 0) : 0),
       ...opts
     })
@@ -599,7 +599,7 @@ describe('GateSyncer.syncMilestone', () => {
     ])
     expect(t.updates()).toBe(2)
     expect(t.statusComments()).toHaveLength(1)
-    expect(t.statusComments()[0]).toContain('1 of 2 tasks landed, 1 of 2 waves complete')
+    expect(t.statusComments()[0]).toContain('1 of 2 subtasks landed, 1 of 2 waves complete')
     expect(t.pings()).toHaveLength(1)
     expect(t.record().stage).toBe('paused')
     expect(t.remoteTip()).toBe(t.tip())
@@ -635,7 +635,7 @@ describe('GateSyncer.syncMilestone', () => {
     expect(fs.existsSync(sentinel)).toBe(true)
   })
 
-  it('pings again for another reason or task, but not for the same pause', async () => {
+  it('pings again for another reason or subtask, but not for the same pause', async () => {
     const t = await setup()
     const next = async (reason: PauseReason, scopeId?: string) => {
       const outcome = await (await startRun(t)).pause(reason, scopeId)
@@ -644,7 +644,7 @@ describe('GateSyncer.syncMilestone', () => {
     }
     expect(await next('checks-failed')).toEqual({ synced: true })
     expect(t.pings()).toHaveLength(1)
-    expect(t.pings()[0]).toContain('The checks do not pass. Affected: `T01` `Task T01`.')
+    expect(t.pings()[0]).toContain('The checks do not pass. Affected: `T01` `Subtask T01`.')
     expect(await next('checks-failed')).toEqual({ synced: false, skipped: 'unchanged' })
     expect(t.pings()).toHaveLength(1)
     expect(await next('review-blocked')).toEqual({ synced: true })
@@ -743,7 +743,7 @@ describe('GateSyncer.syncMilestone', () => {
 
   it('reports a blocked pre-push hook with a command to copy, and recovers on retry', async () => {
     let exitCode = 1
-    const t = await setup({ tasks: [node('T01', 0)], prePush: () => exitCode })
+    const t = await setup({ subtasks: [node('T01', 0)], prePush: () => exitCode })
     put('.git/hooks/pre-push', '#!/bin/sh\nexit 0\n')
     fs.chmodSync(path.join(repo, '.git/hooks/pre-push'), 0o755)
     expect(await t.engine.runImplement({ slug: SLUG })).toMatchObject({ outcome: 'ready-to-merge' })
@@ -773,7 +773,7 @@ describe('GateSyncer.syncMilestone', () => {
   })
 
   it('turns a missing sandbox, an unfinished merge and foreign remote commits into the right stage', async () => {
-    const t = await setup({ tasks: [node('T01', 0)] })
+    const t = await setup({ subtasks: [node('T01', 0)] })
     t.engine.setMilestoneHandler(undefined)
     await t.engine.runImplement({ slug: SLUG })
     expect(loadImplementationRecords(t.taskDir).landing).toHaveLength(1)

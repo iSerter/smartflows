@@ -67,8 +67,8 @@ export const ImplementationBuilderSchema = z.object({
   agent: z.string().min(1).default('claude-opus'),
   /** Keys are decimal wave numbers, values are agent IDs. */
   perWave: z.record(z.string().regex(/^(0|[1-9]\d*)$/), z.string().min(1)).default({}),
-  /** Keys are task IDs, values are agent IDs. */
-  perTask: z.record(z.string().min(1), z.string().min(1)).default({}),
+  /** Keys are subtask IDs, values are agent IDs. */
+  perSubtask: z.record(z.string().min(1), z.string().min(1)).default({}),
   autoRepairRounds: z.number().int().min(0).default(2)
 }).strict()
 export type ImplementationBuilderConfig = z.infer<typeof ImplementationBuilderSchema>

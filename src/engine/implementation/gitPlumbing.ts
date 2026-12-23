@@ -75,10 +75,10 @@ export type MergeTreeResult =
 export type UpdateRefResult = { ok: true } | { ok: false; currentSha: string | null }
 
 export interface SmartFlowsTrailers {
-  /** Task ID, or `W<N>` for an integration fix. */
+  /** Subtask ID, or `W<N>` for an integration fix. */
   scopeId: string
   buildId: string
-  taskSpecSha256: string | null
+  subtaskSpecSha256: string | null
 }
 
 export interface TrailerCommit extends SmartFlowsTrailers {
@@ -168,7 +168,7 @@ export function splitNul(buf: Buffer): string[] {
   return buf.toString('utf-8').split('\0').filter((s) => s !== '')
 }
 
-const TRAILER_LINE = /^\s*SmartFlows-(?:Task|Build|Spec)\s*:.*$/gim
+const TRAILER_LINE = /^\s*SmartFlows-(?:Subtask|Build|Spec)\s*:.*$/gim
 
 /** Built into git itself, so they need not exist in the object store. */
 const EMPTY_TREES = {
@@ -542,9 +542,10 @@ export class HardenedGit {
     const t = params.trailers
     const message = t
       ? `${body}\n\n${[
-          `SmartFlows-Task: ${t.scopeId}`,
+          // A scope ID: `W<N>` for a wave fix. `TRAILER_LINE` and `listTrailerCommits` use the same keys.
+          `SmartFlows-Subtask: ${t.scopeId}`,
           `SmartFlows-Build: ${t.buildId}`,
-          ...(t.taskSpecSha256 ? [`SmartFlows-Spec: ${t.taskSpecSha256}`] : [])
+          ...(t.subtaskSpecSha256 ? [`SmartFlows-Spec: ${t.subtaskSpecSha256}`] : [])
         ].join('\n')}\n`
       : `${body}\n`
     const sign =
@@ -567,7 +568,7 @@ export class HardenedGit {
   /** First-parent commits in `base..tip` that carry SmartFlows trailers, oldest first. */
   async listTrailerCommits(baseSha: string, tipSha: string): Promise<TrailerCommit[]> {
     const trailer = (key: string) => `%(trailers:key=SmartFlows-${key},valueonly,separator=%x2C)`
-    const format = ['%H', '%P', '%T', trailer('Task'), trailer('Build'), trailer('Spec')].join('%x1f')
+    const format = ['%H', '%P', '%T', trailer('Subtask'), trailer('Build'), trailer('Spec')].join('%x1f')
     const out = await this.run([
       'log', '--first-parent', '--reverse', '-z', `--format=${format}`, `${baseSha}..${tipSha}`
     ])
@@ -583,7 +584,7 @@ export class HardenedGit {
         treeSha: treeSha!,
         scopeId,
         buildId,
-        taskSpecSha256: spec || null
+        subtaskSpecSha256: spec || null
       })
     }
     return commits
@@ -595,7 +596,7 @@ export class HardenedGit {
 
   /**
    * Keeps an attempt's objects alive through a private ref. It points at an unsigned
-   * commit whose parent is the task base, which is also what landing merges.
+   * commit whose parent is the subtask base, which is also what landing merges.
    */
   async createCheckpoint(params: {
     ref: string

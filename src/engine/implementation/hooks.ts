@@ -460,7 +460,7 @@ export function createHookRunner(opts: CreateHookRunnerOptions): ImplementationH
 
   /**
    * Runs a user or company hook in an empty directory. Its private git directory shares
-   * the repository's objects, with `HEAD` at the task base, so `git diff --cached` shows
+   * the repository's objects, with `HEAD` at the subtask base, so `git diff --cached` shows
    * exactly the change and nothing can touch the primary checkout's index or `HEAD`.
    */
   const onHost = async <T>(
@@ -527,7 +527,7 @@ export function createHookRunner(opts: CreateHookRunnerOptions): ImplementationH
   const commitOnHost = async (input: CommitInput): Promise<GateOutcome<HookRunResult>> => {
     const { baseTreeSha, treeSha, signal } = input
     const head = (
-      await git.text(['commit-tree', baseTreeSha, '-m', 'task base'], { env: IDENTITY, signal })
+      await git.text(['commit-tree', baseTreeSha, '-m', 'subtask base'], { env: IDENTITY, signal })
     ).trim()
     return onHost(head, signal, async ({ gitDir, indexFile, run }) => {
       await git.run(['read-tree', treeSha], { gitDir, indexFile, signal })

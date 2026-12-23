@@ -150,7 +150,7 @@ export const fails = (code: Parameters<typeof agentError>[0]): Reviewer =>
 const node = (id: string, wave: number): SubtaskNode => ({
   id,
   slug: id.toLowerCase(),
-  title: `Task ${id}`,
+  title: `Subtask ${id}`,
   wave,
   isSharedContractWave0: false,
   dependsOn: [],
@@ -271,13 +271,13 @@ export async function setup(options: SetupOptions = {}) {
   }
   const item = (scopeId: string): WorkItem => ({
     scopeId,
-    kind: scopeId.startsWith('W') ? 'integration-fix' : 'task',
+    kind: scopeId.startsWith('W') ? 'integration-fix' : 'subtask',
     wave: 0,
-    title: `Task ${scopeId}`,
+    title: `Subtask ${scopeId}`,
     specMarkdown: `Spec of ${scopeId}.`,
     ownedPaths: ['src/**'],
     verifyCommands: ['true'],
-    taskSpecSha256: null,
+    subtaskSpecSha256: null,
     node: null
   })
 
@@ -316,7 +316,7 @@ export async function setup(options: SetupOptions = {}) {
         treeSha,
         codeTreeSha: await git.computeCodeTreeSha(treeSha, 'tasks'),
         checkpointRef: 'refs/smartflows/demo/T01/x',
-        taskSpecSha256: null,
+        subtaskSpecSha256: null,
         audit: null,
         report: null,
         ...over
@@ -365,7 +365,7 @@ export async function setup(options: SetupOptions = {}) {
       gitFacts: null,
       config: config.implementation,
       leases: []
-    }).tasks[0]!.passes
+    }).subtasks[0]!.passes
   /** Directories and owner files left below the work root. */
   const leftovers = (): string[] => {
     const dir = path.join(workRootDir, computeRepoId(repo))

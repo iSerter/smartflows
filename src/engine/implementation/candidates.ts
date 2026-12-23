@@ -32,12 +32,12 @@ export async function auditTree(params: {
   }
   return auditDiff({
     entries,
-    task: { id: item.scopeId, ownedPaths: item.ownedPaths },
+    subtask: { id: item.scopeId, ownedPaths: item.ownedPaths },
     config: params.config,
     trackedHooksDir: params.trackedHooksDir,
     readSymlinkTarget: (entry) => links.get(entry.newSha) ?? null,
     acknowledgements: loadImplementationRecords(params.taskDir).decision.flatMap((d) =>
-      d.kind === 'ack-protected-paths' ? d.paths.map((path) => ({ taskId: d.taskId, path })) : []
+      d.kind === 'ack-protected-paths' ? d.paths.map((path) => ({ subtaskId: d.subtaskId, path })) : []
     )
   })
 }

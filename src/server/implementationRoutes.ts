@@ -97,7 +97,7 @@ const TargetSchema = z.object({
 })
 const ScopeSchema = z.object({
   wave: z.number().int().min(0).optional(),
-  taskId: z.string().min(1).optional()
+  subtaskId: z.string().min(1).optional()
 })
 /**
  * Bodies with a scope are strict. Without its scope, a request would mean "everything", so
@@ -112,7 +112,7 @@ const ImplementBodySchema = CheckBodySchema.extend({
 }).strict()
 const DismissBodySchema = z.object({ escalationId: z.string().min(1), rationale: z.string() })
 const AckPathsBodySchema = z.object({
-  taskId: z.string().min(1),
+  subtaskId: z.string().min(1),
   paths: z.array(z.string().min(1)).min(1).optional()
 }).strict()
 
@@ -166,18 +166,18 @@ async function refuseEarly(
   const taskDir = requireTaskDir(engine, options.slug)
   const config = engine.getConfig()
   const { graph } = requireApprovedGraph(taskDir, config)
-  const { wave, taskId } = options
+  const { wave, subtaskId } = options
   if (command === 'implement') {
     const { builder, fresh } = options as ImplementOptions
     requireKnownAgent(config, builder)
-    if (fresh && taskId === undefined) {
-      throw new ImplementRefusedError('A fresh build needs a task ID.')
+    if (fresh && subtaskId === undefined) {
+      throw new ImplementRefusedError('A fresh build needs a subtask ID.')
     }
-  } else if (wave !== undefined && taskId !== undefined) {
-    throw new ImplementRefusedError('Check either a task or a wave, not both.')
+  } else if (wave !== undefined && subtaskId !== undefined) {
+    throw new ImplementRefusedError('Check either a subtask or a wave, not both.')
   }
-  if (taskId !== undefined && !graph.subtasks.some((t) => t.id === taskId)) {
-    throw new ImplementRefusedError(`Unknown task '${taskId}'.`)
+  if (subtaskId !== undefined && !graph.subtasks.some((t) => t.id === subtaskId)) {
+    throw new ImplementRefusedError(`Unknown subtask '${subtaskId}'.`)
   }
   if (wave !== undefined && !graph.subtasks.some((t) => t.wave === wave)) {
     throw new ImplementRefusedError(`There is no wave ${wave}.`)
@@ -208,7 +208,7 @@ export async function loadImplementationPreview(params: {
   slug: string
   action: 'implement' | 'check'
   config: EffectiveSmartFlowsConfig
-  options: Pick<PreviewRequest, 'wave' | 'taskId' | 'builder'>
+  options: Pick<PreviewRequest, 'wave' | 'subtaskId' | 'builder'>
 }): Promise<Partial<Parameters<typeof previewBatchCost>[0]>> {
   const { engine, slug, config, options } = params
   if (params.action === 'check' || !config.implementation.enabled) return options
@@ -221,7 +221,7 @@ export async function loadImplementationPreview(params: {
   return {
     ...options,
     graph: graph ?? undefined,
-    landedTaskIds: state.implementation?.landedTaskIds ?? []
+    landedSubtaskIds: state.implementation?.landedSubtaskIds ?? []
   }
 }
 
@@ -229,23 +229,23 @@ export async function loadImplementationPreview(params: {
 export async function collectPreviewNotes(params: {
   engine: SmartFlowsEngine
   graph: Pick<TaskGraphArtifact, 'subtasks'>
-  landedTaskIds: string[]
+  landedSubtaskIds: string[]
   wave?: number
-  taskId?: string
+  subtaskId?: string
 }): Promise<string[]> {
-  const { wave, taskId } = params
-  const tasks = params.graph.subtasks.filter(
+  const { wave, subtaskId } = params
+  const subtasks = params.graph.subtasks.filter(
     (t) =>
-      !params.landedTaskIds.includes(t.id) &&
+      !params.landedSubtaskIds.includes(t.id) &&
       (wave === undefined || t.wave === wave) &&
-      (taskId === undefined || t.id === taskId)
+      (subtaskId === undefined || t.id === subtaskId)
   )
   const git = await HardenedGit.open(params.engine.repoRoot)
-  const dirty = await findUncommittedOwnedPaths(git, tasks)
+  const dirty = await findUncommittedOwnedPaths(git, subtasks)
   if (dirty.length === 0) return []
   const more = dirty.length > 5 ? ` and ${dirty.length - 5} more` : ''
   return [
-    `Your uncommitted changes are not part of the build, but these tasks own the files: ${dirty.slice(0, 5).join(', ')}${more}`
+    `Your uncommitted changes are not part of the build, but these subtasks own the files: ${dirty.slice(0, 5).join(', ')}${more}`
   ]
 }
 
@@ -341,13 +341,13 @@ export function registerImplementationRoutes(app: Hono, deps: ImplementationRout
   app.get('/api/tasks/:slug/implementation/diff', (c) =>
     answer(c, 500, async () => {
       const slug = c.req.param('slug')
-      const taskId = c.req.query('task')
-      if (!taskId) throw new RequestError('The `task` query parameter is missing.', 400)
+      const subtaskId = c.req.query('subtask')
+      if (!subtaskId) throw new RequestError('The `subtask` query parameter is missing.', 400)
       const { engine } = findProject(deps, c.req.query('projectId'))
       requireTaskDir(engine, slug)
       try {
         // The engine only accepts IDs from the task graph, and applies its own size cap.
-        return await engine.getImplementationDiff(slug, taskId)
+        return await engine.getImplementationDiff(slug, subtaskId)
       } catch (err) {
         if (err instanceof ImplementRefusedError) throw new RequestError(err.message, 404)
         throw err

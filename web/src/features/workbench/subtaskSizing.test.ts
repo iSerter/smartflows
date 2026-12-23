@@ -32,10 +32,10 @@ const implementation: ImplementationStateWire = {
   running: false,
   readyToMerge: false,
   currentWave: 0,
-  waves: [{ wave: 0, status: 'open', taskIds: ['T1'], checks: 'none', passes: [] }],
-  tasks: [
+  waves: [{ wave: 0, status: 'open', subtaskIds: ['T1'], checks: 'none', passes: [] }],
+  subtasks: [
     {
-      taskId: 'T1',
+      subtaskId: 'T1',
       title: 'Subtask 1',
       wave: 0,
       status: 'ready',
@@ -46,8 +46,8 @@ const implementation: ImplementationStateWire = {
       unsandboxed: false
     }
   ],
-  readyTaskIds: [],
-  landedTaskIds: [],
+  readySubtaskIds: [],
+  landedSubtaskIds: [],
   pause: null,
   openEscalations: [],
   warnings: []

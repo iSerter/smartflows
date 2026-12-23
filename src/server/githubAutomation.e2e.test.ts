@@ -800,7 +800,7 @@ describe('GitHub milestones of an implementation run', () => {
   it('keeps the issue and the draft PR up to date, and never starts building by itself', async () => {
     const t = await setupEngine({
       worktree: true,
-      tasks: [node('T01', 0), node('T02', 1, ['T01'])]
+      subtasks: [node('T01', 0), node('T02', 1, ['T01'])]
     })
     const remote = path.join(tmp, 'remote.git')
     sh(['init', '-q', '--bare', '-b', 'main', remote])
@@ -870,7 +870,7 @@ describe('GitHub milestones of an implementation run', () => {
 
     const comments = fake.getComments('acme/app', 7).slice(human).map((c) => c.body)
     expect(comments).toHaveLength(2)
-    expect(comments[0]).toContain('2 of 2 tasks landed, 2 of 2 waves complete')
+    expect(comments[0]).toContain('2 of 2 subtasks landed, 2 of 2 waves complete')
     expect(comments[1]).toContain('Needs your input: `READY_TO_MERGE`')
     const waves = fake.calls.filter((c) => /Wave \d is complete/.test(JSON.stringify(c.body ?? '')))
     expect(waves).toHaveLength(2)

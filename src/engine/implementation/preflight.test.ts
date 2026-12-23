@@ -49,7 +49,7 @@ describe('runPreflight', () => {
   const run = async (over: Partial<PreflightInput> = {}) => {
     const git = await HardenedGit.open(repo)
     return runPreflight({
-      git, config, graph: GRAPH, tasks: GRAPH.subtasks,
+      git, config, graph: GRAPH, subtasks: GRAPH.subtasks,
       sandbox: { select: async () => ready },
       detect: { build: async () => ({}), review: async () => ({}) },
       tipSha: sh(['rev-parse', 'HEAD']),
@@ -74,7 +74,7 @@ describe('runPreflight', () => {
 
   it('looks for agents only when something is left to build', async () => {
     const build = vi.fn(async () => nobody)
-    expect(await run({ tasks: [], detect: { build, review: build } })).toMatchObject({ ok: true })
+    expect(await run({ subtasks: [], detect: { build, review: build } })).toMatchObject({ ok: true })
     expect(build).not.toHaveBeenCalled()
   })
 

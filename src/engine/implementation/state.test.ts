@@ -8,7 +8,7 @@ import {
   type ImplementationRecordKind
 } from '../../schemas/implementation'
 import { resolveEffectiveConfig } from '../../schemas/presets'
-import { computeGateConfigHash, computeTaskSpecSha256 } from './hashing'
+import { computeGateConfigHash, computeSubtaskSpecSha256 } from './hashing'
 import { createEmptyRecords, type ImplementationRecords, type RecordDraft } from './records'
 import { renderImplementationMarkdown } from './render'
 import { evaluateImplementationState, type EvaluateImplementationStateInput } from './state'
@@ -40,7 +40,7 @@ const CONFIG_HASH = computeGateConfigHash(config)
 const node = (id: string, wave: number, dependsOn: string[] = []): SubtaskNode => ({
   id,
   slug: id.toLowerCase(),
-  title: `Task ${id}`,
+  title: `Subtask ${id}`,
   wave,
   isSharedContractWave0: false,
   dependsOn,
@@ -129,7 +129,7 @@ class Fixture {
       treeSha: git(tree),
       codeTreeSha: git(tree),
       checkpointRef: 'refs/smartflows/x/y',
-      taskSpecSha256: null,
+      subtaskSpecSha256: null,
       audit: cleanAudit,
       report: null,
       ...over
@@ -138,7 +138,7 @@ class Fixture {
   check(scopeId: string, tree: string, passed = true, over: Partial<RecordDraft<'check'>> = {}) {
     return this.add('check', {
       scopeId,
-      kind: 'task',
+      kind: 'subtask',
       treeSha: tree,
       codeTreeSha: tree,
       graphSha256: GRAPH,
@@ -188,11 +188,11 @@ class Fixture {
       ...over
     } as RecordDraft<'review'>)
   }
-  land(task: SubtaskNode, commit: number, over: Partial<RecordDraft<'landing'>> = {}) {
+  land(subtask: SubtaskNode, commit: number, over: Partial<RecordDraft<'landing'>> = {}) {
     this.ancestors.add(git(commit))
     return this.add('landing', {
-      scopeId: task.id,
-      kind: 'task',
+      scopeId: subtask.id,
+      kind: 'subtask',
       runId: 'run-01',
       buildId: 'build-01',
       parentSha: BASE,
@@ -200,11 +200,11 @@ class Fixture {
       treeSha: git(commit),
       codeTreeSha: git(commit),
       patchId: null,
-      taskSpecSha256: computeTaskSpecSha256(task),
+      subtaskSpecSha256: computeSubtaskSpecSha256(subtask),
       ...over
     })
   }
-  gate(wave: number, taskIds: string[], over: Partial<RecordDraft<'gate'>> = {}) {
+  gate(wave: number, subtaskIds: string[], over: Partial<RecordDraft<'gate'>> = {}) {
     return this.add('gate', {
       scopeId: `W${wave}`,
       wave,
@@ -214,7 +214,7 @@ class Fixture {
       codeTreeSha: TIP_TREE,
       graphSha256: GRAPH,
       configHash: CONFIG_HASH,
-      taskIds,
+      subtaskIds,
       checkId: null,
       approvedPassIds: ['integration'],
       final: false,
@@ -260,7 +260,7 @@ const facts = (f: Fixture, tipCodeTreeSha: string) => ({
   ancestorShas: f.ancestors
 })
 const T1 = (f: Fixture, over: Partial<EvaluateImplementationStateInput> = {}) =>
-  f.eval(over).tasks[0]!
+  f.eval(over).subtasks[0]!
 
 describe('evaluateImplementationState', () => {
   it('reports an unstarted task without records, git facts or a graph', () => {
@@ -271,29 +271,29 @@ describe('evaluateImplementationState', () => {
       readyToMerge: false,
       currentWave: 0,
       pause: null,
-      readyTaskIds: ['T01']
+      readySubtaskIds: ['T01']
     })
-    expect(state.tasks.map((t) => t.status)).toEqual(['ready', 'blocked'])
+    expect(state.subtasks.map((t) => t.status)).toEqual(['ready', 'blocked'])
     expect(state.waves.map((w) => w.status)).toEqual(['open', 'blocked'])
     expect(new Fixture().eval({ graph: null, gitFacts: null })).toMatchObject({
       started: false,
       readyToMerge: false,
-      tasks: []
+      subtasks: []
     })
   })
 
   describe('landing', () => {
     it('needs a record, the current spec and an ancestor commit', () => {
-      expect(new Fixture().run().land(T01, 11).eval().landedTaskIds).toEqual(['T01'])
+      expect(new Fixture().run().land(T01, 11).eval().landedSubtaskIds).toEqual(['T01'])
 
       const changed = graphOf({ ...T01, specMarkdown: '# new' }, T02)
       const stale = new Fixture().run().land(T01, 11).eval({ graph: changed })
-      expect(stale.landedTaskIds).toEqual([])
+      expect(stale.landedSubtaskIds).toEqual([])
       expect(stale.warnings.join()).toContain('T01')
 
       const lost = new Fixture().run().land(T01, 11)
       lost.ancestors.delete(git(11))
-      expect(lost.eval().landedTaskIds).toEqual([])
+      expect(lost.eval().landedSubtaskIds).toEqual([])
     })
 
     it('survives wave and dependency changes and different base SHAs', () => {
@@ -302,7 +302,7 @@ describe('evaluateImplementationState', () => {
         .run()
         .land(T01, 11, { parentSha: git(77) })
         .eval({ graph: moved, graphSha256: sha(9) })
-      expect(state.landedTaskIds).toEqual(['T01'])
+      expect(state.landedSubtaskIds).toEqual(['T01'])
     })
   })
 
@@ -379,14 +379,14 @@ describe('evaluateImplementationState', () => {
     it('open the next wave only after a passing gate', () => {
       const f = new Fixture().run().land(T01, 11)
       expect(f.eval().waves.map((w) => w.status)).toEqual(['gate-pending', 'blocked'])
-      expect(f.eval().readyTaskIds).toEqual([])
+      expect(f.eval().readySubtaskIds).toEqual([])
       f.gate(0, ['T01'], { passed: false, approvedPassIds: [] })
       expect(f.eval().currentWave).toBe(0)
       f.gate(0, ['T01'], { graphSha256: sha(8), configHash: sha(8), codeTreeSha: git(5) })
-      expect(f.eval()).toMatchObject({ currentWave: 1, readyTaskIds: ['T02'] })
+      expect(f.eval()).toMatchObject({ currentWave: 1, readySubtaskIds: ['T02'] })
     })
 
-    it('reject a gate for other tasks or a commit off the branch', () => {
+    it('reject a gate for other subtasks or a commit off the branch', () => {
       const other = new Fixture().run().land(T01, 11).gate(0, ['T01', 'T09'])
       expect(other.eval().currentWave).toBe(0)
       const off = new Fixture().run().land(T01, 11).gate(0, ['T01'], { tipSha: git(55) })
@@ -453,7 +453,7 @@ describe('evaluateImplementationState', () => {
 
     it('stay open until the plan changes or a human dismisses them', () => {
       const f = escalate(new Fixture().run())
-      expect(f.eval()).toMatchObject({ readyTaskIds: [], openEscalations: [{ id: 'E01' }] })
+      expect(f.eval()).toMatchObject({ readySubtaskIds: [], openEscalations: [{ id: 'E01' }] })
       expect(T1(f).status).toBe('escalated')
       expect(f.eval({ masterSha256: sha(3) }).openEscalations).toEqual([])
       f.add('decision', {
@@ -462,7 +462,7 @@ describe('evaluateImplementationState', () => {
         escalationId: 'E01',
         rationale: 'The plan already covers this case.'
       })
-      expect(f.eval()).toMatchObject({ openEscalations: [], readyTaskIds: ['T01'] })
+      expect(f.eval()).toMatchObject({ openEscalations: [], readySubtaskIds: ['T01'] })
     })
 
     it('block merging, also when the record is unreadable', () => {
@@ -488,7 +488,7 @@ describe('evaluateImplementationState', () => {
         .eval()
       const expected = { reason, message: 'm', scopeId: 'T01', evidencePaths: ['T01/x'] }
       expect(state.pause).toEqual(expected)
-      expect(state.tasks[0]).toMatchObject({ status: 'paused', pause: expected })
+      expect(state.subtasks[0]).toMatchObject({ status: 'paused', pause: expected })
     })
 
     it('is interrupted without a run-end, and null while running', () => {
@@ -513,7 +513,7 @@ describe('evaluateImplementationState', () => {
     expect(T1(f, { config: peers }).passes[0]!.status).toBe('approved')
   })
 
-  it('lists protected paths until each is acknowledged for this task', () => {
+  it('lists protected paths until each is acknowledged for this subtask', () => {
     const paths = ['CLAUDE.md', 'AGENTS.md']
     const audit = {
       ...cleanAudit,
@@ -523,8 +523,8 @@ describe('evaluateImplementationState', () => {
       reason: 'protected-path' as const,
       repairMessage: 'm'
     }
-    const ack = (f: Fixture, taskId: string, acked: string[]) =>
-      f.add('decision', { kind: 'ack-protected-paths', by: 'h', taskId, paths: acked })
+    const ack = (f: Fixture, subtaskId: string, acked: string[]) =>
+      f.add('decision', { kind: 'ack-protected-paths', by: 'h', subtaskId, paths: acked })
     const f = new Fixture().run().build('T01', 20, { audit })
     ack(f, 'T02', paths)
     ack(f, 'T01', ['CLAUDE.md'])

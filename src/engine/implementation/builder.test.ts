@@ -44,7 +44,7 @@ describe('createBuilderInvoker', () => {
       startTreeSha: t.baseTreeSha,
       codeTreeSha: await t.git.computeCodeTreeSha(record.treeSha, 'tasks'),
       checkpointRef: `refs/smartflows/${SLUG}/T01/build-01`,
-      taskSpecSha256: t.item.taskSpecSha256,
+      subtaskSpecSha256: t.item.subtaskSpecSha256,
       audit: AUDIT_OK,
       report: REPORT
     })
@@ -89,11 +89,11 @@ describe('createBuilderInvoker', () => {
     expect(lines.map((l) => JSON.parse(l).type)).toEqual(['prompt', 'event', 'result'])
   })
 
-  it('chooses the builder by override, task, wave and then default', async () => {
+  it('chooses the builder by override, subtask, wave and then default', async () => {
     const pick = (builder: Record<string, unknown>) => ({ config: { implementation: { builder } } })
     const perWave = { '0': 'agy-gemini' }
-    const perTask = { T01: 'codex' }
-    const t = await setupBuilder(Array(2).fill(() => answer()), pick({ perWave, perTask }))
+    const perSubtask = { T01: 'codex' }
+    const t = await setupBuilder(Array(2).fill(() => answer()), pick({ perWave, perSubtask }))
     const agentOf = async (over: Parameters<typeof t.build>[0]) => {
       const outcome = await t.build(over)
       return outcome.ok && [outcome.record.requestedAgentId, outcome.record.agentId]
@@ -102,7 +102,7 @@ describe('createBuilderInvoker', () => {
     expect(await agentOf({})).toEqual(['codex', 'codex'])
   })
 
-  it('uses the wave builder when the task has none', async () => {
+  it('uses the wave builder when the subtask has none', async () => {
     const builder = { agent: 'claude-opus', perWave: { '0': 'agy-gemini' } }
     const t = await setupBuilder([() => answer()], { config: { implementation: { builder } } })
     expect(await t.build()).toMatchObject({ record: { agentId: 'agy-gemini', family: 'google' } })
@@ -138,7 +138,7 @@ describe('createBuilderInvoker', () => {
       })
     }
     await writeImplementationRecord(taskDir, 'check', {
-      scopeId: 'T01', kind: 'task', treeSha, codeTreeSha,
+      scopeId: 'T01', kind: 'subtask', treeSha, codeTreeSha,
       graphSha256: t.ctx.graphSha256, configHash: t.ctx.configHash, imageDigest: null,
       results: [{ command: 'pnpm test', status: 'failed', exitCode: 1, durationMs: 1, outputTail: 'red' }],
       passed: false,
@@ -147,9 +147,9 @@ describe('createBuilderInvoker', () => {
     await t.build({ cause: 'check-repair', feedback: 'fix the red test' })
 
     expect(Object.keys(seen).sort()).toEqual([
-      'findings-ledger.json', 'human-notes.md', 'master-plan.md', 'prior-failures.md', 'prompt', 'task-spec.md'
+      'findings-ledger.json', 'human-notes.md', 'master-plan.md', 'prior-failures.md', 'prompt', 'subtask-spec.md'
     ])
-    expect(seen['task-spec.md']).toBe('# T01')
+    expect(seen['subtask-spec.md']).toBe('# T01')
     expect(seen['master-plan.md']).toBe('# Plan\n')
     expect(seen['human-notes.md']).toContain('Prefer small files')
     expect(seen['prior-failures.md']).toMatch(/pnpm test[\s\S]*red[\s\S]*fix the red test/)

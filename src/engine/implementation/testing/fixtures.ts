@@ -32,7 +32,7 @@ export const node = (
 ): SubtaskNode => ({
   id,
   slug: id.toLowerCase(),
-  title: `Task ${id}`,
+  title: `Subtask ${id}`,
   wave,
   isSharedContractWave0: false,
   dependsOn,
@@ -120,7 +120,7 @@ export const finding = (id: string, file: string): CodeFinding => ({
 })
 
 export interface EngineFixtureOptions extends GuestScript {
-  tasks?: SubtaskNode[]
+  subtasks?: SubtaskNode[]
   implementation?: Omit<RawImplementationConfig, 'sandbox'> & {
     sandbox?: Partial<ImplementationSandboxConfig>
   }
@@ -184,7 +184,7 @@ export async function setupEngine(opts: EngineFixtureOptions = {}) {
     })
   }
   const taskDir = path.join(root, 'tasks', SLUG)
-  writeSplitTask(taskDir, opts.tasks ?? threeWaves())
+  writeSplitTask(taskDir, opts.subtasks ?? threeWaves())
   return {
     ...created,
     driver,

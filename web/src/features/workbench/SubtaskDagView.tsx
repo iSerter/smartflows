@@ -11,11 +11,11 @@ import { findSubtaskSpecKey } from '../../model/docCatalog'
 import { PAUSE_REASON_PRESENTATION } from '../../model/taskPresentation'
 import { Button, CopyButton, EmptyState, StatusPill } from '../../ui'
 import { SubtaskSizingNotice } from './SubtaskSizingNotice'
-import { GateChips, WaveTaskCard } from './WaveTaskCard'
+import { GateChips, WaveSubtaskCard } from './WaveSubtaskCard'
 
 export interface BoardHandlers {
   busy: boolean
-  onAction: (action: BoardAction, taskId?: string) => void
+  onAction: (action: BoardAction, subtaskId?: string) => void
   onStart: () => void
   onStop: () => void
 }
@@ -212,17 +212,17 @@ export function SubtaskDagView({
             )}
             <div className="grid gap-3 md:grid-cols-2">
               {wave.cards.map((card) => {
-                const node = nodes.get(card.taskId)
+                const node = nodes.get(card.subtaskId)
                 const specKey = node ? findSubtaskSpecKey(subtaskPaths, node.id) : null
                 return (
-                  <WaveTaskCard
-                    key={card.taskId}
+                  <WaveSubtaskCard
+                    key={card.subtaskId}
                     card={card}
                     dependsOn={node?.dependsOn ?? []}
                     ownedPaths={node?.ownedPaths ?? []}
                     onOpenSpec={specKey ? () => onOpenSubtaskSpec(specKey) : undefined}
                     busy={handlers.busy}
-                    onAction={(action) => handlers.onAction(action, card.taskId)}
+                    onAction={(action) => handlers.onAction(action, card.subtaskId)}
                   />
                 )
               })}

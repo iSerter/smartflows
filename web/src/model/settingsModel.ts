@@ -56,7 +56,7 @@ export interface ImplementationDraft {
   builder: {
     agent: string
     perWave: Record<string, string>
-    perTask: Record<string, string>
+    perSubtask: Record<string, string>
     autoRepairRounds: number
   }
   checks: string[]
@@ -101,7 +101,7 @@ export type RawImplementationObject = {
 /** Mirrors the Zod defaults in `src/schemas/config.ts`; a test keeps them equal. */
 export const DEFAULT_IMPLEMENTATION_CONFIG: ImplementationDraft = {
   enabled: false,
-  builder: { agent: 'claude-opus', perWave: {}, perTask: {}, autoRepairRounds: 2 },
+  builder: { agent: 'claude-opus', perWave: {}, perSubtask: {}, autoRepairRounds: 2 },
   checks: [],
   worktreeSetupCmd: null,
   setup: {
@@ -468,7 +468,7 @@ export function findAgentReferences(agentId: string, effectiveConfig: any): stri
   const impl = effectiveConfig?.implementation
   if (impl?.enabled) {
     if (impl.builder?.agent === agentId) refs.push('implementation.builder.agent')
-    for (const key of ['perWave', 'perTask'] as const) {
+    for (const key of ['perWave', 'perSubtask'] as const) {
       for (const [target, id] of Object.entries(impl.builder?.[key] ?? {})) {
         if (id === agentId) refs.push(`implementation.builder.${key}[${target}]`)
       }

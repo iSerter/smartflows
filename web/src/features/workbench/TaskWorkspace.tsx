@@ -69,7 +69,7 @@ import { ProvenancePopover } from './ProvenancePopover'
 import { ReaderCanvas } from './ReaderCanvas'
 import { AcknowledgeSheet, type Acknowledgement } from './sheets/AcknowledgeSheet'
 import { ImplementSheet, type ImplementScope } from './sheets/ImplementSheet'
-import { TaskDiffSheet, type DiffTarget } from './sheets/TaskDiffSheet'
+import { SubtaskDiffSheet, type DiffTarget } from './sheets/SubtaskDiffSheet'
 import { FindingsTab } from './inspector/FindingsTab'
 import { InfoTab } from './inspector/InfoTab'
 import { NotesTab } from './inspector/NotesTab'
@@ -114,7 +114,7 @@ export function TaskWorkspace({
   const [buildScope, setBuildScope] = useState<ImplementScope | null>(null)
   const [diffTarget, setDiffTarget] = useState<DiffTarget | null>(null)
   const [acknowledging, setAcknowledging] = useState<
-    { kind: 'protected-paths'; taskId: string } | { kind: 'baseline' } | null
+    { kind: 'protected-paths'; subtaskId: string } | { kind: 'baseline' } | null
   >(null)
   const [findingsScope, setFindingsScope] = useState('')
   const [jumpRequest, setJumpRequest] = useState<HeadingJumpRequest | null>(null)
@@ -464,9 +464,9 @@ export function TaskWorkspace({
   const openDoctor = () =>
     navigate({ kind: 'settings', projectId: route.projectId, tab: 'doctor' })
 
-  const handleBoardAction = (action: BoardAction, taskId?: string) => {
+  const handleBoardAction = (action: BoardAction, subtaskId?: string) => {
     switch (action.id) {
-      case 'run-task':
+      case 'run-subtask':
       case 'run-wave':
       case 'rebuild-fresh':
         setBuildScope((action.request?.payload ?? {}) as ImplementScope)
@@ -475,25 +475,25 @@ export function TaskWorkspace({
         const unsafe = detail?.config?.implementation?.sandbox?.backend === 'unsafe-local'
         if (
           unsafe &&
-          !window.confirm(`Run the code of ${taskId} on this machine without a sandbox?`)
+          !window.confirm(`Run the code of ${subtaskId} on this machine without a sandbox?`)
         ) {
           break
         }
         void runAction(
           'check',
           { ...action.request?.payload, ...(unsafe ? { sandbox: 'unsafe-local' } : {}) },
-          `Checks of ${taskId} started`
+          `Checks of ${subtaskId} started`
         )
         break
       }
       case 'view-diff':
-        if (taskId) setDiffTarget({ taskId })
+        if (subtaskId) setDiffTarget({ subtaskId })
         break
       case 'view-findings':
-        openFindings(taskId ?? '')
+        openFindings(subtaskId ?? '')
         break
       case 'ack-protected-paths':
-        if (taskId) setAcknowledging({ kind: 'protected-paths', taskId })
+        if (subtaskId) setAcknowledging({ kind: 'protected-paths', subtaskId })
         break
       case 'ack-baseline':
         setAcknowledging({ kind: 'baseline' })
@@ -527,10 +527,10 @@ export function TaskWorkspace({
         openBoard()
         break
       case 'ack-protected-paths': {
-        const taskId =
-          implementation?.tasks.find((t) => t.taskId === implementation.pause?.scopeId)?.taskId ??
-          implementation?.tasks.find((t) => t.unacknowledgedProtectedPaths.length > 0)?.taskId
-        if (taskId) setAcknowledging({ kind: 'protected-paths', taskId })
+        const subtaskId =
+          implementation?.subtasks.find((t) => t.subtaskId === implementation.pause?.scopeId)?.subtaskId ??
+          implementation?.subtasks.find((t) => t.unacknowledgedProtectedPaths.length > 0)?.subtaskId
+        if (subtaskId) setAcknowledging({ kind: 'protected-paths', subtaskId })
         else openBoard()
         break
       }
@@ -654,7 +654,7 @@ export function TaskWorkspace({
   // Read from the live state, so the sheet always lists what the server would accept.
   const waitingPaths =
     acknowledging?.kind === 'protected-paths'
-      ? (implementation?.tasks.find((t) => t.taskId === acknowledging.taskId)
+      ? (implementation?.subtasks.find((t) => t.subtaskId === acknowledging.subtaskId)
           ?.unacknowledgedProtectedPaths ?? [])
       : []
   const acknowledgement: Acknowledgement | null =
@@ -1134,22 +1134,22 @@ export function TaskWorkspace({
         request={acknowledgement}
         onClose={() => setAcknowledging(null)}
         busy={busyAction}
-        onViewDiff={(taskId) => {
+        onViewDiff={(subtaskId) => {
           setAcknowledging(null)
-          setDiffTarget({ taskId })
+          setDiffTarget({ subtaskId })
         }}
         onAccept={(request) =>
           request.kind === 'baseline'
             ? runAction('ack-baseline', undefined, 'Failing baseline accepted')
             : runAction(
                 'ack-protected-paths',
-                { taskId: request.taskId, paths: request.paths },
-                `Protected files of ${request.taskId} accepted`
+                { subtaskId: request.subtaskId, paths: request.paths },
+                `Protected files of ${request.subtaskId} accepted`
               )
         }
       />
 
-      <TaskDiffSheet
+      <SubtaskDiffSheet
         target={diffTarget}
         onClose={() => setDiffTarget(null)}
         slug={route.slug}

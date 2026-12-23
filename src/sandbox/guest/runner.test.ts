@@ -99,7 +99,7 @@ describe('guest runner', () => {
     expect(git(['rev-parse', 'HEAD^{tree}'], workspace)).toBe(baseTreeSha)
     expect(git(['rev-list', '--all', '--count'], workspace)).toBe('1')
     expect(git(['remote'], workspace)).toBe('')
-    expect(git(['log', '--all', '--format=%B'], workspace)).toBe('task base')
+    expect(git(['log', '--all', '--format=%B'], workspace)).toBe('subtask base')
   })
 
   it('discards a repository planted by an earlier step', async () => {

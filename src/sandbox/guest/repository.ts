@@ -55,7 +55,7 @@ export function writeGuestGitConfig(home: string): void {
 }
 
 /**
- * Gives the workspace a repository with one root commit holding the task base. There is
+ * Gives the workspace a repository with one root commit holding the subtask base. There is
  * no remote, no parent and no path to the host. Files on disk are not touched, so work
  * from an earlier attempt shows up as uncommitted changes.
  */
@@ -85,14 +85,14 @@ export async function prepareGuestRepository(params: {
 
   let commit: string
   try {
-    commit = await run(['commit-tree', repository.baseTreeSha, '-m', 'task base'])
+    commit = await run(['commit-tree', repository.baseTreeSha, '-m', 'subtask base'])
     // Fails when any directory of the tree is missing from the pack.
     await run(['read-tree', repository.baseTreeSha])
   } catch (err) {
     if (signal?.aborted) throw err
     throw new GuestRepositoryError(
       'base-tree-mismatch',
-      `The pack does not hold the task base ${repository.baseTreeSha}`
+      `The pack does not hold the subtask base ${repository.baseTreeSha}`
     )
   }
   await run(['update-ref', 'refs/heads/main', commit])

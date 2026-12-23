@@ -115,13 +115,13 @@ export function agentText(value: string, maxChars = MAX_AGENT_TEXT_CHARS): strin
 
 const PAUSE_TEXT: Record<PauseReasonWire, string> = {
   'checks-failed': 'The checks do not pass.',
-  'scope-violation': 'A change touches files that its task does not own.',
+  'scope-violation': 'A change touches files that its subtask does not own.',
   'protected-path': 'A change touches protected files and needs your acknowledgement.',
-  'rebase-conflict': 'A finished task conflicts with work that landed before it.',
+  'rebase-conflict': 'A finished subtask conflicts with work that landed before it.',
   'review-blocked': 'The code review still has open findings.',
   'hook-blocked': 'A git hook of this repository rejected a change.',
   'baseline-red': 'The checks already failed before anything was built.',
-  'approval-changed': 'The approved plan or its tasks changed.',
+  'approval-changed': 'The approved plan or its subtasks changed.',
   'branch-diverged': 'The task branch or its worktree needs a manual fix.',
   'sandbox-unavailable': 'No sandbox is available on the SmartFlows host.',
   'agent-unavailable': 'A coding agent that is needed is not available.',
@@ -138,7 +138,7 @@ const PAUSE_TEXT: Record<PauseReasonWire, string> = {
 export function pauseReasonText(state: ImplementationStateWire | undefined): string {
   const pause = state?.pause
   if (!pause) return 'Building is paused.'
-  const title = state.tasks.find((t) => t.taskId === pause.scopeId)?.title
+  const title = state.subtasks.find((t) => t.subtaskId === pause.scopeId)?.title
   const scope = pause.scopeId
     ? ` Affected: ${[agentText(pause.scopeId, 40), agentText(title ?? '', 100)].filter(Boolean).join(' ')}.`
     : ''
@@ -153,14 +153,14 @@ const WAVE_TEXT: Record<ImplementationWaveStateWire['status'], string> = {
 }
 
 function renderProgress(state: ImplementationStateWire): string[] {
-  const landed = new Set(state.landedTaskIds)
+  const landed = new Set(state.landedSubtaskIds)
   const passed = state.waves.filter((w) => w.status === 'passed').length
   const lines = [
-    `**Progress:** ${landed.size} of ${state.tasks.length} tasks landed, ${passed} of ${state.waves.length} waves complete`,
+    `**Progress:** ${landed.size} of ${state.subtasks.length} subtasks landed, ${passed} of ${state.waves.length} waves complete`,
     '',
     ...state.waves.slice(0, MAX_WAVE_LINES).map((w) => {
-      const done = w.taskIds.filter((id) => landed.has(id)).length
-      return `- Wave ${w.wave}: ${WAVE_TEXT[w.status]}, ${done} of ${w.taskIds.length} tasks landed`
+      const done = w.subtaskIds.filter((id) => landed.has(id)).length
+      return `- Wave ${w.wave}: ${WAVE_TEXT[w.status]}, ${done} of ${w.subtaskIds.length} subtasks landed`
     })
   ]
   if (state.waves.length > MAX_WAVE_LINES) {

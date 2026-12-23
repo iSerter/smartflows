@@ -13,7 +13,7 @@ describe('runWaveGate', () => {
   it('lands a fix for integration findings as its own commit, then reviews the result', async () => {
     const t = await setupSchedule({
       stepFor: ({ item }) =>
-        item.kind === 'task'
+        item.kind === 'subtask'
           ? { files: { 'src/T01.ts': 'bug\n' } }
           : {
               files: { 'src/T01.ts': 'fixed\n' },
@@ -27,7 +27,7 @@ describe('runWaveGate', () => {
     const fix = t.requests[1]!
     expect(fix).toMatchObject({ passId: 'i1', openFindings: [{ id: 'F-W0' }] })
     expect(fix.item.ownedPaths).toEqual(['src/T01.ts'])
-    expect(t.records().landing.map((l) => l.kind)).toEqual(['task', 'integration-fix'])
+    expect(t.records().landing.map((l) => l.kind)).toEqual(['subtask', 'integration-fix'])
     expect(t.records().gate).toMatchObject([{ passed: true, approvedPassIds: ['i1'] }])
     expect(t.message()).toMatch(/^fix: integration of wave 0/)
     // Both reviews cover the whole wave, from the commit before its first landing.

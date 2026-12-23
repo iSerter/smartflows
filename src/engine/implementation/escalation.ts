@@ -65,7 +65,7 @@ export function listOpenEscalations(taskDir: string): EscalationRecord[] {
 
 /**
  * Findings reopened by dismissals, for `computeActiveCodeFindings({ dismissedFindingIds })`.
- * `scopeId` limits them to escalations raised by that task or wave.
+ * `scopeId` limits them to escalations raised by that subtask or wave.
  */
 export function collectDismissedFindingIds(
   records: EscalationRecords,
@@ -111,7 +111,7 @@ export function escalationFromFindingsLedgerEntries(entries: CodeFindingsLedgerE
 
 export interface RaiseEscalationInput {
   taskDir: string
-  /** Task ID, or `W<N>` for a wave. */
+  /** Subtask ID, or `W<N>` for a wave. */
   scopeId: string
   escalation: BuilderEscalation
   /** `recordPath` is relative to `data/04-implementation/`. */
@@ -139,7 +139,7 @@ const cleanList = (items: string[]): string[] =>
 const findingKey = (ids: string[]): string => JSON.stringify([...ids].sort())
 
 /**
- * Records that the plan itself is wrong. The same task and findings raise only one record
+ * Records that the plan itself is wrong. The same subtask and findings raise only one record
  * per master plan. Takes `task.lock`, so the caller must not hold it.
  */
 export async function raiseEscalation(input: RaiseEscalationInput): Promise<RaisedEscalation> {

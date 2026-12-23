@@ -28,7 +28,7 @@ describe('landing on an unmoved tip', () => {
     const req = await run.build('T01', { 'src/b.ts': 'b\n' })
     const before = snapshotPrimaryState(repo)
     const gates = passingGates()
-    const res = await run.lander().land(req(gates, 'feat: b\n\nSmartFlows-Task: T99'))
+    const res = await run.lander().land(req(gates, 'feat: b\n\nSmartFlows-Subtask: T99'))
     expect(res).toMatchObject({
       ok: true,
       record: { id: 'landing-01', scopeId: 'T01', rebased: false, parentSha: run.ctx.baseSha }
@@ -36,7 +36,7 @@ describe('landing on an unmoved tip', () => {
     expect(gates.recheck).not.toHaveBeenCalled()
     expect(sh(['show', `${BRANCH}:src/b.ts`])).toBe('b')
     const body = sh(['log', '-1', '--format=%B', BRANCH])
-    expect(body).toContain('SmartFlows-Task: T01')
+    expect(body).toContain('SmartFlows-Subtask: T01')
     expect(body).not.toContain('T99')
     expect(snapshotPrimaryState(repo)).toEqual(before)
 

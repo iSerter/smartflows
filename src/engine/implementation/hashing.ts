@@ -1,10 +1,10 @@
 import type { SubtaskNode } from '../../schemas/artifacts'
 import type { ImplementationConfig } from '../../schemas/config'
-import { buildTaskSpecHashInput } from '../../schemas/implementation'
+import { buildSubtaskSpecHashInput } from '../../schemas/implementation'
 import { sha256Text } from '../utils'
 
-export function computeTaskSpecSha256(node: SubtaskNode): string {
-  return sha256Text(buildTaskSpecHashInput(node))
+export function computeSubtaskSpecSha256(node: SubtaskNode): string {
+  return sha256Text(buildSubtaskSpecHashInput(node))
 }
 
 /**

@@ -48,7 +48,7 @@ export function GateChips({
   )
 }
 
-export function WaveTaskCard({
+export function WaveSubtaskCard({
   card,
   dependsOn,
   ownedPaths,
@@ -70,14 +70,14 @@ export function WaveTaskCard({
 
   return (
     <article
-      aria-label={`${card.taskId} ${card.title}`}
+      aria-label={`${card.subtaskId} ${card.title}`}
       className="flex flex-col justify-between gap-3 rounded-2xl border border-hairline bg-surface p-4 shadow-sf-sm"
     >
       <div className="space-y-2.5">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <code className="rounded-md bg-surface-subtle px-1.5 py-0.5 text-[11px] font-semibold text-fg">
-              {card.taskId}
+              {card.subtaskId}
             </code>
             <h3 className="truncate text-sm font-semibold text-fg" title={card.title}>
               {card.title}
@@ -140,7 +140,7 @@ export function WaveTaskCard({
                   variant="ghost"
                   size="xs"
                   className="px-2"
-                  aria-label={`More actions for ${card.taskId}`}
+                  aria-label={`More actions for ${card.subtaskId}`}
                 >
                   <MoreHorizontal className="h-4 w-4" />
                 </Button>

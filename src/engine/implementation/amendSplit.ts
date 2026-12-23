@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { TaskGraphArtifact, SubtaskNode } from '../../schemas/artifacts'
 import type { AmendSplitPayload } from '../../schemas/implementation'
 import { validateAndNormalizeTaskGraph } from '../taskGraph'
-import { computeTaskSpecSha256 } from './hashing'
+import { computeSubtaskSpecSha256 } from './hashing'
 
 /** The decomposer's payload is unusable. `problems` lists everything one retry must fix. */
 export class AmendSplitError extends Error {
@@ -89,7 +89,7 @@ export function applyAmendSplit(params: {
       removedIds: [...payload.removedIds],
       keptIds: kept.map((t) => t.id),
       staleCheckpointIds: [...changedById.values()]
-        .filter((t) => computeTaskSpecSha256(t) !== computeTaskSpecSha256(currentById.get(t.id)!))
+        .filter((t) => computeSubtaskSpecSha256(t) !== computeSubtaskSpecSha256(currentById.get(t.id)!))
         .map((t) => t.id)
     }
   }

@@ -13,7 +13,7 @@ import type {
 } from '../../schemas/implementation'
 import type {
   ImplementationStateWire,
-  ImplementationTaskStateWire,
+  ImplementationSubtaskStateWire,
   ImplementationWaveStateWire
 } from '../../schemas/wireTypes'
 
@@ -21,7 +21,7 @@ export type { DiffAuditResult, PauseReason }
 
 /** Derived state is plain data, so the engine and the browser share one shape. */
 export type ImplementationState = ImplementationStateWire
-export type ImplementationTaskState = ImplementationTaskStateWire
+export type ImplementationSubtaskState = ImplementationSubtaskStateWire
 export type ImplementationWaveState = ImplementationWaveStateWire
 
 /** Changing these needs exact ownership and a recorded human acknowledgement. */
@@ -60,7 +60,7 @@ export const REVIEW_RESTORED_PATH_GLOBS: readonly string[] = [
 export interface ImplementOptions {
   slug: string
   wave?: number
-  taskId?: string
+  subtaskId?: string
   /** Agent ID overriding every configured builder. */
   builder?: string
   /** Sandbox backend override. */
@@ -73,7 +73,7 @@ export interface ImplementOptions {
 export interface CheckOptions {
   slug: string
   wave?: number
-  taskId?: string
+  subtaskId?: string
   sandbox?: string
 }
 
@@ -114,17 +114,17 @@ export interface GateFailure {
 
 export type GateOutcome<T = object> = ({ ok: true } & T) | GateFailure
 
-/** The unit of work moving through the gates: a graph task or a wave fix attempt. */
+/** The unit of work moving through the gates: a graph subtask or a wave fix attempt. */
 export interface WorkItem {
   scopeId: string
-  kind: 'task' | 'integration-fix'
+  kind: 'subtask' | 'integration-fix'
   wave: number
   title: string
   specMarkdown: string
   /** For integration fixes, the union of the wave's owned paths. */
   ownedPaths: string[]
   verifyCommands: string[]
-  taskSpecSha256: string | null
+  subtaskSpecSha256: string | null
   node: SubtaskNode | null
 }
 
@@ -226,7 +226,7 @@ export interface ReviewRequest {
   /** Every agent that authored code in the reviewed tree, most recent first. */
   authorAgentIds: string[]
   buildId?: string
-  /** Diff base: the task base, or the wave's start commit tree. */
+  /** Diff base: the subtask base, or the wave's start commit tree. */
   baseTreeSha: string
   treeSha: string
   codeTreeSha: string

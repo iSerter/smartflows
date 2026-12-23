@@ -110,7 +110,7 @@ const stopped = (): GateFailure => failure('stopped', 'The review was cancelled.
 
 /**
  * First pass without a valid approval, or null when all have one. `badges` are the `passes`
- * of the evaluated task or wave state, which already decides what a later build invalidates.
+ * of the evaluated subtask or wave state, which already decides what a later build invalidates.
  */
 export function nextPassToRun(
   passes: ReviewPassConfig[],
@@ -677,7 +677,7 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
     const { ctx, item, kind, pass, treeSha } = req
     const { scopeId } = item
     const integration = kind === 'integration'
-    const tasks = ctx.graph.subtasks.filter((t) => t.wave === item.wave)
+    const subtasks = ctx.graph.subtasks.filter((t) => t.wave === item.wave)
     // Artifact commits of `tasksDir` lie between a wave's start and its tip. They are not code.
     const comparable = async (tree: string): Promise<string> =>
       integration ? git.computeCodeTreeSha(tree, config.tasksDir) : tree
@@ -698,7 +698,7 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
     })
     const contextFiles: Round['contextFiles'] = {
       spec: integration
-        ? tasks.map((t) => `# ${t.id}: ${t.title}\n\n${t.specMarkdown}`).join('\n\n')
+        ? subtasks.map((t) => `# ${t.id}: ${t.title}\n\n${t.specMarkdown}`).join('\n\n')
         : item.specMarkdown,
       plan,
       ...(notes && notes.notes.length > 0 ? { notes: renderNotesMarkdown(notes) } : {}),
@@ -729,7 +729,7 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
               context,
               wave: item.wave,
               final: ctx.graph.subtasks.every((t) => t.wave <= item.wave),
-              tasks
+              subtasks
             })
           : buildCodeReviewPrompt({ ...shared, context, item })
     }

@@ -789,35 +789,35 @@ function sandboxDetections(
 interface ImplementPreviewInput {
   config: EffectiveSmartFlowsConfig
   graph?: Pick<TaskGraphArtifact, 'subtasks'>
-  landedTaskIds?: string[]
+  landedSubtaskIds?: string[]
   wave?: number
-  taskId?: string
+  subtaskId?: string
   builder?: string
 }
 
-/** Counts runs in the order of the pipeline: tasks, then the gate of each finished wave. */
+/** Counts runs in the order of the pipeline: subtasks, then the gate of each finished wave. */
 function previewImplement(
   params: ImplementPreviewInput,
   addRun: (agentId: string, count: number) => void,
   notes: string[]
 ): { minRuns: number; maxRuns: number } {
-  const { config, graph, wave, taskId } = params
+  const { config, graph, wave, subtaskId } = params
   const impl = config.implementation
   if (!graph) {
     throw new Error('An implement preview needs the task graph. Run `smartflows split` first.')
   }
-  const selectedTask = graph.subtasks.find((t) => t.id === taskId)
-  if (taskId !== undefined && !selectedTask) throw new Error(`Unknown task '${taskId}'`)
+  const selectedSubtask = graph.subtasks.find((t) => t.id === subtaskId)
+  if (subtaskId !== undefined && !selectedSubtask) throw new Error(`Unknown subtask '${subtaskId}'`)
   if (wave !== undefined && !graph.subtasks.some((t) => t.wave === wave)) {
     throw new Error(`The task graph has no wave ${wave}`)
   }
 
-  const landed = new Set(params.landedTaskIds)
+  const landed = new Set(params.landedSubtaskIds)
   const remaining = graph.subtasks.filter(
     (t) =>
       !landed.has(t.id) &&
       (wave === undefined || t.wave === wave) &&
-      (taskId === undefined || t.id === taskId)
+      (subtaskId === undefined || t.id === subtaskId)
   )
   const remainingIds = new Set(remaining.map((t) => t.id))
   let minRuns = 0
@@ -835,7 +835,7 @@ function previewImplement(
   const builderFor = (scopeId: string, scopeWave: number): string => {
     const requestedAgentId =
       params.builder ??
-      impl.builder.perTask[scopeId] ??
+      impl.builder.perSubtask[scopeId] ??
       impl.builder.perWave[String(scopeWave)] ??
       impl.builder.agent
     try {
@@ -895,11 +895,11 @@ function previewImplement(
   const reviseRounds = (passes: ReviewPassConfig[]): number =>
     passes.reduce((sum, p) => sum + p.defaultReviseRounds, 0)
 
-  for (const task of remaining) {
-    const builder = builderFor(task.id, task.wave)
+  for (const subtask of remaining) {
+    const builder = builderFor(subtask.id, subtask.wave)
     count(builder, 1, 1 + impl.builder.autoRepairRounds + reviseRounds(impl.codeReviewPasses))
     // A sibling that lands first can force a rebase, which repeats the last pass.
-    const rebase = graph.subtasks.some((t) => t.wave === task.wave && t.id !== task.id) ? 1 : 0
+    const rebase = graph.subtasks.some((t) => t.wave === subtask.wave && t.id !== subtask.id) ? 1 : 0
     for (const [i, pass] of impl.codeReviewPasses.entries()) {
       const last = i === impl.codeReviewPasses.length - 1
       const rounds = 1 + pass.defaultReviseRounds + (last ? rebase : 0)
@@ -908,11 +908,11 @@ function previewImplement(
   }
 
   const waves = [...new Set(graph.subtasks.map((t) => t.wave))].sort((a, b) => a - b)
-  const lastSelectedWave = selectedTask?.wave ?? wave ?? Infinity
+  const lastSelectedWave = selectedSubtask?.wave ?? wave ?? Infinity
   for (const w of waves) {
-    const tasks = graph.subtasks.filter((t) => t.wave === w)
-    if (!tasks.every((t) => landed.has(t.id) || remainingIds.has(t.id))) continue
-    const finishesNow = tasks.some((t) => remainingIds.has(t.id))
+    const subtasks = graph.subtasks.filter((t) => t.wave === w)
+    if (!subtasks.every((t) => landed.has(t.id) || remainingIds.has(t.id))) continue
+    const finishesNow = subtasks.some((t) => remainingIds.has(t.id))
     // A later landing proves that this gate has passed. Otherwise it may still be open.
     const mayBeOpen =
       w <= lastSelectedWave && !graph.subtasks.some((t) => t.wave > w && landed.has(t.id))
@@ -923,7 +923,7 @@ function previewImplement(
         : []
 
     const fixer = builderFor(`W${w}`, w)
-    const authors = [...new Set([fixer, ...tasks.map((t) => builderFor(t.id, w))])]
+    const authors = [...new Set([fixer, ...subtasks.map((t) => builderFor(t.id, w))])]
     for (const pass of passes) {
       for (const reviewer of reviewersFor(pass, authors)) {
         count(reviewer, finishesNow ? 1 : 0, 1 + pass.defaultReviseRounds)
@@ -937,7 +937,7 @@ function previewImplement(
   }
 
   notes.push(
-    `${remaining.length} task(s) to build. Between ${minRuns} and ${maxRuns} runs, depending on repairs and revisions.`,
+    `${remaining.length} subtask(s) to build. Between ${minRuns} and ${maxRuns} runs, depending on repairs and revisions.`,
     'Repeats after a quota or login failure are not counted.'
   )
   return { minRuns, maxRuns }
@@ -955,9 +955,9 @@ export function previewBatchCost(params: {
   skipInitialSynthesis?: boolean
   /** The remaining fields apply to `implement`, which cannot do without the graph. */
   graph?: Pick<TaskGraphArtifact, 'subtasks'>
-  landedTaskIds?: string[]
+  landedSubtaskIds?: string[]
   wave?: number
-  taskId?: string
+  subtaskId?: string
   /** Agent ID that overrides every configured builder. */
   builder?: string
 }): BatchCostPreview {

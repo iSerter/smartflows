@@ -150,7 +150,7 @@
               "additionalProperties": { "type": "string", "minLength": 1 },
               "default": {}
             },
-            "perTask": {
+            "perSubtask": {
               "type": "object",
               "propertyNames": { "minLength": 1 },
               "additionalProperties": { "type": "string", "minLength": 1 },

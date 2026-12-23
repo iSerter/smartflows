@@ -10,7 +10,7 @@ const node = (id: string, wave: number, dependsOn: string[] = []): SubtaskNode =
   ...GRAPH.subtasks[0]!,
   id,
   slug: id.toLowerCase(),
-  title: `Task ${id}`,
+  title: `Subtask ${id}`,
   wave,
   dependsOn,
   ownedPaths: [`src/${id}.ts`]
@@ -29,7 +29,7 @@ export const THREE_WAVES: TaskGraphArtifact = {
 
 type Setup = NonNullable<Parameters<typeof setupRunner>[0]>
 
-/** A scheduler over the real runner, gates, landing and records. Every task writes its own file. */
+/** A scheduler over the real runner, gates, landing and records. Every subtask writes its own file. */
 export async function setupSchedule(
   over: Omit<Setup, 'implementation'> & { implementation?: RawImplementationConfig } = {}
 ) {

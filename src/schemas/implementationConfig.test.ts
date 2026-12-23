@@ -96,7 +96,7 @@ describe('implementation config', () => {
   it('is always present, with exact defaults, and disabled for planning presets', () => {
     expect(resolveEffectiveConfig().implementation).toEqual({
       enabled: false,
-      builder: { agent: 'claude-opus', perWave: {}, perTask: {}, autoRepairRounds: 2 },
+      builder: { agent: 'claude-opus', perWave: {}, perSubtask: {}, autoRepairRounds: 2 },
       checks: [],
       worktreeSetupCmd: null,
       setup: {
@@ -172,7 +172,7 @@ describe('implementation config', () => {
     const cases = [
       { builder: { agent: 'ghost' } },
       { builder: { perWave: { '1': 'ghost' } } },
-      { builder: { perTask: { T01: 'ghost' } } },
+      { builder: { perSubtask: { T01: 'ghost' } } },
       { codeReviewPasses: [{ ...pass('x', 'r'), reviewers: ['ghost'] }] },
       { integrationReviewPasses: [{ ...pass('x', 'r'), reviewers: ['ghost'] }] }
     ]

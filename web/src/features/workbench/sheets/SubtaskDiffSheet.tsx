@@ -8,7 +8,7 @@ import { DiffView } from '../DiffView'
 const OPEN_AT_FIRST = 4
 
 export interface DiffTarget {
-  taskId: string
+  subtaskId: string
   /** File to open and scroll to. */
   file?: string
   /** `file:line`, as the finding names it. */
@@ -48,7 +48,7 @@ function FileDiff({ file, startOpen, focused }: { file: PatchFile; startOpen: bo
   )
 }
 
-export function TaskDiffSheet({
+export function SubtaskDiffSheet({
   target,
   onClose,
   slug,
@@ -61,19 +61,19 @@ export function TaskDiffSheet({
 }) {
   const [result, setResult] = useState<ImplementationDiffDto | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const taskId = target?.taskId
+  const subtaskId = target?.subtaskId
 
   useEffect(() => {
     setResult(null)
     setError(null)
-    if (!taskId) return
+    if (!subtaskId) return
     const ac = new AbortController()
-    fetchImplementationDiff(slug, taskId, projectId, ac.signal).then(
+    fetchImplementationDiff(slug, subtaskId, projectId, ac.signal).then(
       (res) => !ac.signal.aborted && setResult(res),
       (err) => !ac.signal.aborted && setError(err?.message ?? String(err))
     )
     return () => ac.abort()
-  }, [slug, projectId, taskId])
+  }, [slug, projectId, subtaskId])
 
   const files = useMemo(() => (result ? parsePatch(result.diff) : []), [result])
   const missing = Boolean(result && target?.file && !files.some((f) => f.path === target.file))
@@ -83,7 +83,7 @@ export function TaskDiffSheet({
       open={target !== null}
       onOpenChange={(o) => !o && onClose()}
       size="xl"
-      title={`Changes of ${taskId ?? ''}`}
+      title={`Changes of ${subtaskId ?? ''}`}
       description={target?.label ? `Finding at ${target.label}` : 'The landed commit, or else the latest build.'}
     >
       <div className="space-y-3">
@@ -105,7 +105,7 @@ export function TaskDiffSheet({
           />
         )}
         {result && files.length === 0 && (
-          <p className="text-xs text-fg-muted">This task has not changed any files.</p>
+          <p className="text-xs text-fg-muted">This subtask has not changed any files.</p>
         )}
         {files.map((file, i) => (
           <FileDiff

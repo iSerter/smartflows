@@ -6,7 +6,7 @@ import { Button, Sheet } from '../../../ui'
 /** What to build. Empty for everything that remains. */
 export interface ImplementScope {
   wave?: number
-  taskId?: string
+  subtaskId?: string
   fresh?: boolean
 }
 
@@ -17,9 +17,9 @@ const BACKEND_NAMES: Record<string, string> = {
   'unsafe-local': 'None, commands run directly on this machine'
 }
 
-function title({ taskId, wave, fresh }: ImplementScope): string {
-  if (taskId) return fresh ? `Rebuild ${taskId} from the current branch` : `Build ${taskId}`
-  return wave === undefined ? 'Build the remaining tasks' : `Build wave ${wave}`
+function title({ subtaskId, wave, fresh }: ImplementScope): string {
+  if (subtaskId) return fresh ? `Rebuild ${subtaskId} from the current branch` : `Build ${subtaskId}`
+  return wave === undefined ? 'Build the remaining subtasks' : `Build wave ${wave}`
 }
 
 export function ImplementSheet({
@@ -46,14 +46,14 @@ export function ImplementSheet({
   const [previewError, setPreviewError] = useState<string | null>(null)
 
   const open = scope !== null
-  const { wave, taskId, fresh } = scope ?? {}
+  const { wave, subtaskId, fresh } = scope ?? {}
 
   useEffect(() => {
     if (!open) return
     setBuilder('')
     setNote('')
     setConfirmed(false)
-  }, [open, slug, wave, taskId, fresh])
+  }, [open, slug, wave, subtaskId, fresh])
 
   useEffect(() => {
     if (!open) return
@@ -61,14 +61,14 @@ export function ImplementSheet({
     setPreview(null)
     setPreviewError(null)
     previewBatchApi(
-      { slug, projectId, action: 'implement', wave, taskId, ...(builder ? { builder } : {}) },
+      { slug, projectId, action: 'implement', wave, subtaskId, ...(builder ? { builder } : {}) },
       ac.signal
     ).then(
       (res) => !ac.signal.aborted && setPreview(res.preview),
       (err) => !ac.signal.aborted && setPreviewError(err?.message ?? String(err))
     )
     return () => ac.abort()
-  }, [open, slug, projectId, wave, taskId, builder])
+  }, [open, slug, projectId, wave, subtaskId, builder])
 
   const agents: Record<string, { provider?: string; model?: string }> = detail.config?.agents ?? {}
   const backend: string = detail.config?.implementation?.sandbox?.backend ?? 'auto'
@@ -94,7 +94,7 @@ export function ImplementSheet({
             onClick={() =>
               void onLaunch({
                 ...(wave === undefined ? {} : { wave }),
-                ...(taskId ? { taskId } : {}),
+                ...(subtaskId ? { subtaskId } : {}),
                 ...(fresh ? { fresh: true } : {}),
                 // The engine wants this choice for each run, on top of the setting.
                 ...(unsafe ? { sandbox: backend } : {}),
@@ -123,7 +123,7 @@ export function ImplementSheet({
         )}
         {fresh && (
           <p className="rounded-xl border border-attention-border/40 bg-attention-bg p-3 text-attention-fg">
-            The unfinished work on {taskId} is set aside and the task is built again from the current
+            The unfinished work on {subtaskId} is set aside and the subtask is built again from the current
             branch. Landed work is not affected.
           </p>
         )}
@@ -181,7 +181,7 @@ export function ImplementSheet({
           </select>
         </div>
 
-        {taskId && (
+        {subtaskId && (
           <div className="space-y-1.5">
             <label htmlFor="implement-note" className="block font-medium text-fg">
               Note for the builder (optional)

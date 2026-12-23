@@ -94,7 +94,7 @@ describe('planning after code has landed', () => {
       setTarget({ min: 1, max: 3 })
       await t.engine.runSplit({ slug })
       const graph = readGraph(t.taskDir)
-      // Three unlanded tasks are within the target; the landed one takes the graph above it.
+      // Three unlanded subtasks are within the target; the landed one takes the graph above it.
       expect(graph.subtasks).toHaveLength(4)
       expect(graph.subtasks[0]).toEqual(landed)
       expect(graph.sizing).toEqual({ targetSubtasks: { min: 1, max: 3 } })

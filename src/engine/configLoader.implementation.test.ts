@@ -351,12 +351,12 @@ describe('collectAlertsForProject', () => {
 
 // ── Preview ────────────────────────────────────────────────────────────
 
-const task = (id: string, wave: number): SubtaskNode => ({
+const subtask = (id: string, wave: number): SubtaskNode => ({
   id, slug: id.toLowerCase(), title: id, wave, isSharedContractWave0: false, dependsOn: [],
   ownedPaths: [`src/${id}/**`], verifyCommands: ['true'], specMarkdown: id
 })
-/** One task, then two that may rebase onto each other. */
-const graph = { subtasks: [task('T01', 0), task('T02', 1), task('T03', 1)] }
+/** One subtask, then two that may rebase onto each other. */
+const graph = { subtasks: [subtask('T01', 0), subtask('T02', 1), subtask('T03', 1)] }
 
 const implement = (
   preset: 'full-factory' | 'quick-build',
@@ -391,7 +391,7 @@ describe('previewBatchCost for split', () => {
 describe('previewBatchCost for implementation', () => {
   it('counts full-factory runs', () => {
     const p = implement('full-factory')
-    // Per task: 1 build + 2 reviews. Per wave: 1 integration review.
+    // Per subtask: 1 build + 2 reviews. Per wave: 1 integration review.
     expect(p.minRuns).toBe(3 * 3 + 2)
     // Builder 1+2+2 and two passes of 2 rounds, plus one last-pass round for each of the
     // two siblings. Per wave: 2 review rounds, 1 fix and 2 repairs.
@@ -409,24 +409,24 @@ describe('previewBatchCost for implementation', () => {
     expect(p.maxRuns).toBe(3 * (4 + 2) + 2 + (2 + 3))
   })
 
-  it('leaves out landed tasks and gates that must have passed', () => {
-    const wave1 = implement('full-factory', { landedTaskIds: ['T01', 'T02'] })
+  it('leaves out landed subtasks and gates that must have passed', () => {
+    const wave1 = implement('full-factory', { landedSubtaskIds: ['T01', 'T02'] })
     expect([wave1.minRuns, wave1.maxRuns]).toEqual([3 + 1, 9 + 1 + 5])
     // Nothing of wave 1 has landed, so the gate of wave 0 may still be open.
-    const open = implement('full-factory', { landedTaskIds: ['T01'] })
+    const open = implement('full-factory', { landedSubtaskIds: ['T01'] })
     expect([open.minRuns, open.maxRuns]).toEqual([2 * 3 + 1, 2 * (9 + 1) + 2 * 5])
-    const done = implement('full-factory', { landedTaskIds: ['T01', 'T02', 'T03'] })
+    const done = implement('full-factory', { landedSubtaskIds: ['T01', 'T02', 'T03'] })
     expect([done.minRuns, done.maxRuns]).toEqual([0, 5])
   })
 
-  it('limits the count to a wave or a task', () => {
+  it('limits the count to a wave or a subtask', () => {
     const wave0 = implement('full-factory', { wave: 0 })
     expect([wave0.minRuns, wave0.maxRuns]).toEqual([4, 14])
     expect(implement('quick-build', { wave: 0 }).maxRuns).toBe(6)
     // T03 is still missing, so wave 1 does not reach its gate.
-    const one = implement('full-factory', { taskId: 'T02', landedTaskIds: ['T01'] })
+    const one = implement('full-factory', { subtaskId: 'T02', landedSubtaskIds: ['T01'] })
     expect([one.minRuns, one.maxRuns]).toEqual([3, 10 + 5])
-    expect(() => implement('full-factory', { taskId: 'T99' })).toThrow(/Unknown task 'T99'/)
+    expect(() => implement('full-factory', { subtaskId: 'T99' })).toThrow(/Unknown subtask 'T99'/)
     expect(() => implement('full-factory', { wave: 7 })).toThrow(/no wave 7/)
   })
 
@@ -447,7 +447,7 @@ describe('previewBatchCost for implementation', () => {
     const config = resolveEffectiveConfig({
       version: 1,
       preset: 'full-factory',
-      implementation: { builder: { agent: 'claude-opus', perWave: { '0': 'opencode' }, perTask: { T02: 'codex' } } }
+      implementation: { builder: { agent: 'claude-opus', perWave: { '0': 'opencode' }, perSubtask: { T02: 'codex' } } }
     })
     const builds = (over: object): Record<string, number> =>
       implement('full-factory', {
@@ -557,6 +557,9 @@ describe('config errors', () => {
     expect(
       errorOf({ planning: { synthesis: { agent: 'a', decomposerAgent: 'a', targetTasks: { min: 1, max: 2 } } } })
     ).toContain("planning.synthesis: Unrecognized key(s) in object: 'targetTasks'")
+    expect(errorOf({ implementation: { builder: { perTask: { T01: 'codex' } } } })).toContain(
+      "implementation.builder: Unrecognized key(s) in object: 'perTask'"
+    )
     expect(errorOf({ suggestions: {} })).toContain("Unrecognized key(s) in object: 'suggestions'")
     const review = errorOf({ planning: { crossReview: { reviewsPerSuggestion: 1 } } })
     expect(review).toContain("planning.crossReview: Unrecognized key(s) in object: 'reviewsPerSuggestion'")

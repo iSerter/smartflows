@@ -13,7 +13,7 @@ export const PROMPT_LIMITS = {
 
 /** Files the engine may place in the read-only context directory. */
 export const CONTEXT_FILES = {
-  spec: { file: 'task-spec.md', describes: 'the full task spec' },
+  spec: { file: 'subtask-spec.md', describes: 'the full subtask spec' },
   plan: { file: 'master-plan.md', describes: 'the approved Master Plan' },
   notes: { file: 'human-notes.md', describes: 'human notes, which you must follow' },
   failures: { file: 'prior-failures.md', describes: 'failures of earlier attempts' },
@@ -95,7 +95,7 @@ function contextSection(context: PromptContext): string {
 }
 
 function specSection(title: string, specMarkdown: string): string {
-  return ['### Task spec', `Title: ${title}`, '', fence(truncateText(specMarkdown, PROMPT_LIMITS.spec), 'markdown')].join(
+  return ['### Subtask spec', `Title: ${title}`, '', fence(truncateText(specMarkdown, PROMPT_LIMITS.spec), 'markdown')].join(
     '\n'
   )
 }
@@ -148,11 +148,11 @@ export interface BuilderPromptInput {
 }
 
 const CAUSE_INSTRUCTIONS: Record<AgentBuildCause, string> = {
-  initial: 'Implement the task from scratch, including its tests.',
+  initial: 'Implement the subtask from scratch, including its tests.',
   resume:
-    'An earlier attempt stopped before it finished. Its partial work is already in the working tree. Review it, then complete the task.',
+    'An earlier attempt stopped before it finished. Its partial work is already in the working tree. Review it, then complete the subtask.',
   'scope-repair':
-    'Your last change touched paths this task may not edit. Revert those edits and achieve the goal inside the owned paths. Keep the rest of your work.',
+    'Your last change touched paths this subtask may not edit. Revert those edits and achieve the goal inside the owned paths. Keep the rest of your work.',
   'hook-repair':
     'A repository commit hook rejected your last change. Fix the cause shown below. Do not disable or bypass the hook.',
   'check-repair':
@@ -162,7 +162,7 @@ const CAUSE_INSTRUCTIONS: Record<AgentBuildCause, string> = {
   'findings-ledger-retry':
     'The code findings ledger in your last report was rejected for the reasons below. Correct `findingsLedgerEntries`, and change code only where an entry claims a fix that is missing.',
   'integration-fix':
-    'The tasks of this wave have landed, but the combined result has problems. Fix them with the smallest change that works.'
+    'The subtasks of this wave have landed, but the combined result has problems. Fix them with the smallest change that works.'
 }
 
 const CAUSE_FEEDBACK_LABEL: Record<AgentBuildCause, string> = {
@@ -186,7 +186,7 @@ export function buildBuilderPrompt(input: BuilderPromptInput): string {
   const subject =
     item.kind === 'integration-fix'
       ? `an integration fix for wave ${item.wave}`
-      : `task \`${item.scopeId}\``
+      : `subtask \`${item.scopeId}\``
 
   return [
     `You are the builder for ${subject}. You work alone in a sandbox, in a disposable copy of the repository.`,
@@ -205,7 +205,7 @@ export function buildBuilderPrompt(input: BuilderPromptInput): string {
     '### Rules',
     '- Edit only these owned paths:',
     bullets(item.ownedPaths, '(none)'),
-    '- You may also edit these hot files, but only when the task cannot work without it:',
+    '- You may also edit these hot files, but only when the subtask cannot work without it:',
     bullets(input.hotFiles, '(none)'),
     `- Never touch \`${input.tasksDir}/\`.`,
     '- Never touch protected paths, unless that exact path is in the owned list above:',
@@ -238,7 +238,7 @@ function builderReportSection(
         ]
       : ['- `findingsLedgerEntries`: `[]`, because there are no open findings.']),
     '- `noChangeReason`: set it only if you changed nothing, and explain why no change is needed.',
-    '- `escalation`: set it only when the approved plan itself is wrong and the task cannot be done as written. It stops the build and asks a human to revise the plan, so never use it for hard work, failing checks or a finding you disagree with. It needs `findingIds` (or `[]`), `evidence`, `affectedHeadings` (exact Master Plan headings) and `proposedPlanDelta`.'
+    '- `escalation`: set it only when the approved plan itself is wrong and the subtask cannot be done as written. It stops the build and asks a human to revise the plan, so never use it for hard work, failing checks or a finding you disagree with. It needs `findingIds` (or `[]`), `evidence`, `affectedHeadings` (exact Master Plan headings) and `proposedPlanDelta`.'
   ].join('\n')
 }
 
@@ -264,16 +264,16 @@ export interface IntegrationReviewPromptInput extends ReviewPromptBase {
   wave: number
   /** True for the review of the whole build after the last wave. */
   final: boolean
-  tasks: Array<{ id: string; title: string }>
+  subtasks: Array<{ id: string; title: string }>
 }
 
 export function buildCodeReviewPrompt(input: CodeReviewPromptInput): string {
   return [
-    `You are reviewing the code written for task \`${input.item.scopeId}\` (pass \`${input.passId}\`). You did not write it. The working directory contains the exact result under review.`,
+    `You are reviewing the code written for subtask \`${input.item.scopeId}\` (pass \`${input.passId}\`). You did not write it. The working directory contains the exact result under review.`,
     '',
     specSection(input.item.title, input.item.specMarkdown),
     '',
-    'Paths this task owns:',
+    'Paths this subtask owns:',
     bullets(input.item.ownedPaths, '(none)'),
     '',
     ...reviewSections(input)
@@ -282,12 +282,12 @@ export function buildCodeReviewPrompt(input: CodeReviewPromptInput): string {
 
 export function buildIntegrationReviewPrompt(input: IntegrationReviewPromptInput): string {
   return [
-    `You are reviewing the integrated result of wave ${input.wave} (pass \`${input.passId}\`). The working directory contains the integration branch with every task below landed.`,
+    `You are reviewing the integrated result of wave ${input.wave} (pass \`${input.passId}\`). The working directory contains the integration branch with every subtask below landed.`,
     ...(input.final
       ? ['This is the final review before a human merges the branch, so also judge the build as a whole against the approved plan.']
       : []),
     '',
-    fenceUntrusted('Tasks in this wave', input.tasks.map((t) => `${t.id}: ${t.title}`).join('\n')),
+    fenceUntrusted('Subtasks in this wave', input.subtasks.map((t) => `${t.id}: ${t.title}`).join('\n')),
     '',
     ...reviewSections(input)
   ].join('\n')
