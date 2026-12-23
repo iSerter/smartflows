@@ -311,7 +311,7 @@ export async function recoverLandings(
   await withLandingLock({ taskDir, slug: opts.slug, signal: opts.signal }, async () => {
     const tipSha = await git.resolveCommit(target.ref)
     if (!tipSha || !(await git.isAncestor(target.baseSha, tipSha))) return
-    const specs = new Map(opts.graph.tasks.map((t) => [t.id, computeTaskSpecSha256(t)]))
+    const specs = new Map(opts.graph.subtasks.map((t) => [t.id, computeTaskSpecSha256(t)]))
     const records = loadImplementationRecords(taskDir)
     for (const commit of await git.listTrailerCommits(target.baseSha, tipSha)) {
       if (records.landing.some((l) => l.commitSha === commit.commitSha)) continue

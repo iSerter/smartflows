@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ModelFamilySchema, PresetNameSchema, TargetTasksSchema } from './config'
+import { ModelFamilySchema, PresetNameSchema, TargetSubtasksSchema } from './config'
 import {
   DesignForkSchema,
   FactCheckItemSchema,
@@ -238,8 +238,11 @@ export type MasterReviewArtifact = z.infer<typeof MasterReviewArtifactSchema>
 
 // ── 03-task-graph.json ─────────────────────────────────────────────────
 
-export const TaskNodeSchema = z.object({
-  id: z.string().min(1), // T01..TNN
+/** The ID becomes part of a file name, so its format also keeps agent text out of paths. */
+export const SubtaskIdSchema = z.string().regex(/^T\d{2,}$/, 'must be T and at least two digits, such as T01')
+
+export const SubtaskNodeSchema = z.object({
+  id: SubtaskIdSchema,
   slug: z.string().min(1),
   title: z.string().min(1),
   wave: z.number().int().min(0),
@@ -249,7 +252,7 @@ export const TaskNodeSchema = z.object({
   verifyCommands: z.array(z.string()).min(1),
   specMarkdown: z.string().min(1)
 })
-export type TaskNode = z.infer<typeof TaskNodeSchema>
+export type SubtaskNode = z.infer<typeof SubtaskNodeSchema>
 
 export const TaskGraphArtifactSchema = z.object({
   version: z.literal(1).default(1),
@@ -259,8 +262,8 @@ export const TaskGraphArtifactSchema = z.object({
   autoSerializedOverlaps: z
     .array(
       z.object({
-        earlierTaskId: z.string(),
-        laterTaskId: z.string(),
+        earlierSubtaskId: z.string(),
+        laterSubtaskId: z.string(),
         overlappingPaths: z.array(z.string())
       })
     )
@@ -268,12 +271,12 @@ export const TaskGraphArtifactSchema = z.object({
   /** Absent in graphs made before sizing targets existed. */
   sizing: z
     .object({
-      targetTasks: TargetTasksSchema,
+      targetSubtasks: TargetSubtasksSchema,
       /** Saved only when the graph exceeds the target. */
       justification: z.string().optional()
     })
     .optional(),
-  tasks: z.array(TaskNodeSchema).min(1)
+  subtasks: z.array(SubtaskNodeSchema).min(1)
 })
 export type TaskGraphArtifact = z.infer<typeof TaskGraphArtifactSchema>
 
@@ -434,7 +437,7 @@ export const TaskManifestSchema = z.object({
       path: z.string().min(1),
       sha256: z.string().min(1),
       approvedMasterSha256: z.string().min(1),
-      renderedTaskPaths: z.array(z.string())
+      renderedSubtaskPaths: z.array(z.string())
     })
     .optional(),
   /** Pointer only: write-once records under `data/04-implementation/` are authoritative. */

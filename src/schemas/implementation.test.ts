@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { FindingsLedgerArtifactSchema, TaskManifestSchema, type TaskNode } from './artifacts'
+import { FindingsLedgerArtifactSchema, TaskManifestSchema, type SubtaskNode } from './artifacts'
 import {
   AmendSplitPayloadSchema,
   BuilderReportSchema,
@@ -248,7 +248,7 @@ describe('implementation records', () => {
   })
 
   it('hashes the work of a task but not its scheduling', () => {
-    const node: TaskNode = {
+    const node: SubtaskNode = {
       id: 'T01',
       slug: 'a',
       title: 'A',
@@ -260,7 +260,7 @@ describe('implementation records', () => {
       specMarkdown: 'spec'
     }
     const input = buildTaskSpecHashInput(node)
-    expect(buildTaskSpecHashInput({ ...node, wave: 3, dependsOn: ['T09'] } as TaskNode)).toBe(input)
+    expect(buildTaskSpecHashInput({ ...node, wave: 3, dependsOn: ['T09'] } as SubtaskNode)).toBe(input)
     for (const patch of [
       { id: 'T02' },
       { slug: 'b' },

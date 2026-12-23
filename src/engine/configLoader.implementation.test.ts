@@ -16,7 +16,7 @@ import {
   type SandboxDriverId,
   type SandboxReadiness
 } from '../sandbox/types'
-import type { TaskNode } from '../schemas/artifacts'
+import type { SubtaskNode } from '../schemas/artifacts'
 import type { ReviewPassConfig } from '../schemas/config'
 import { resolveEffectiveConfig } from '../schemas/presets'
 import {
@@ -351,12 +351,12 @@ describe('collectAlertsForProject', () => {
 
 // ── Preview ────────────────────────────────────────────────────────────
 
-const task = (id: string, wave: number): TaskNode => ({
+const task = (id: string, wave: number): SubtaskNode => ({
   id, slug: id.toLowerCase(), title: id, wave, isSharedContractWave0: false, dependsOn: [],
   ownedPaths: [`src/${id}/**`], verifyCommands: ['true'], specMarkdown: id
 })
 /** One task, then two that may rebase onto each other. */
-const graph = { tasks: [task('T01', 0), task('T02', 1), task('T03', 1)] }
+const graph = { subtasks: [task('T01', 0), task('T02', 1), task('T03', 1)] }
 
 const implement = (
   preset: 'full-factory' | 'quick-build',
@@ -377,13 +377,13 @@ describe('previewBatchCost for split', () => {
       previewBatchCost({ action: 'split', config: resolveEffectiveConfig({ version: 1, planning }) })
     expect(preview()).toMatchObject({
       totalPlannedRuns: 1,
-      notes: ['Soft target: 3–10 tasks. A split may exceed it with a justification.']
+      notes: ['Soft target: 3–10 subtasks. A split may exceed it with a justification.']
     })
     const synthesis = {
-      agent: 'claude-opus', decomposerAgent: 'claude-opus', targetTasks: { min: 2, max: 5 }
+      agent: 'claude-opus', decomposerAgent: 'claude-opus', targetSubtasks: { min: 2, max: 5 }
     }
     expect(preview({ synthesis }).notes).toEqual([
-      'Soft target: 2–5 tasks. A split may exceed it with a justification.'
+      'Soft target: 2–5 subtasks. A split may exceed it with a justification.'
     ])
   })
 })
@@ -554,6 +554,9 @@ describe('config errors', () => {
 
   it('rejects outdated keys by name', () => {
     expect(errorOf({ planning: { suggestions: { agents: ['codex'] } } })).toContain("planning: Unrecognized key(s) in object: 'suggestions'")
+    expect(
+      errorOf({ planning: { synthesis: { agent: 'a', decomposerAgent: 'a', targetTasks: { min: 1, max: 2 } } } })
+    ).toContain("planning.synthesis: Unrecognized key(s) in object: 'targetTasks'")
     expect(errorOf({ suggestions: {} })).toContain("Unrecognized key(s) in object: 'suggestions'")
     const review = errorOf({ planning: { crossReview: { reviewsPerSuggestion: 1 } } })
     expect(review).toContain("planning.crossReview: Unrecognized key(s) in object: 'reviewsPerSuggestion'")

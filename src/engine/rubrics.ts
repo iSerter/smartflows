@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { TaskGraphArtifact } from '../schemas/artifacts'
-import { DEFAULT_TARGET_TASKS, type TargetTasks } from '../schemas/taskSizing'
+import { DEFAULT_TARGET_SUBTASKS, type TargetSubtasks } from '../schemas/subtaskSizing'
 import { REQUIRED_PLAN_HEADINGS, type ParsedHeading } from './headings'
 import { fenceUntrusted } from './implementation/prompts'
 import type { ActiveRequiredFinding } from './findingsLedgerVerifier'
@@ -19,7 +19,7 @@ export const BUILTIN_RUBRICS: Record<string, { title: string; instructions: stri
   'builtin:plan-sufficiency': {
     title: 'Master Plan Sufficiency, Completeness & Findings Ledger Spot-Check',
     instructions: [
-      '1. Verify `02-master-plan.md` is concrete enough for deterministic task decomposition with zero hand-waving around data contracts, file paths, error handling, concurrency, or verification.',
+      '1. Verify `02-master-plan.md` is concrete enough for deterministic subtask decomposition with zero hand-waving around data contracts, file paths, error handling, concurrency, or verification.',
       '2. Perform an **Adoption Spot-Check**: sample `adopted` entries in `data/02-findings-ledger.json` and verify that each item genuinely appears in substance under its cited `targetHeading` in `02-master-plan.md` (not merely listed in the ledger while omitted from the prose).',
       '3. Set `approved: true` ONLY if zero `BLOCKER` or `MAJOR` issues remain; otherwise set `approved: false` and emit actionable `blockingIssues[]`.'
     ].join('\n')
@@ -35,9 +35,9 @@ export const BUILTIN_RUBRICS: Record<string, { title: string; instructions: stri
     ].join('\n')
   },
   'builtin:code-review': {
-    title: 'Task Code Review: Correctness, Contract & Tests',
+    title: 'Subtask Code Review: Correctness, Contract & Tests',
     instructions: [
-      '1. Verify the diff delivers what the task spec and approved plan ask for: missing behaviour, wrong contracts, and work that belongs to another task.',
+      '1. Verify the diff delivers what the subtask spec and approved plan ask for: missing behaviour, wrong contracts, and work that belongs to another subtask.',
       '2. Look for real defects: broken edge cases, error handling, races, resource leaks, data loss, and regressions in callers of the changed code. Read the surrounding files, not only the diff.',
       '3. Check that tests exercise the new behaviour and would fail without it. Flag weakened, skipped or deleted tests.',
       '4. Anchor every finding with `{ "kind": "code_location", "file": "<repo path>", "startLine": <n>, "endLine": <n> }`. Do not report style preferences as `BLOCKER` or `MAJOR`.',
@@ -45,11 +45,11 @@ export const BUILTIN_RUBRICS: Record<string, { title: string; instructions: stri
     ].join('\n')
   },
   'builtin:integration-review': {
-    title: 'Wave Integration Review: Combined Behaviour Across Tasks',
+    title: 'Wave Integration Review: Combined Behaviour Across Subtasks',
     instructions: [
-      '1. Review the landed tasks of this wave together. Each was already reviewed alone, so focus on what only shows up in combination.',
+      '1. Review the landed subtasks of this wave together. Each was already reviewed alone, so focus on what only shows up in combination.',
       '2. Check that shared contracts are used the same way on both sides: types, schemas, error shapes, configuration keys, naming and call order.',
-      '3. Look for duplicated or contradictory implementations, unwired code, and behaviour that one task changed under another.',
+      '3. Look for duplicated or contradictory implementations, unwired code, and behaviour that one subtask changed under another.',
       '4. Check that later waves can build on this state as the approved plan expects.',
       '5. Anchor every finding with `{ "kind": "code_location", "file": "<repo path>", "startLine": <n>, "endLine": <n> }`.',
       '6. Set `approved: true` ONLY if zero `BLOCKER` or `MAJOR` findings remain.'
@@ -284,18 +284,18 @@ export function buildMasterReviewPrompt(params: {
 function hotFilesRule(hotFiles: string[] | undefined): string[] {
   if (!hotFiles || hotFiles.length === 0) return []
   return [
-    `- Any task may touch these hot files when it has to (for example to add a dependency): ${hotFiles.map((f) => `\`${f}\``).join(', ')}. Do NOT list them in \`ownedPaths\` for that reason alone. A task whose main purpose is such a file must still own it.`
+    `- Any subtask may touch these hot files when it has to (for example to add a dependency): ${hotFiles.map((f) => `\`${f}\``).join(', ')}. Do NOT list them in \`ownedPaths\` for that reason alone. A subtask whose main purpose is such a file must still own it.`
   ]
 }
 
-function taskSizingRules(): string[] {
+function subtaskSizingRules(): string[] {
   return [
-    '1. A task is a coherent, independently verifiable slice of work that fills one focused agent session, including its tests.',
-    '2. Split only for a concrete reason: real parallelism, a risky or security-sensitive boundary, or a contract that several later tasks need.',
-    '3. Merge tiny tasks. Merge sequential tasks whose output has only one consumer, unless rule 2 gives a reason to keep them apart.',
-    '4. One task may own several related files. Avoiding path overlap is not a reason to split by file.',
-    '5. Reference Master Plan sections by exact heading instead of repeating them. Keep the task-specific detail a builder needs: files, contracts, edge cases and acceptance criteria.',
-    '6. Never drop or thin Master Plan scope to meet the target. Every deliverable must belong to a task.',
+    '1. A subtask is a coherent, independently verifiable slice of work that fills one focused agent session, including its tests.',
+    '2. Split only for a concrete reason: real parallelism, a risky or security-sensitive boundary, or a contract that several later subtasks need.',
+    '3. Merge tiny subtasks. Merge sequential subtasks whose output has only one consumer, unless rule 2 gives a reason to keep them apart.',
+    '4. One subtask may own several related files. Avoiding path overlap is not a reason to split by file.',
+    '5. Reference Master Plan sections by exact heading instead of repeating them. Keep the subtask-specific detail a builder needs: files, contracts, edge cases and acceptance criteria.',
+    '6. Never drop or thin Master Plan scope to meet the target. Every deliverable must belong to a subtask.',
     '',
     'Always return `sizeJustification`. Use an empty string when the graph is within the target. Above it, explain why in one to three sentences.'
   ]
@@ -306,64 +306,64 @@ export function buildSplitTaskGraphPrompt(params: {
   tasksDir: string
   /** `implementation.integration.hotFiles`, when implementation is enabled. */
   hotFiles?: string[]
-  /** `planning.synthesis.targetTasks`. */
-  targetTasks?: TargetTasks
+  /** `planning.synthesis.targetSubtasks`. */
+  targetSubtasks?: TargetSubtasks
 }): string {
-  const target = params.targetTasks ?? DEFAULT_TARGET_TASKS
+  const target = params.targetSubtasks ?? DEFAULT_TARGET_SUBTASKS
   const taskRel = `${params.tasksDir}/${params.slug}`
   return [
-    `Decompose the APPROVED Master Plan \`${taskRel}/02-master-plan.md\` (alongside \`${taskRel}/data/02-decisions.json\` and \`${taskRel}/data/00-context.json\`) into an acyclic execution Task DAG (\`03-task-graph.json\`).`,
+    `Decompose the APPROVED Master Plan \`${taskRel}/02-master-plan.md\` (alongside \`${taskRel}/data/02-decisions.json\` and \`${taskRel}/data/00-context.json\`) into an acyclic execution Subtask DAG (\`03-task-graph.json\`).`,
     '',
-    `Task sizing: Aim for ${target.min}–${target.max} tasks. This is a soft target. Small plans may use fewer, including one task.`,
-    ...taskSizingRules(),
+    `Subtask sizing: Aim for ${target.min}–${target.max} subtasks. This is a soft target. Small plans may use fewer, including one subtask.`,
+    ...subtaskSizingRules(),
     '',
     'Graph rules:',
-    '- Use Wave `0` only for contracts (interfaces, schemas) that several later tasks share, with `wave: 0, isSharedContractWave0: true`. Every later task will depend on them.',
-    '- If there are no such contracts, start at `wave: 1` with `isSharedContractWave0: false`. Do not put ordinary tasks in Wave `0`.',
-    '- Every task MUST declare explicit `id` (`T01`, `T02`, ...), `slug`, `title`, `wave`, `dependsOn[]`, non-empty `ownedPaths[]` (exact repo file/dir globs it touches), non-empty `verifyCommands[]`, and detailed implementation `specMarkdown`.',
-    '- Avoid overlapping `ownedPaths` across tasks in the same wave (any overlap will be automatically serialized by the engine).',
+    '- Use Wave `0` only for contracts (interfaces, schemas) that several later subtasks share, with `wave: 0, isSharedContractWave0: true`. Every later subtask will depend on them.',
+    '- If there are no such contracts, start at `wave: 1` with `isSharedContractWave0: false`. Do not put ordinary subtasks in Wave `0`.',
+    '- Every subtask MUST declare explicit `id` (`T01`, `T02`, ...: a `T` and at least two digits), `slug`, `title`, `wave`, `dependsOn[]`, non-empty `ownedPaths[]` (exact repo file/dir globs it touches), non-empty `verifyCommands[]`, and detailed implementation `specMarkdown`.',
+    '- Avoid overlapping `ownedPaths` across subtasks in the same wave (any overlap will be automatically serialized by the engine).',
     ...hotFilesRule(params.hotFiles),
     'Return valid JSON matching the requested JSON Schema.'
   ].join('\n')
 }
 
-/** Split prompt for a revised plan once some tasks have landed. */
+/** Split prompt for a revised plan once some subtasks have landed. */
 export function buildAmendSplitPrompt(params: {
   slug: string
   tasksDir: string
-  currentGraph: Pick<TaskGraphArtifact, 'tasks' | 'sizing'>
-  landedTaskIds: string[]
+  currentGraph: Pick<TaskGraphArtifact, 'subtasks' | 'sizing'>
+  landedSubtaskIds: string[]
   hotFiles?: string[]
-  /** `planning.synthesis.targetTasks`. */
-  targetTasks?: TargetTasks
+  /** `planning.synthesis.targetSubtasks`. */
+  targetSubtasks?: TargetSubtasks
   /** Exact rejection message of the previous attempt. */
   retryError?: string
 }): string {
   const taskRel = `${params.tasksDir}/${params.slug}`
-  const target = params.targetTasks ?? DEFAULT_TARGET_TASKS
+  const target = params.targetSubtasks ?? DEFAULT_TARGET_SUBTASKS
   const priorJustification = params.currentGraph.sizing?.justification?.trim()
-  const landed = new Set(params.landedTaskIds)
+  const landed = new Set(params.landedSubtaskIds)
   const idList = (ids: string[]): string => ids.map((id) => `\`${id}\``).join(', ') || '(none)'
-  const unlandedIds = params.currentGraph.tasks.map((t) => t.id).filter((id) => !landed.has(id))
+  const unlandedIds = params.currentGraph.subtasks.map((t) => t.id).filter((id) => !landed.has(id))
 
   return [
-    `The Master Plan \`${taskRel}/02-master-plan.md\` was revised and approved again after part of its Task DAG was already built. Amend the DAG to match the revised plan. Also read \`${taskRel}/data/02-decisions.json\` and inspect the repository, which already contains the landed work.`,
+    `The Master Plan \`${taskRel}/02-master-plan.md\` was revised and approved again after part of its Subtask DAG was already built. Amend the DAG to match the revised plan. Also read \`${taskRel}/data/02-decisions.json\` and inspect the repository, which already contains the landed work.`,
     '',
-    `Landed tasks (frozen): ${idList(params.landedTaskIds)}`,
-    `Unlanded tasks (classify each one): ${idList(unlandedIds)}`,
+    `Landed subtasks (frozen): ${idList(params.landedSubtaskIds)}`,
+    `Unlanded subtasks (classify each one): ${idList(unlandedIds)}`,
     '',
-    '- Return ONLY the differences: `changed` (full nodes for unlanded tasks that must differ, keeping their IDs), `added` (full nodes for new tasks), `removedIds` (unlanded tasks no longer needed) and `unchangedIds` (unlanded tasks that stay exactly as they are).',
-    '- Every unlanded task ID must appear exactly once, in `changed`, `removedIds` or `unchangedIds`. Prefer `unchangedIds`: do not reword a task whose work is the same.',
-    '- NEVER put a landed task in `changed`, `added` or `removedIds`, and never reuse any existing ID for a new task.',
-    '- If the revised plan alters work that already landed, add a follow-up task that edits the landed code. It may own the same paths as the landed task and should list it in `dependsOn[]`.',
-    '- Give new tasks a `wave` after the last landed wave. A new shared contract goes in the first new wave, not in Wave `0`.',
-    '- Do not remove a task that a remaining task still depends on.',
+    '- Return ONLY the differences: `changed` (full nodes for unlanded subtasks that must differ, keeping their IDs), `added` (full nodes for new subtasks), `removedIds` (unlanded subtasks no longer needed) and `unchangedIds` (unlanded subtasks that stay exactly as they are).',
+    '- Every unlanded subtask ID must appear exactly once, in `changed`, `removedIds` or `unchangedIds`. Prefer `unchangedIds`: do not reword a subtask whose work is the same.',
+    '- NEVER put a landed subtask in `changed`, `added` or `removedIds`, and never reuse any existing ID for a new subtask.',
+    '- If the revised plan alters work that already landed, add a follow-up subtask that edits the landed code. It may own the same paths as the landed subtask and should list it in `dependsOn[]`.',
+    '- Give new subtasks a `wave` after the last landed wave. A new shared contract goes in the first new wave, not in Wave `0`.',
+    '- Do not remove a subtask that a remaining subtask still depends on.',
     '- Every node needs `id`, `slug`, `title`, `wave`, `isSharedContractWave0`, `dependsOn[]`, non-empty `ownedPaths[]`, non-empty `verifyCommands[]` and a detailed `specMarkdown`.',
     ...hotFilesRule(params.hotFiles),
     '',
-    `Task sizing: the soft target is ${target.min}–${target.max} tasks. The target and \`sizeJustification\` refer to the whole resulting graph, including landed tasks.`,
-    'Apply these rules to `added` and `changed` tasks only. Do NOT merge, remove or reword existing unlanded tasks to reduce the count.',
-    ...taskSizingRules(),
+    `Subtask sizing: the soft target is ${target.min}–${target.max} subtasks. The target and \`sizeJustification\` refer to the whole resulting graph, including landed subtasks.`,
+    'Apply these rules to `added` and `changed` subtasks only. Do NOT merge, remove or reword existing unlanded subtasks to reduce the count.',
+    ...subtaskSizingRules(),
     ...(priorJustification
       ? [
           '',
@@ -373,7 +373,7 @@ export function buildAmendSplitPrompt(params: {
       : []),
     '',
     // Not truncated: a decomposer cannot classify nodes it cannot see.
-    fenceUntrusted('Current task graph', JSON.stringify(params.currentGraph.tasks, null, 2), {
+    fenceUntrusted('Current task graph', JSON.stringify(params.currentGraph.subtasks, null, 2), {
       info: 'json',
       maxChars: Infinity
     }),

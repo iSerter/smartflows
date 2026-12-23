@@ -279,7 +279,7 @@ export async function setupRunner(
     reviewer,
     lander: createLandingQueue(createLander(run.landerOptions))
   })
-  const node = GRAPH.tasks[0]!
+  const node = GRAPH.subtasks[0]!
   const item: WorkItem = {
     scopeId: node.id,
     kind: 'task',

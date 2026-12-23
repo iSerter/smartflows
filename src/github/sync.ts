@@ -247,7 +247,7 @@ function badgeReasonText(
     case 'APPROVED':
       return 'Master plan has been approved.'
     case 'SPLIT_COMPLETE':
-      return 'Master plan approved and decomposed into execution tasks.'
+      return 'Master plan approved and decomposed into execution subtasks.'
     case 'COMPLETED':
       return 'Task marked completed in SmartFlows.'
     case 'CANCELLED':

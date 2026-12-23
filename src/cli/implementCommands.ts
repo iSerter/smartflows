@@ -582,7 +582,7 @@ async function prepareImplement(
   if (impl.readyToMerge && wave === undefined && taskId === undefined) {
     return finish({ outcome: 'ready-to-merge' })
   }
-  const tasks = selectTasks(graph.tasks, impl, { wave, taskId })
+  const tasks = selectTasks(graph.subtasks, impl, { wave, taskId })
   const preview = previewBatchCost({
     action: 'implement', config, graph, landedTaskIds: impl.landedTaskIds, wave, taskId, builder
   })

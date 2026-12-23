@@ -361,7 +361,7 @@ export async function implementTask(
   if (state.readyToMerge && wave === undefined && taskId === undefined) {
     return finish({ outcome: 'ready-to-merge' })
   }
-  const tasks = selectTasks(approved.graph.tasks, state, { wave, taskId })
+  const tasks = selectTasks(approved.graph.subtasks, state, { wave, taskId })
 
   const registries = createRegistries(env, (err) => {
     warnings.push(`A sandbox could not be removed: ${err instanceof Error ? err.message : String(err)}`)
@@ -528,10 +528,10 @@ export async function checkTask(
   }
   const sandboxOverride = parseBackend(options.sandbox)
   const approved = requireApprovedGraph(taskDir, config)
-  const { tasks } = approved.graph
-  const node = tasks.find((t) => t.id === taskId)
+  const { subtasks } = approved.graph
+  const node = subtasks.find((t) => t.id === taskId)
   if (taskId !== undefined && !node) throw new ImplementRefusedError(`Unknown task '${taskId}'.`)
-  if (wave !== undefined && !tasks.some((t) => t.wave === wave)) {
+  if (wave !== undefined && !subtasks.some((t) => t.wave === wave)) {
     throw new ImplementRefusedError(`There is no wave ${wave}.`)
   }
 

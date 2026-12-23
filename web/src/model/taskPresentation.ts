@@ -182,8 +182,8 @@ export type NextActionKind =
   | 'revise-master'
   | 'approve-and-split'
   | 'review-edits-and-approve'
-  | 'split-into-tasks'
-  | 'view-task-dag'
+  | 'split-into-subtasks'
+  | 'view-subtask-dag'
   | 'start-implementation'
   | 'resume-implementation'
   | 'resolve-implementation'
@@ -552,11 +552,11 @@ export function deriveNextAction(
     case 'APPROVED':
       if (state.canSplit) {
         return {
-          action: 'split-into-tasks',
-          title: 'Master plan approved — decompose into task DAG',
-          ctaLabel: 'Split into tasks',
+          action: 'split-into-subtasks',
+          title: 'Master plan approved — decompose into subtask DAG',
+          ctaLabel: 'Split into subtasks',
           reason:
-            'Generate wave-ordered execution tasks with non-overlapping owned paths and verification commands.',
+            'Generate wave-ordered execution subtasks with non-overlapping owned paths and verification commands.',
           tone: 'success',
           secondaryChips
         }
@@ -585,10 +585,10 @@ export function deriveNextAction(
         }
       }
       return {
-        action: 'view-task-dag',
+        action: 'view-subtask-dag',
         title: 'Approved and split into execution waves',
-        ctaLabel: 'View task DAG',
-        reason: 'Inspect wave ordering, dependencies, and owned paths in the Task DAG view.',
+        ctaLabel: 'View subtask DAG',
+        reason: 'Inspect wave ordering, dependencies, and owned paths in the Subtask DAG view.',
         tone: 'success',
         secondaryChips
       }

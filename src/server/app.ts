@@ -564,7 +564,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         path.join(taskDir, 'data', '03-task-graph.json'),
         TaskGraphArtifactSchema
       )
-      const splitTasks = (manifest.taskGraph?.renderedTaskPaths ?? []).map((rel) => ({
+      const subtasks = (manifest.taskGraph?.renderedSubtaskPaths ?? []).map((rel) => ({
         path: rel,
         markdown: readTextOpt(rel) ?? ''
       }))
@@ -590,7 +590,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
           proposalReviews,
           masterReviews,
           masterHistory,
-          splitTasks
+          subtasks
         },
         records: {
           findingsLedger,

@@ -1,5 +1,5 @@
 import type { SandboxSession, SandboxSpec } from '../../sandbox/types'
-import type { TaskGraphArtifact, TaskNode } from '../../schemas/artifacts'
+import type { TaskGraphArtifact, SubtaskNode } from '../../schemas/artifacts'
 import type { ReviewPassConfig } from '../../schemas/config'
 import type {
   BuildCause,
@@ -125,7 +125,7 @@ export interface WorkItem {
   ownedPaths: string[]
   verifyCommands: string[]
   taskSpecSha256: string | null
-  node: TaskNode | null
+  node: SubtaskNode | null
 }
 
 export interface RunContext {

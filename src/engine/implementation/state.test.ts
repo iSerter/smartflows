@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { TaskGraphArtifact, TaskNode } from '../../schemas/artifacts'
+import type { TaskGraphArtifact, SubtaskNode } from '../../schemas/artifacts'
 import type { ImplementationConfig } from '../../schemas/config'
 import {
   IMPLEMENTATION_RECORD_SCHEMAS,
@@ -37,7 +37,7 @@ const config: ImplementationConfig = {
 }
 const CONFIG_HASH = computeGateConfigHash(config)
 
-const node = (id: string, wave: number, dependsOn: string[] = []): TaskNode => ({
+const node = (id: string, wave: number, dependsOn: string[] = []): SubtaskNode => ({
   id,
   slug: id.toLowerCase(),
   title: `Task ${id}`,
@@ -48,13 +48,13 @@ const node = (id: string, wave: number, dependsOn: string[] = []): TaskNode => (
   verifyCommands: ['true'],
   specMarkdown: '# spec'
 })
-const graphOf = (...tasks: TaskNode[]): TaskGraphArtifact => ({
+const graphOf = (...subtasks: SubtaskNode[]): TaskGraphArtifact => ({
   version: 1,
   generatedAt: 'now',
   decomposerAgentId: 'a',
   approvedMasterSha256: MASTER,
   autoSerializedOverlaps: [],
-  tasks
+  subtasks
 })
 const GRAPH2 = graphOf(node('T01', 0), node('T02', 1, ['T01']))
 
@@ -188,7 +188,7 @@ class Fixture {
       ...over
     } as RecordDraft<'review'>)
   }
-  land(task: TaskNode, commit: number, over: Partial<RecordDraft<'landing'>> = {}) {
+  land(task: SubtaskNode, commit: number, over: Partial<RecordDraft<'landing'>> = {}) {
     this.ancestors.add(git(commit))
     return this.add('landing', {
       scopeId: task.id,
@@ -242,7 +242,7 @@ class Fixture {
   }
 }
 
-const [T01, T02] = GRAPH2.tasks as [TaskNode, TaskNode]
+const [T01, T02] = GRAPH2.subtasks as [SubtaskNode, SubtaskNode]
 const running = { leases: [{ command: 'implement' as const }] }
 /** Everything landed and verified. */
 const finished = () =>

@@ -176,10 +176,10 @@ async function refuseEarly(
   } else if (wave !== undefined && taskId !== undefined) {
     throw new ImplementRefusedError('Check either a task or a wave, not both.')
   }
-  if (taskId !== undefined && !graph.tasks.some((t) => t.id === taskId)) {
+  if (taskId !== undefined && !graph.subtasks.some((t) => t.id === taskId)) {
     throw new ImplementRefusedError(`Unknown task '${taskId}'.`)
   }
-  if (wave !== undefined && !graph.tasks.some((t) => t.wave === wave)) {
+  if (wave !== undefined && !graph.subtasks.some((t) => t.wave === wave)) {
     throw new ImplementRefusedError(`There is no wave ${wave}.`)
   }
   await reapStaleInFlightRuns(taskDir)
@@ -228,13 +228,13 @@ export async function loadImplementationPreview(params: {
 /** What the human should know before confirming a build. */
 export async function collectPreviewNotes(params: {
   engine: SmartFlowsEngine
-  graph: Pick<TaskGraphArtifact, 'tasks'>
+  graph: Pick<TaskGraphArtifact, 'subtasks'>
   landedTaskIds: string[]
   wave?: number
   taskId?: string
 }): Promise<string[]> {
   const { wave, taskId } = params
-  const tasks = params.graph.tasks.filter(
+  const tasks = params.graph.subtasks.filter(
     (t) =>
       !params.landedTaskIds.includes(t.id) &&
       (wave === undefined || t.wave === wave) &&

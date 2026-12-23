@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { FakeStep } from '@iserter/cli-agents'
 import type { FakeSandboxDriver } from '../../../sandbox/drivers/fake'
-import type { TaskGraphArtifact, TaskNode } from '../../../schemas/artifacts'
+import type { TaskGraphArtifact, SubtaskNode } from '../../../schemas/artifacts'
 import type { ImplementationSandboxConfig, RawImplementationConfig } from '../../../schemas/config'
 import type { CodeFinding } from '../../../schemas/implementation'
 import { REQUIRED_PLAN_HEADINGS } from '../../headings'
@@ -28,8 +28,8 @@ export const node = (
   id: string,
   wave: number,
   dependsOn: string[] = [],
-  over: Partial<TaskNode> = {}
-): TaskNode => ({
+  over: Partial<SubtaskNode> = {}
+): SubtaskNode => ({
   id,
   slug: id.toLowerCase(),
   title: `Task ${id}`,
@@ -42,8 +42,8 @@ export const node = (
   ...over
 })
 
-/** One contract task, two parallel tasks, and one that needs both. */
-export const threeWaves = (): TaskNode[] => [
+/** One contract subtask, two parallel subtasks, and one that needs both. */
+export const threeWaves = (): SubtaskNode[] => [
   node('T01', 0),
   node('T02', 1, ['T01']),
   node('T03', 1, ['T01']),
@@ -51,7 +51,7 @@ export const threeWaves = (): TaskNode[] => [
 ]
 
 /** Writes a planned, approved and split task, as the planning commands leave it. */
-export function writeSplitTask(taskDir: string, tasks: TaskNode[], plan = planMarkdown()): void {
+export function writeSplitTask(taskDir: string, subtasks: SubtaskNode[], plan = planMarkdown()): void {
   const now = new Date().toISOString()
   const brief = '# Brief\n\nBuild it.\n'
   put('00-task-brief.md', brief, taskDir)
@@ -64,7 +64,7 @@ export function writeSplitTask(taskDir: string, tasks: TaskNode[], plan = planMa
     decomposerAgentId: 'claude-opus',
     approvedMasterSha256: masterSha256,
     autoSerializedOverlaps: [],
-    tasks
+    subtasks
   }
   const graphSha256 = writeJsonAtomic(path.join(taskDir, 'data/03-task-graph.json'), graph)
   put('data/00-context.json', '{}', taskDir)
@@ -104,7 +104,7 @@ export function writeSplitTask(taskDir: string, tasks: TaskNode[], plan = planMa
       path: 'data/03-task-graph.json',
       sha256: graphSha256,
       approvedMasterSha256: masterSha256,
-      renderedTaskPaths: []
+      renderedSubtaskPaths: []
     }
   })
 }
@@ -120,7 +120,7 @@ export const finding = (id: string, file: string): CodeFinding => ({
 })
 
 export interface EngineFixtureOptions extends GuestScript {
-  tasks?: TaskNode[]
+  tasks?: SubtaskNode[]
   implementation?: Omit<RawImplementationConfig, 'sandbox'> & {
     sandbox?: Partial<ImplementationSandboxConfig>
   }

@@ -9,7 +9,7 @@ import { Button, Switch } from '../../ui'
 import { DiffView } from './DiffView'
 import { MarkdownEditor } from './MarkdownEditor'
 import { MarkdownReader, type HeadingJumpRequest } from './MarkdownReader'
-import { TaskDagView, type BoardHandlers } from './TaskDagView'
+import { SubtaskDagView, type BoardHandlers } from './SubtaskDagView'
 
 export function ReaderCanvas({
   detail,
@@ -21,7 +21,7 @@ export function ReaderCanvas({
   jumpRequest,
   onHeadingMissing,
   onDiffLayoutChange,
-  onOpenTaskSpec,
+  onOpenSubtaskSpec,
   onToggleArchive,
   editorSession,
   onChangeDraft,
@@ -40,7 +40,7 @@ export function ReaderCanvas({
   jumpRequest: HeadingJumpRequest | null
   onHeadingMissing: (heading: string, suggestion: AnchoredHeading | null) => void
   onDiffLayoutChange: (next: DiffLayoutMode) => void
-  onOpenTaskSpec: (docKey: string) => void
+  onOpenSubtaskSpec: (docKey: string) => void
   onToggleArchive: (item: DocCatalogItem) => void
   editorSession: EditorSessionState
   onChangeDraft: (content: string) => void
@@ -63,13 +63,13 @@ export function ReaderCanvas({
     [syncHeadings]
   )
 
-  // Task DAG View
+  // Subtask DAG View
   if (primaryDoc.isDag) {
     return (
-      <TaskDagView
+      <SubtaskDagView
         taskGraph={detail.records.taskGraph}
-        splitTaskPaths={detail.documents.splitTasks.map((s) => s.path)}
-        onOpenTaskSpec={onOpenTaskSpec}
+        subtaskPaths={detail.documents.subtasks.map((s) => s.path)}
+        onOpenSubtaskSpec={onOpenSubtaskSpec}
         state={detail.state}
         handlers={boardHandlers}
       />

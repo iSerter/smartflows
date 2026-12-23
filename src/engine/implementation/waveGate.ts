@@ -75,7 +75,7 @@ export async function evaluateRunState(
 
 /** The work of repairing a wave: every owned path of its tasks, and all their checks. */
 export function createFixItem(ctx: Pick<RunContext, 'graph'>, wave: number): WorkItem {
-  const tasks = ctx.graph.tasks.filter((t) => t.wave === wave)
+  const tasks = ctx.graph.subtasks.filter((t) => t.wave === wave)
   return {
     scopeId: `W${wave}`,
     kind: 'integration-fix',
@@ -194,7 +194,7 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
       repairable: false
     })
   }
-  const waves = [...new Set(ctx.graph.tasks.map((t) => t.wave))]
+  const waves = [...new Set(ctx.graph.subtasks.map((t) => t.wave))]
   const final = wave === Math.max(...waves)
   const passes =
     final || implementation.integration.reviewWaves === 'every'
@@ -312,7 +312,7 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
     codeTreeSha,
     graphSha256: ctx.graphSha256,
     configHash: ctx.configHash,
-    taskIds: ctx.graph.tasks.filter((t) => t.wave === wave).map((t) => t.id),
+    taskIds: ctx.graph.subtasks.filter((t) => t.wave === wave).map((t) => t.id),
     checkId: check?.id ?? null,
     reviewIds: records.review
       .filter((r) => r.scopeId === scopeId && r.kind === 'integration' && r.approved)
@@ -329,7 +329,7 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
 function collectAuthors(records: ImplementationRecords, ctx: RunContext, wave: number): string[] {
   const scopes = new Set([
     `W${wave}`,
-    ...ctx.graph.tasks.filter((t) => t.wave === wave).map((t) => t.id)
+    ...ctx.graph.subtasks.filter((t) => t.wave === wave).map((t) => t.id)
   ])
   const landed = new Map(
     records.landing.filter((l) => scopes.has(l.scopeId)).map((l) => [`${l.scopeId}/${l.buildId}`, l])
@@ -350,7 +350,7 @@ async function findWaveStart(
   tipSha: string,
   wave: number
 ): Promise<string> {
-  const ids = new Set(opts.ctx.graph.tasks.filter((t) => t.wave === wave).map((t) => t.id))
+  const ids = new Set(opts.ctx.graph.subtasks.filter((t) => t.wave === wave).map((t) => t.id))
   const commits = await opts.git.listTrailerCommits(opts.target.baseSha, tipSha)
   return commits.find((c) => ids.has(c.scopeId))?.parentSha ?? opts.target.baseSha
 }

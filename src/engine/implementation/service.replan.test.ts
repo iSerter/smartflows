@@ -51,7 +51,7 @@ describe('planning after code has landed', () => {
     expect(await t.engine.runImplement({ slug })).toMatchObject({
       outcome: 'escalated', state: { badge: 'PLAN_INVALIDATED' }
     })
-    const landed = JSON.parse(fs.readFileSync(path.join(t.taskDir, 'data/03-task-graph.json'), 'utf-8')).tasks[0]
+    const landed = JSON.parse(fs.readFileSync(path.join(t.taskDir, 'data/03-task-graph.json'), 'utf-8')).subtasks[0]
 
     expect(await t.engine.runMaster({ slug, fromEscalation: true })).toMatchObject({ status: 'verified' })
     const notes = fs.readFileSync(path.join(t.taskDir, 'data/00-notes.json'), 'utf-8')
@@ -60,10 +60,10 @@ describe('planning after code has landed', () => {
 
     const splits = t.host.calls.filter((c) => c.prompt.includes('Amend the DAG'))
     expect(splits).toHaveLength(2)
-    expect(splits[1]!.prompt).toContain("Task 'T01' has already landed")
+    expect(splits[1]!.prompt).toContain("Subtask 'T01' has already landed")
     const graph = JSON.parse(fs.readFileSync(path.join(t.taskDir, 'data/03-task-graph.json'), 'utf-8'))
-    expect(graph.tasks[0]).toEqual(landed)
-    expect(graph.tasks.map((x: { id: string }) => x.id)).toEqual(['T01', 'T02', 'T03', 'T04'])
+    expect(graph.subtasks[0]).toEqual(landed)
+    expect(graph.subtasks.map((x: { id: string }) => x.id)).toEqual(['T01', 'T02', 'T03', 'T04'])
 
     t.log.length = 0
     expect(await t.engine.runImplement({ slug, resume: true })).toMatchObject({ outcome: 'ready-to-merge' })
@@ -73,9 +73,9 @@ describe('planning after code has landed', () => {
   describe('sizing', () => {
     const graphFile = (dir: string) => path.join(dir, 'data/03-task-graph.json')
     const readGraph = (dir: string) => JSON.parse(fs.readFileSync(graphFile(dir), 'utf-8'))
-    const setTarget = (targetTasks: { min: number; max: number }) => {
+    const setTarget = (targetSubtasks: { min: number; max: number }) => {
       const config = JSON.parse(fs.readFileSync(path.join(repo, 'smartflows.json'), 'utf-8'))
-      config.planning = { synthesis: { agent: 'claude-opus', decomposerAgent: 'claude-opus', targetTasks } }
+      config.planning = { synthesis: { agent: 'claude-opus', decomposerAgent: 'claude-opus', targetSubtasks } }
       put('smartflows.json', JSON.stringify(config))
     }
 
@@ -90,15 +90,15 @@ describe('planning after code has landed', () => {
         ]
       })
       await t.engine.runImplement({ slug, wave: 0 })
-      const landed = readGraph(t.taskDir).tasks[0]
+      const landed = readGraph(t.taskDir).subtasks[0]
       setTarget({ min: 1, max: 3 })
       await t.engine.runSplit({ slug })
       const graph = readGraph(t.taskDir)
       // Three unlanded tasks are within the target; the landed one takes the graph above it.
-      expect(graph.tasks).toHaveLength(4)
-      expect(graph.tasks[0]).toEqual(landed)
-      expect(graph.sizing).toEqual({ targetTasks: { min: 1, max: 3 } })
-      expect(t.events).toContainEqual(expect.objectContaining({ reason: 'Split into 4 tasks (target 1–3)' }))
+      expect(graph.subtasks).toHaveLength(4)
+      expect(graph.subtasks[0]).toEqual(landed)
+      expect(graph.sizing).toEqual({ targetSubtasks: { min: 1, max: 3 } })
+      expect(t.events).toContainEqual(expect.objectContaining({ reason: 'Split into 4 subtasks (target 1–3)' }))
       expect(t.host.calls).toHaveLength(2)
     })
 
@@ -121,8 +121,8 @@ describe('planning after code has landed', () => {
       expect(readGraph(t.taskDir).sizing.justification).toBe('Four parts.')
       await t.engine.runSplit({ slug })
       expect(t.host.calls[1]!.prompt).toContain('Four parts.')
-      expect(readGraph(t.taskDir).tasks).toHaveLength(3)
-      expect(readGraph(t.taskDir).sizing).toEqual({ targetTasks: { min: 1, max: 3 } })
+      expect(readGraph(t.taskDir).subtasks).toHaveLength(3)
+      expect(readGraph(t.taskDir).sizing).toEqual({ targetSubtasks: { min: 1, max: 3 } })
     })
   })
 
@@ -132,7 +132,7 @@ describe('planning after code has landed', () => {
     await t.engine.runImplement({ slug, wave: 0 })
     const file = path.join(t.taskDir, 'data/03-task-graph.json')
     const before = fs.readFileSync(file, 'utf-8')
-    await expect(t.engine.runSplit({ slug })).rejects.toThrow(/Unlanded task 'T02' is not classified/)
+    await expect(t.engine.runSplit({ slug })).rejects.toThrow(/Unlanded subtask 'T02' is not classified/)
     expect(fs.readFileSync(file, 'utf-8')).toBe(before)
     expect(loadLiveRuns(t.taskDir)).toEqual([])
   })

@@ -345,7 +345,7 @@ export function evaluateTaskState(params: {
   ) {
     nextRunStep = nextImplementationStep(implementation, canImplement)
   } else if (isSplitCurrent && isApprovedOnCurrentDisk) {
-    nextRunStep = { action: 'done', reason: 'Master plan approved and decomposed into task DAG.' }
+    nextRunStep = { action: 'done', reason: 'Master plan approved and decomposed into subtask DAG.' }
   } else {
     nextRunStep = {
       action: 'pause',

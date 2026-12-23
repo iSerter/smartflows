@@ -57,7 +57,7 @@ function fakeDetail(slug: string): FullTaskDetail {
       proposalReviews: [],
       masterReviews: [],
       masterHistory: [],
-      splitTasks: []
+      subtasks: []
     },
     records: {
       findingsLedger: null,

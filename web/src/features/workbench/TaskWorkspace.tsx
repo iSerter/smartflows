@@ -560,10 +560,10 @@ export function TaskWorkspace({
       case 'review-edits-and-approve':
         setActiveSheet('approve')
         break
-      case 'split-into-tasks':
-        void runAction('split', undefined, 'Task DAG split started')
+      case 'split-into-subtasks':
+        void runAction('split', undefined, 'Subtask DAG split started')
         break
-      case 'view-task-dag':
+      case 'view-subtask-dag':
         updateTaskRoute({ doc: 'dag', mode: 'read' })
         break
       case 'reopen-task':
@@ -962,7 +962,7 @@ export function TaskWorkspace({
             jumpRequest={jumpRequest}
             onHeadingMissing={handleHeadingMissing}
             onDiffLayoutChange={(next) => updateTaskRoute({ diff: next })}
-            onOpenTaskSpec={(docKey) => updateTaskRoute({ doc: docKey, mode: 'read' })}
+            onOpenSubtaskSpec={(docKey) => updateTaskRoute({ doc: docKey, mode: 'read' })}
             onToggleArchive={handleToggleArchive}
             boardHandlers={{
               busy: busyAction,
@@ -1096,10 +1096,10 @@ export function TaskWorkspace({
           runAction(
             'approve',
             { split, acknowledgeStaleBrief },
-            split ? 'Master plan approved — splitting into tasks' : 'Master plan approved'
+            split ? 'Master plan approved — splitting into subtasks' : 'Master plan approved'
           )
         }
-        onSplitOnly={() => runAction('split', undefined, 'Task DAG split started')}
+        onSplitOnly={() => runAction('split', undefined, 'Subtask DAG split started')}
         onFixTarget={handleFixChecklist}
       />
 

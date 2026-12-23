@@ -3,7 +3,7 @@ import {
   type GithubConfigLike,
   type GithubSafetyIssue
 } from '../../../src/schemas/githubSafety'
-import { DEFAULT_TARGET_TASKS, type TargetTasks } from '../../../src/schemas/taskSizing'
+import { DEFAULT_TARGET_SUBTASKS, type TargetSubtasks } from '../../../src/schemas/subtaskSizing'
 
 export interface RawGithubConfigObject {
   enabled?: boolean
@@ -156,7 +156,7 @@ export interface RawConfigObject {
       decomposerAgent: string
       allowAutoApproveForSplit?: boolean
       maxAutoRevisionsPerInvocation?: number
-      targetTasks?: TargetTasks
+      targetSubtasks?: TargetSubtasks
     }
     masterReviewPasses?: Array<{
       id: string
@@ -301,7 +301,7 @@ export function computePreviewEffective(
       crossReview: raw.planning?.crossReview ?? preset.planning?.crossReview,
       // The server fills this field from the schema default, never from the preset.
       synthesis: raw.planning?.synthesis
-        ? { targetTasks: { ...DEFAULT_TARGET_TASKS }, ...raw.planning.synthesis }
+        ? { targetSubtasks: { ...DEFAULT_TARGET_SUBTASKS }, ...raw.planning.synthesis }
         : preset.planning?.synthesis,
       masterReviewPasses:
         raw.planning?.masterReviewPasses ?? preset.planning?.masterReviewPasses ?? []
@@ -316,14 +316,14 @@ export function computePreviewEffective(
 }
 
 /**
- * Applies typed text to one bound of the soft task target. Returns null when the text is
+ * Applies typed text to one bound of the soft subtask target. Returns null when the text is
  * not an integer >= 1. When the bounds cross, the other bound moves to match.
  */
-export function editTargetTasks(
-  current: TargetTasks,
-  bound: keyof TargetTasks,
+export function editTargetSubtasks(
+  current: TargetSubtasks,
+  bound: keyof TargetSubtasks,
   text: string
-): TargetTasks | null {
+): TargetSubtasks | null {
   const trimmed = text.trim()
   const value = Number(trimmed)
   if (!/^\d+$/.test(trimmed) || value < 1 || !Number.isSafeInteger(value)) return null

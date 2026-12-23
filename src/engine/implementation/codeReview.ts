@@ -677,7 +677,7 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
     const { ctx, item, kind, pass, treeSha } = req
     const { scopeId } = item
     const integration = kind === 'integration'
-    const tasks = ctx.graph.tasks.filter((t) => t.wave === item.wave)
+    const tasks = ctx.graph.subtasks.filter((t) => t.wave === item.wave)
     // Artifact commits of `tasksDir` lie between a wave's start and its tip. They are not code.
     const comparable = async (tree: string): Promise<string> =>
       integration ? git.computeCodeTreeSha(tree, config.tasksDir) : tree
@@ -728,7 +728,7 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
               ...shared,
               context,
               wave: item.wave,
-              final: ctx.graph.tasks.every((t) => t.wave <= item.wave),
+              final: ctx.graph.subtasks.every((t) => t.wave <= item.wave),
               tasks
             })
           : buildCodeReviewPrompt({ ...shared, context, item })

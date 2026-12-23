@@ -14,7 +14,7 @@ import {
 import type { GuestAgentRequest, GuestRequest } from '../../../sandbox/protocol'
 import { createSandboxedRegistry } from '../../../sandbox/sandboxedProvider'
 import { SecretPayload, type CredentialBridge, type SandboxSpec } from '../../../sandbox/types'
-import type { TaskGraphArtifact, TaskNode } from '../../../schemas/artifacts'
+import type { TaskGraphArtifact, SubtaskNode } from '../../../schemas/artifacts'
 import type { AgentConfig, ReviewPassConfig } from '../../../schemas/config'
 import type { CodeFinding, CodeFindingsLedgerEntry } from '../../../schemas/implementation'
 import { resolveEffectiveConfig } from '../../../schemas/presets'
@@ -147,7 +147,7 @@ export const says = (...args: Parameters<typeof answer>): Reviewer =>
 export const fails = (code: Parameters<typeof agentError>[0]): Reviewer =>
   () => ({ frames: [agentError(code)] })
 
-const node = (id: string, wave: number): TaskNode => ({
+const node = (id: string, wave: number): SubtaskNode => ({
   id,
   slug: id.toLowerCase(),
   title: `Task ${id}`,
@@ -255,7 +255,7 @@ export async function setup(options: SetupOptions = {}) {
     decomposerAgentId: 'a',
     approvedMasterSha256: 'x',
     autoSerializedOverlaps: [],
-    tasks: [node('T01', 0), node('T02', 0), node('T03', 1)]
+    subtasks: [node('T01', 0), node('T02', 0), node('T03', 1)]
   }
   const abort = new AbortController()
   const ctx: RunContext = {

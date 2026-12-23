@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import type { TaskNode } from '../schemas/artifacts'
+import type { SubtaskNode } from '../schemas/artifacts'
 import { validateAndNormalizeTaskGraph } from './taskGraph'
 
-function node(id: string, wave: number, dependsOn: string[] = [], extra: Partial<TaskNode> = {}): TaskNode {
+function node(id: string, wave: number, dependsOn: string[] = [], extra: Partial<SubtaskNode> = {}): SubtaskNode {
   return {
     id,
     slug: id.toLowerCase(),
-    title: `Task ${id}`,
+    title: `Subtask ${id}`,
     wave,
     isSharedContractWave0: false,
     dependsOn,
@@ -19,41 +19,41 @@ function node(id: string, wave: number, dependsOn: string[] = [], extra: Partial
 const contract = (id: string, wave: number, dependsOn: string[] = []) =>
   node(id, wave, dependsOn, { isSharedContractWave0: true })
 
-function normalize(tasks: TaskNode[], frozen: string[], retained: string[] = []) {
-  const result = validateAndNormalizeTaskGraph(tasks, {
-    frozenTaskIds: new Set(frozen),
-    retainedTaskIds: new Set(retained)
+function normalize(subtasks: SubtaskNode[], frozen: string[], retained: string[] = []) {
+  const result = validateAndNormalizeTaskGraph(subtasks, {
+    frozenSubtaskIds: new Set(frozen),
+    retainedSubtaskIds: new Set(retained)
   })
-  return { ...result, byId: Object.fromEntries(result.tasks.map((t) => [t.id, t])) }
+  return { ...result, byId: Object.fromEntries(result.subtasks.map((t) => [t.id, t])) }
 }
 
-describe('validateAndNormalizeTaskGraph without frozen tasks', () => {
+describe('validateAndNormalizeTaskGraph without frozen subtasks', () => {
   const raw = () => [
     contract('T01', 3),
     node('T02', 1, ['T02']),
     node('T03', 1, [], { ownedPaths: ['src/T02.ts'] })
   ]
   const expected = {
-    tasks: [
+    subtasks: [
       contract('T01', 0),
       node('T02', 1, ['T01']),
       node('T03', 2, ['T01', 'T02'], { ownedPaths: ['src/T02.ts'] })
     ],
     autoSerializedOverlaps: [
-      { earlierTaskId: 'T02', laterTaskId: 'T03', overlappingPaths: ['src/T02.ts <-> src/T02.ts'] }
+      { earlierSubtaskId: 'T02', laterSubtaskId: 'T03', overlappingPaths: ['src/T02.ts <-> src/T02.ts'] }
     ]
   }
 
   it.each([
     ['no options', undefined],
     ['empty options', {}],
-    ['an empty frozen set', { frozenTaskIds: new Set<string>() }]
+    ['an empty frozen set', { frozenSubtaskIds: new Set<string>() }]
   ])('keeps the original behaviour with %s', (_name, opts) => {
     expect(validateAndNormalizeTaskGraph(raw(), opts)).toEqual(expected)
   })
 })
 
-describe('validateAndNormalizeTaskGraph with frozen tasks', () => {
+describe('validateAndNormalizeTaskGraph with frozen subtasks', () => {
   it('returns frozen nodes untouched, including values normalization would change', () => {
     const frozen = [contract('T01', 0), node('T02', 4, ['T01', 'T01'])]
     const before = structuredClone(frozen)
@@ -113,8 +113,8 @@ describe('validateAndNormalizeTaskGraph with frozen tasks', () => {
   })
 
   it.each([
-    ['unknown dependency', [node('T01', 0, ['T99'])], ['T01'], /unknown task 'T99'/],
-    ['unlanded dependency', [node('T01', 1, ['T02']), node('T02', 0)], ['T01'], /'T01' cannot depend on unlanded task 'T02'/],
+    ['unknown dependency', [node('T01', 0, ['T99'])], ['T01'], /unknown subtask 'T99'/],
+    ['unlanded dependency', [node('T01', 1, ['T02']), node('T02', 0)], ['T01'], /'T01' cannot depend on unlanded subtask 'T02'/],
     ['missing frozen node', [node('T01', 0)], ['T01', 'T07'], /'T07' is missing/],
     ['frozen cycle', [node('T01', 0, ['T02']), node('T02', 0, ['T01'])], ['T01', 'T02'], /Cycle detected/],
     [
@@ -123,7 +123,7 @@ describe('validateAndNormalizeTaskGraph with frozen tasks', () => {
       ['T01'],
       /Cycle detected/
     ]
-  ])('throws on %s', (_name, tasks, frozen, error) => {
-    expect(() => normalize(tasks, frozen)).toThrow(error)
+  ])('throws on %s', (_name, subtasks, frozen, error) => {
+    expect(() => normalize(subtasks, frozen)).toThrow(error)
   })
 })

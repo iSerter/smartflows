@@ -266,7 +266,7 @@ function toCard(
 
 /**
  * Wave Board view of the implementation state. Returns null without one, where the UI
- * keeps the plain task DAG. `canImplement` mirrors `implementation.enabled`; the server
+ * keeps the plain subtask DAG. `canImplement` mirrors `implementation.enabled`; the server
  * refuses `implement` and `check` when it is off.
  */
 export function buildWaveBoard(

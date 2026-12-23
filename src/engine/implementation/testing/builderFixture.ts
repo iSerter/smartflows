@@ -156,7 +156,7 @@ export async function setupBuilder(
     ...over.options
   })
 
-  const node = GRAPH.tasks[0]!
+  const node = GRAPH.subtasks[0]!
   const item: WorkItem = {
     scopeId: node.id,
     kind: 'task',

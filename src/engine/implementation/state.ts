@@ -1,4 +1,4 @@
-import type { InFlightRunRecord, TaskGraphArtifact, TaskNode } from '../../schemas/artifacts'
+import type { InFlightRunRecord, TaskGraphArtifact, SubtaskNode } from '../../schemas/artifacts'
 import type { ImplementationConfig, ReviewPassConfig } from '../../schemas/config'
 import type {
   BuildRecord,
@@ -203,7 +203,7 @@ function currentBuild(builds: BuildRecord[]): BuildRecord | undefined {
 }
 
 function findLanding(
-  node: TaskNode,
+  node: SubtaskNode,
   records: ImplementationRecords,
   gitFacts: GitFacts | null
 ): LandingRecord | undefined {
@@ -215,7 +215,7 @@ function findLanding(
   )
 }
 
-function unacknowledgedPaths(node: TaskNode, records: ImplementationRecords): string[] {
+function unacknowledgedPaths(node: SubtaskNode, records: ImplementationRecords): string[] {
   const builds = inScope(records.build, node.id)
   const audit = builds.at(-1)?.audit ?? currentBuild(builds)?.audit
   if (!audit || audit.unacknowledgedProtected.length === 0) return []
@@ -287,7 +287,7 @@ export function evaluateImplementationState(
   const { records, gitFacts, config, graphSha256 } = input
   const running = input.leases.some((l) => l.command === 'implement')
   const latestRun = records.run.at(-1)
-  const nodes = input.graph?.tasks ?? []
+  const nodes = input.graph?.subtasks ?? []
   const configHash = computeGateConfigHash(config)
   const warnings = records.corrupt.map((c) => `Ignored unreadable record ${c.path}: ${c.error}`)
 
@@ -400,7 +400,7 @@ export function evaluateImplementationState(
 
   // Tasks
   const openWave = waves.find((w) => w.status !== 'passed')
-  const canStart = (node: TaskNode): boolean =>
+  const canStart = (node: SubtaskNode): boolean =>
     openWave?.status === 'open' &&
     openWave.wave === node.wave &&
     !landings.has(node.id) &&

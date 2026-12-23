@@ -1,4 +1,4 @@
-import type { TaskNode } from '../../schemas/artifacts'
+import type { SubtaskNode } from '../../schemas/artifacts'
 import type { EffectiveSmartFlowsConfig } from '../../schemas/config'
 import {
   PauseReasonSchema,
@@ -76,10 +76,10 @@ export interface TaskSelection {
 
 /** The unlanded tasks of a selection. Throws when their dependencies have not landed. */
 export function selectTasks(
-  nodes: TaskNode[],
+  nodes: SubtaskNode[],
   state: Pick<ImplementationState, 'landedTaskIds' | 'waves'>,
   selection: TaskSelection
-): TaskNode[] {
+): SubtaskNode[] {
   const { wave, taskId } = selection
   const landed = new Set(state.landedTaskIds)
   const refuse = (message: string): never => {
@@ -294,7 +294,7 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
   // ── Tasks of one wave ────────────────────────────────────────────────
 
   const selected = new Set(
-    selectTasks(ctx.graph.tasks, (await evaluate()).state, selection).map((n) => n.id)
+    selectTasks(ctx.graph.subtasks, (await evaluate()).state, selection).map((n) => n.id)
   )
   const attempted = new Set<string>()
   const runTasks = async (): Promise<void> => {
@@ -306,7 +306,7 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
         if (!selected.has(id) || attempted.has(id)) continue
         if (!(await mayContinue())) return
         attempted.add(id)
-        const node = ctx.graph.tasks.find((n) => n.id === id)!
+        const node = ctx.graph.subtasks.find((n) => n.id === id)!
         const work = runTask(node).finally(() => running.delete(id))
         running.set(id, work)
       }
@@ -318,7 +318,7 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
       changed()
     }
   }
-  const runTask = async (node: TaskNode): Promise<void> => {
+  const runTask = async (node: SubtaskNode): Promise<void> => {
     const item: WorkItem = {
       scopeId: node.id,
       kind: 'task',
@@ -349,7 +349,7 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
   // ── Waves ────────────────────────────────────────────────────────────
 
   const lastWave =
-    selection.wave ?? ctx.graph.tasks.find((n) => n.id === selection.taskId)?.wave ?? Infinity
+    selection.wave ?? ctx.graph.subtasks.find((n) => n.id === selection.taskId)?.wave ?? Infinity
 
   const runBaseline = async (): Promise<void> => {
     const { state, records, gitFacts } = await evaluate()

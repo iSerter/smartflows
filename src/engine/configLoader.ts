@@ -788,7 +788,7 @@ function sandboxDetections(
 
 interface ImplementPreviewInput {
   config: EffectiveSmartFlowsConfig
-  graph?: Pick<TaskGraphArtifact, 'tasks'>
+  graph?: Pick<TaskGraphArtifact, 'subtasks'>
   landedTaskIds?: string[]
   wave?: number
   taskId?: string
@@ -806,14 +806,14 @@ function previewImplement(
   if (!graph) {
     throw new Error('An implement preview needs the task graph. Run `smartflows split` first.')
   }
-  const selectedTask = graph.tasks.find((t) => t.id === taskId)
+  const selectedTask = graph.subtasks.find((t) => t.id === taskId)
   if (taskId !== undefined && !selectedTask) throw new Error(`Unknown task '${taskId}'`)
-  if (wave !== undefined && !graph.tasks.some((t) => t.wave === wave)) {
+  if (wave !== undefined && !graph.subtasks.some((t) => t.wave === wave)) {
     throw new Error(`The task graph has no wave ${wave}`)
   }
 
   const landed = new Set(params.landedTaskIds)
-  const remaining = graph.tasks.filter(
+  const remaining = graph.subtasks.filter(
     (t) =>
       !landed.has(t.id) &&
       (wave === undefined || t.wave === wave) &&
@@ -899,7 +899,7 @@ function previewImplement(
     const builder = builderFor(task.id, task.wave)
     count(builder, 1, 1 + impl.builder.autoRepairRounds + reviseRounds(impl.codeReviewPasses))
     // A sibling that lands first can force a rebase, which repeats the last pass.
-    const rebase = graph.tasks.some((t) => t.wave === task.wave && t.id !== task.id) ? 1 : 0
+    const rebase = graph.subtasks.some((t) => t.wave === task.wave && t.id !== task.id) ? 1 : 0
     for (const [i, pass] of impl.codeReviewPasses.entries()) {
       const last = i === impl.codeReviewPasses.length - 1
       const rounds = 1 + pass.defaultReviseRounds + (last ? rebase : 0)
@@ -907,15 +907,15 @@ function previewImplement(
     }
   }
 
-  const waves = [...new Set(graph.tasks.map((t) => t.wave))].sort((a, b) => a - b)
+  const waves = [...new Set(graph.subtasks.map((t) => t.wave))].sort((a, b) => a - b)
   const lastSelectedWave = selectedTask?.wave ?? wave ?? Infinity
   for (const w of waves) {
-    const tasks = graph.tasks.filter((t) => t.wave === w)
+    const tasks = graph.subtasks.filter((t) => t.wave === w)
     if (!tasks.every((t) => landed.has(t.id) || remainingIds.has(t.id))) continue
     const finishesNow = tasks.some((t) => remainingIds.has(t.id))
     // A later landing proves that this gate has passed. Otherwise it may still be open.
     const mayBeOpen =
-      w <= lastSelectedWave && !graph.tasks.some((t) => t.wave > w && landed.has(t.id))
+      w <= lastSelectedWave && !graph.subtasks.some((t) => t.wave > w && landed.has(t.id))
     if (!finishesNow && !mayBeOpen) continue
     const passes =
       impl.integration.reviewWaves === 'every' || w === waves.at(-1)
@@ -954,7 +954,7 @@ export function previewBatchCost(params: {
   autoReview?: boolean
   skipInitialSynthesis?: boolean
   /** The remaining fields apply to `implement`, which cannot do without the graph. */
-  graph?: Pick<TaskGraphArtifact, 'tasks'>
+  graph?: Pick<TaskGraphArtifact, 'subtasks'>
   landedTaskIds?: string[]
   wave?: number
   taskId?: string
@@ -1022,8 +1022,8 @@ export function previewBatchCost(params: {
   } else if (params.action === 'split') {
     const decomp = params.agents?.[0] ?? config.planning.synthesis.decomposerAgent
     addRun(decomp, 1)
-    const { min, max } = config.planning.synthesis.targetTasks
-    notes.push(`Soft target: ${min}–${max} tasks. A split may exceed it with a justification.`)
+    const { min, max } = config.planning.synthesis.targetSubtasks
+    notes.push(`Soft target: ${min}–${max} subtasks. A split may exceed it with a justification.`)
   } else if (!config.implementation.enabled) {
     notes.push('Implementation is disabled. Set `implementation.enabled` to true in smartflows.json.')
     if (params.action === 'implement') range = { minRuns: 0, maxRuns: 0 }

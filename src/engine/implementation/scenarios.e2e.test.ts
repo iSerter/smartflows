@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import type { TaskNode } from '../../schemas/artifacts'
+import type { SubtaskNode } from '../../schemas/artifacts'
 import { SLUG as slug, installLandingFixture, put, repo, sh, tmp } from './testing/landingFixture'
 import {
   finding,
@@ -18,8 +18,8 @@ installLandingFixture()
 // Each test starts hundreds of git processes, which takes long on a busy machine.
 vi.setConfig({ testTimeout: 120_000 })
 
-const graphOf = (taskDir: string): TaskNode[] =>
-  JSON.parse(fs.readFileSync(path.join(taskDir, 'data/03-task-graph.json'), 'utf-8')).tasks
+const graphOf = (taskDir: string): SubtaskNode[] =>
+  JSON.parse(fs.readFileSync(path.join(taskDir, 'data/03-task-graph.json'), 'utf-8')).subtasks
 
 /** Changes one line of the hot `package.json`, which no task owns. */
 const setVersion = ({ read, write }: GuestBuild, key: string, value: number): void =>
@@ -181,7 +181,7 @@ describe('hot files', () => {
 })
 
 describe('amend', () => {
-  const reword = (t: TaskNode): TaskNode => ({ ...t, title: `Better ${t.title}`, specMarkdown: 'Better.' })
+  const reword = (t: SubtaskNode): SubtaskNode => ({ ...t, title: `Better ${t.title}`, specMarkdown: 'Better.' })
 
   it.each(['split', 'approve --split'])('%s never changes landed tasks', async (route) => {
     const tasks = threeWaves()

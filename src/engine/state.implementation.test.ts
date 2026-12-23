@@ -132,7 +132,7 @@ beforeEach(() => {
       path: 'data/03-task-graph.json',
       sha256: 'g',
       approvedMasterSha256: sha256,
-      renderedTaskPaths: []
+      renderedSubtaskPaths: []
     }
   })
 })
@@ -145,7 +145,7 @@ describe('planning-only output', () => {
       expect(state.badge).toBe('SPLIT_COMPLETE')
       expect(state.nextRunStep).toEqual({
         action: 'done',
-        reason: 'Master plan approved and decomposed into task DAG.'
+        reason: 'Master plan approved and decomposed into subtask DAG.'
       })
       expect(state).not.toHaveProperty('implementation')
       expect(state).not.toHaveProperty('canImplement')

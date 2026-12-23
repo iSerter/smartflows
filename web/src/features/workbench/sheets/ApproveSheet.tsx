@@ -8,7 +8,7 @@ import {
 } from '../../../model/approvalChecklist'
 import { Button, Sheet, Switch } from '../../../ui'
 import { DiffView } from '../DiffView'
-import { TaskSizingNotice } from '../TaskSizingNotice'
+import { SubtaskSizingNotice } from '../SubtaskSizingNotice'
 import { BatchPreviewBox, useActionPreview } from './BatchPreviewBox'
 
 export function ApproveSheet({
@@ -63,7 +63,7 @@ export function ApproveSheet({
       onOpenChange={onOpenChange}
       size="lg"
       title="Approve & Split Master Plan"
-      description="Review verification checks before recording approval and decomposing into an execution Task DAG."
+      description="Review verification checks before recording approval and decomposing into an execution Subtask DAG."
       footer={
         <>
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
@@ -98,7 +98,7 @@ export function ApproveSheet({
               void onApprove({ split: true, acknowledgeStaleBrief: ackStale })
             }
           >
-            {busy ? 'Approving…' : 'Approve & split into tasks'}
+            {busy ? 'Approving…' : 'Approve & split into subtasks'}
           </Button>
         </>
       }
@@ -190,7 +190,7 @@ export function ApproveSheet({
             </div>
           )}
 
-        {detail.records.taskGraph && <TaskSizingNotice graph={detail.records.taskGraph} />}
+        {detail.records.taskGraph && <SubtaskSizingNotice graph={detail.records.taskGraph} />}
 
         {(checklist.canApprove || state.canSplit) && (
           <BatchPreviewBox

@@ -7,9 +7,10 @@ import {
   type BoardAction,
   type WaveBoard
 } from '../../model/implementationModel'
+import { findSubtaskSpecKey } from '../../model/docCatalog'
 import { PAUSE_REASON_PRESENTATION } from '../../model/taskPresentation'
 import { Button, CopyButton, EmptyState, StatusPill } from '../../ui'
-import { TaskSizingNotice } from './TaskSizingNotice'
+import { SubtaskSizingNotice } from './SubtaskSizingNotice'
 import { GateChips, WaveTaskCard } from './WaveTaskCard'
 
 export interface BoardHandlers {
@@ -19,7 +20,7 @@ export interface BoardHandlers {
   onStop: () => void
 }
 
-interface TaskGraphNode {
+interface SubtaskGraphNode {
   id: string
   slug: string
   title: string
@@ -50,7 +51,7 @@ function BoardHeader({
         <div>
           <h2 className="text-base font-semibold text-fg">Wave Board</h2>
           <p className="text-xs text-fg-secondary" aria-live="polite">
-            {board.landedCount} of {board.totalCount} tasks landed
+            {board.landedCount} of {board.totalCount} subtasks landed
             {state.branch && (
               <>
                 {' on '}
@@ -131,24 +132,24 @@ function BoardHeader({
   )
 }
 
-export function TaskDagView({
+export function SubtaskDagView({
   taskGraph,
-  splitTaskPaths,
-  onOpenTaskSpec,
+  subtaskPaths,
+  onOpenSubtaskSpec,
   state,
   handlers
 }: {
   taskGraph: {
-    tasks: TaskGraphNode[]
+    subtasks: SubtaskGraphNode[]
     autoSerializedOverlaps?: Array<{
-      earlierTaskId: string
-      laterTaskId: string
+      earlierSubtaskId: string
+      laterSubtaskId: string
       overlappingPaths: string[]
     }>
-    sizing?: { targetTasks: { min: number; max: number }; justification?: string }
+    sizing?: { targetSubtasks: { min: number; max: number }; justification?: string }
   } | null
-  splitTaskPaths: string[]
-  onOpenTaskSpec: (docKey: string) => void
+  subtaskPaths: string[]
+  onOpenSubtaskSpec: (docKey: string) => void
   state: EvaluatedTaskStateDto
   handlers: BoardHandlers
 }) {
@@ -157,8 +158,8 @@ export function TaskDagView({
     [state.implementation, state.canImplement]
   )
   const waves = useMemo(() => {
-    const map = new Map<number, TaskGraphNode[]>()
-    for (const t of taskGraph?.tasks ?? []) {
+    const map = new Map<number, SubtaskGraphNode[]>()
+    for (const t of taskGraph?.subtasks ?? []) {
       const list = map.get(t.wave) ?? []
       list.push(t)
       map.set(t.wave, list)
@@ -171,26 +172,19 @@ export function TaskDagView({
       <div className="p-6">
         <EmptyState
           icon={<GitBranch className="h-5 w-5" />}
-          title="No Task DAG yet"
-          description="Approve the Master Plan and run Split to generate wave-ordered execution tasks with non-overlapping owned paths."
+          title="No Subtask DAG yet"
+          description="Approve the Master Plan and run Split to generate wave-ordered execution subtasks with non-overlapping owned paths."
         />
       </div>
     )
   }
 
-  const findSpecKey = (node: TaskGraphNode): string | null => {
-    const match =
-      splitTaskPaths.find((p) => p.includes(node.slug)) ??
-      splitTaskPaths.find((p) => p.toLowerCase().includes(node.id.toLowerCase()))
-    return match ? `task:${match}` : null
-  }
-
   if (board && board.totalCount > 0) {
-    const nodes = new Map(taskGraph.tasks.map((t) => [t.id, t]))
+    const nodes = new Map(taskGraph.subtasks.map((t) => [t.id, t]))
     return (
       <div className="h-full overflow-y-auto px-6 py-6 space-y-6">
         <BoardHeader board={board} state={state.implementation!} handlers={handlers} />
-        <TaskSizingNotice graph={taskGraph} />
+        <SubtaskSizingNotice graph={taskGraph} />
         {board.waves.map((wave) => (
           <section key={wave.wave} aria-label={`Wave ${wave.wave}`} className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -219,14 +213,14 @@ export function TaskDagView({
             <div className="grid gap-3 md:grid-cols-2">
               {wave.cards.map((card) => {
                 const node = nodes.get(card.taskId)
-                const specKey = node ? findSpecKey(node) : null
+                const specKey = node ? findSubtaskSpecKey(subtaskPaths, node.id) : null
                 return (
                   <WaveTaskCard
                     key={card.taskId}
                     card={card}
                     dependsOn={node?.dependsOn ?? []}
                     ownedPaths={node?.ownedPaths ?? []}
-                    onOpenSpec={specKey ? () => onOpenTaskSpec(specKey) : undefined}
+                    onOpenSpec={specKey ? () => onOpenSubtaskSpec(specKey) : undefined}
                     busy={handlers.busy}
                     onAction={(action) => handlers.onAction(action, card.taskId)}
                   />
@@ -243,9 +237,9 @@ export function TaskDagView({
     <div className="h-full overflow-y-auto px-6 py-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-base font-semibold text-fg">Execution Task DAG</h2>
+          <h2 className="text-base font-semibold text-fg">Execution Subtask DAG</h2>
           <p className="text-xs text-fg-secondary">
-            {taskGraph.tasks.length} task(s) across {waves.length} wave(s). Click any task to read its full specification.
+            {taskGraph.subtasks.length} subtask(s) across {waves.length} wave(s). Click any subtask to read its full specification.
           </p>
         </div>
         {(taskGraph.autoSerializedOverlaps?.length ?? 0) > 0 && (
@@ -256,7 +250,7 @@ export function TaskDagView({
         )}
       </div>
 
-      <TaskSizingNotice graph={taskGraph} />
+      <SubtaskSizingNotice graph={taskGraph} />
 
       <div className="space-y-5">
         {waves.map(([waveNum, nodes]) => (
@@ -267,12 +261,12 @@ export function TaskDagView({
                 Wave {waveNum}
                 {waveNum === 0 && nodes.some((n) => n.isSharedContractWave0) ? ' · Shared contract' : ''}
               </span>
-              <span className="text-fg-muted font-normal">({nodes.length} task{nodes.length === 1 ? '' : 's'})</span>
+              <span className="text-fg-muted font-normal">({nodes.length} subtask{nodes.length === 1 ? '' : 's'})</span>
             </div>
 
             <div className="grid gap-3 md:grid-cols-2">
               {nodes.map((node) => {
-                const specKey = findSpecKey(node)
+                const specKey = findSubtaskSpecKey(subtaskPaths, node.id)
                 return (
                   <div
                     key={node.id}
@@ -291,7 +285,7 @@ export function TaskDagView({
                         {specKey && (
                           <button
                             type="button"
-                            onClick={() => onOpenTaskSpec(specKey)}
+                            onClick={() => onOpenSubtaskSpec(specKey)}
                             className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-accent-link hover:bg-surface-subtle cursor-pointer"
                           >
                             <span>Spec</span>

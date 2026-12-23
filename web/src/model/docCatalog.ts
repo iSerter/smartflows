@@ -1,6 +1,6 @@
 import type { FullTaskDetail } from '../api'
 
-export type DocGroupId = 'core' | 'plans' | 'archived' | 'reviews' | 'history' | 'conflict' | 'tasks'
+export type DocGroupId = 'core' | 'plans' | 'archived' | 'reviews' | 'history' | 'conflict' | 'subtasks'
 
 export interface DocCatalogItem {
   key: string
@@ -38,17 +38,23 @@ export interface DocCatalog {
   reviewsByTarget: Array<{ target: string; items: DocCatalogItem[] }>
   historyItems: DocCatalogItem[]
   conflictItem: DocCatalogItem | null
-  splitTaskItems: DocCatalogItem[]
+  subtaskItems: DocCatalogItem[]
   defaultPrimaryKey: string
   defaultSecondaryKey: string
   quickCompares: QuickComparePreset[]
+}
+
+/** Document key of a subtask's spec file, or null when it was not rendered. */
+export function findSubtaskSpecKey(subtaskPaths: string[], subtaskId: string): string | null {
+  const match = subtaskPaths.find((p) => p.startsWith(`subtasks/${subtaskId}-`))
+  return match ? `subtask:${match}` : null
 }
 
 export function buildDocCatalog(detail: FullTaskDetail): DocCatalog {
   const items: DocCatalogItem[] = []
   const coreTabs: DocCatalogItem[] = []
 
-  // Core tabs: Master Plan, Summary, Brief, Task DAG (when present)
+  // Core tabs: Master Plan, Summary, Brief, Subtask DAG (when present)
   if (detail.documents.masterPlanMarkdown !== null) {
     const rev = detail.manifest.masterPlan?.revision ?? 1
     const masterItem: DocCatalogItem = {
@@ -94,9 +100,9 @@ export function buildDocCatalog(detail: FullTaskDetail): DocCatalog {
     const dagItem: DocCatalogItem = {
       key: 'dag',
       group: 'core',
-      shortLabel: detail.state.implementation ? 'Wave Board' : 'Task DAG',
-      label: detail.state.implementation ? 'Wave Board' : 'Task DAG',
-      subtitle: `${detail.records.taskGraph.tasks?.length ?? 0} tasks`,
+      shortLabel: detail.state.implementation ? 'Wave Board' : 'Subtask DAG',
+      label: detail.state.implementation ? 'Wave Board' : 'Subtask DAG',
+      subtitle: `${detail.records.taskGraph.subtasks?.length ?? 0} subtasks`,
       content: '',
       isDag: true
     }
@@ -211,20 +217,20 @@ export function buildDocCatalog(detail: FullTaskDetail): DocCatalog {
     items.push(conflictItem)
   }
 
-  // Split task specs
-  const splitTaskItems: DocCatalogItem[] = []
-  for (const st of detail.documents.splitTasks) {
+  // Subtask specs
+  const subtaskItems: DocCatalogItem[] = []
+  for (const st of detail.documents.subtasks) {
     const base = st.path.split('/').pop() ?? st.path
     const item: DocCatalogItem = {
-      key: `task:${st.path}`,
-      group: 'tasks',
+      key: `subtask:${st.path}`,
+      group: 'subtasks',
       shortLabel: base.replace(/\.md$/i, ''),
       label: base,
       subtitle: st.path,
       content: st.markdown
     }
     items.push(item)
-    splitTaskItems.push(item)
+    subtaskItems.push(item)
   }
 
   const byKey = new Map(items.map((i) => [i.key, i]))
@@ -313,7 +319,7 @@ export function buildDocCatalog(detail: FullTaskDetail): DocCatalog {
     reviewsByTarget,
     historyItems,
     conflictItem,
-    splitTaskItems,
+    subtaskItems,
     defaultPrimaryKey,
     defaultSecondaryKey,
     quickCompares

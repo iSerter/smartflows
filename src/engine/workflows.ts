@@ -21,7 +21,7 @@ import {
   NotesArtifactSchema,
   ProposalReviewArtifactSchema,
   TaskGraphArtifactSchema,
-  TaskNodeSchema,
+  SubtaskNodeSchema,
   type ClarificationsArtifact,
   type DecisionsArtifact,
   type HumanNote,
@@ -108,7 +108,7 @@ import {
   renderClarificationsMarkdown,
   renderMasterReviewMarkdown,
   renderNotesMarkdown,
-  renderSplitTaskFiles,
+  renderSubtaskFiles,
   renderProposalReviewMarkdown
 } from './renderers'
 import {
@@ -2724,7 +2724,7 @@ export class SmartFlowsEngine {
   /**
    * `smartflows split <slug>` — Decomposes an APPROVED Master Plan into a validated
    * DAG (`data/03-task-graph.json`) with Wave-0 shared contracts and automatic
-   * serialization of overlapping `ownedPaths`, rendering `tasks/NN-*.md`.
+   * serialization of overlapping `ownedPaths`, rendering `subtasks/TNN-*.md`.
    */
   async runSplit(params: {
     slug: string
@@ -2797,7 +2797,7 @@ export class SmartFlowsEngine {
       const hotFiles = config.implementation.enabled
         ? config.implementation.integration.hotFiles
         : undefined
-      const landedTaskIds = await collectLandedTaskIds(this.implementationEnv(slug, config))
+      const landedSubtaskIds = await collectLandedTaskIds(this.implementationEnv(slug, config))
       let tokensIn = 0
       let tokensOut = 0
       const decompose = async <T>(
@@ -2827,10 +2827,10 @@ export class SmartFlowsEngine {
         return zodSchema.parse(result.structuredOutput)
       }
 
-      const { targetTasks } = config.planning.synthesis
-      let graph: Pick<TaskGraphArtifact, 'tasks' | 'autoSerializedOverlaps'>
+      const { targetSubtasks } = config.planning.synthesis
+      let graph: Pick<TaskGraphArtifact, 'subtasks' | 'autoSerializedOverlaps'>
       let sizeJustification: string | undefined
-      if (landedTaskIds.size > 0) {
+      if (landedSubtaskIds.size > 0) {
         const currentGraph = readJsonFile(
           path.join(taskDir, 'data', '03-task-graph.json'),
           TaskGraphArtifactSchema
@@ -2841,16 +2841,16 @@ export class SmartFlowsEngine {
               slug,
               tasksDir: config.tasksDir,
               currentGraph,
-              landedTaskIds: [...landedTaskIds],
+              landedSubtaskIds: [...landedSubtaskIds],
               hotFiles,
-              targetTasks,
+              targetSubtasks,
               retryError
             }),
             AMEND_SPLIT_OUTPUT_JSON_SCHEMA,
             AmendSplitPayloadSchema
           )
           // Throws on an unusable answer, so its justification is never kept.
-          const amended = applyAmendSplit({ currentGraph, landedTaskIds, payload })
+          const amended = applyAmendSplit({ currentGraph, landedSubtaskIds, payload })
           return { graph: amended.graph, sizeJustification: payload.sizeJustification }
         }
         ;({ graph, sizeJustification } = await amend().catch((err) => {
@@ -2859,19 +2859,19 @@ export class SmartFlowsEngine {
         }))
       } else {
         const payload = await decompose(
-          buildSplitTaskGraphPrompt({ slug, tasksDir: config.tasksDir, hotFiles, targetTasks }),
+          buildSplitTaskGraphPrompt({ slug, tasksDir: config.tasksDir, hotFiles, targetSubtasks }),
           TASK_GRAPH_OUTPUT_JSON_SCHEMA,
-          TaskGraphArtifactSchema.pick({ tasks: true }).extend({
+          TaskGraphArtifactSchema.pick({ subtasks: true }).extend({
             sizeJustification: z.string().optional()
           })
         ).catch((err) => {
           throw err instanceof AmendSplitError ? new Error(err.problems[0]) : err
         })
-        graph = validateAndNormalizeTaskGraph(payload.tasks.map((t) => TaskNodeSchema.parse(t)))
+        graph = validateAndNormalizeTaskGraph(payload.subtasks.map((t) => SubtaskNodeSchema.parse(t)))
         sizeJustification = payload.sizeJustification
       }
 
-      const overTarget = graph.tasks.length > targetTasks.max
+      const overTarget = graph.subtasks.length > targetSubtasks.max
       const justification = overTarget ? sizeJustification?.trim() : undefined
       const approvedMasterSha = curManifest.approval.approvedSha256
       const taskGraph: TaskGraphArtifact = TaskGraphArtifactSchema.parse({
@@ -2880,11 +2880,11 @@ export class SmartFlowsEngine {
         decomposerAgentId: decomposer.agentId,
         approvedMasterSha256: approvedMasterSha,
         autoSerializedOverlaps: graph.autoSerializedOverlaps,
-        sizing: { targetTasks, ...(justification ? { justification } : {}) },
-        tasks: graph.tasks
+        sizing: { targetSubtasks, ...(justification ? { justification } : {}) },
+        subtasks: graph.subtasks
       })
 
-      const rendered = renderSplitTaskFiles(taskGraph)
+      const rendered = renderSubtaskFiles(taskGraph)
       const renderedPaths: string[] = []
 
       await withTaskLock(taskDir, () => {
@@ -2893,10 +2893,10 @@ export class SmartFlowsEngine {
           path.join(taskDir, 'data', '03-task-graph.json'),
           taskGraph
         )
-        // Clean prior rendered `tasks/*.md` files before writing fresh wave files
-        const subTasksDir = path.join(taskDir, 'tasks')
-        fs.rmSync(subTasksDir, { recursive: true, force: true })
-        fs.mkdirSync(subTasksDir, { recursive: true })
+        // Clean prior rendered `subtasks/*.md` files before writing fresh ones
+        const subtasksDir = path.join(taskDir, 'subtasks')
+        fs.rmSync(subtasksDir, { recursive: true, force: true })
+        fs.mkdirSync(subtasksDir, { recursive: true })
         for (const f of rendered) {
           writeTextAtomic(path.join(taskDir, f.relativePath), f.content)
           renderedPaths.push(f.relativePath)
@@ -2905,7 +2905,7 @@ export class SmartFlowsEngine {
           path: 'data/03-task-graph.json',
           sha256: graphSha,
           approvedMasterSha256: approvedMasterSha,
-          renderedTaskPaths: renderedPaths
+          renderedSubtaskPaths: renderedPaths
         }
         saveManifestUnsafe(taskDir, manifest)
       })
@@ -2914,7 +2914,7 @@ export class SmartFlowsEngine {
         repoRoot: this.repoRoot,
         tasksDir: config.tasksDir,
         slug,
-        message: `smartflows(${slug}): split approved master plan into task DAG`,
+        message: `smartflows(${slug}): split approved master plan into subtask DAG`,
         config
       })
 
@@ -2928,7 +2928,7 @@ export class SmartFlowsEngine {
       this.emitTaskUpdated(
         slug,
         state.badge,
-        `Split into ${renderedPaths.length} tasks${overTarget ? ` (target ${targetTasks.min}–${targetTasks.max})` : ''}`
+        `Split into ${renderedPaths.length} subtasks${overTarget ? ` (target ${targetSubtasks.min}–${targetSubtasks.max})` : ''}`
       )
       return { taskGraph, renderedFiles: renderedPaths, state }
     } catch (err: any) {
@@ -3202,7 +3202,7 @@ export class SmartFlowsEngine {
         return {
           paused: false,
           exitCode: 0,
-          reason: 'Master plan approved and decomposed into task DAG.',
+          reason: 'Master plan approved and decomposed into subtask DAG.',
           state: initial
         }
       }

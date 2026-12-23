@@ -232,7 +232,7 @@ export const MASTER_REVIEW_OUTPUT_JSON_SCHEMA = {
   }
 }
 
-const TASK_NODE_JSON_SCHEMA = {
+const SUBTASK_NODE_JSON_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: [
@@ -247,7 +247,8 @@ const TASK_NODE_JSON_SCHEMA = {
     'specMarkdown'
   ],
   properties: {
-    id: { type: 'string', minLength: 1 },
+    // Same format as `SubtaskIdSchema`.
+    id: { type: 'string', pattern: '^T[0-9]{2,}$' },
     slug: { type: 'string', minLength: 1 },
     title: { type: 'string', minLength: 1 },
     wave: { type: 'integer', minimum: 0 },
@@ -274,12 +275,12 @@ export const TASK_GRAPH_OUTPUT_JSON_SCHEMA = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   type: 'object',
   additionalProperties: false,
-  required: ['tasks', 'sizeJustification'],
+  required: ['subtasks', 'sizeJustification'],
   properties: {
-    tasks: {
+    subtasks: {
       type: 'array',
       minItems: 1,
-      items: TASK_NODE_JSON_SCHEMA
+      items: SUBTASK_NODE_JSON_SCHEMA
     },
     // Required because strict structured output rejects optional keys. May be empty.
     sizeJustification: { type: 'string' }
@@ -368,8 +369,8 @@ export const AMEND_SPLIT_OUTPUT_JSON_SCHEMA = {
   additionalProperties: false,
   required: ['changed', 'added', 'removedIds', 'unchangedIds', 'sizeJustification'],
   properties: {
-    changed: { type: 'array', items: TASK_NODE_JSON_SCHEMA },
-    added: { type: 'array', items: TASK_NODE_JSON_SCHEMA },
+    changed: { type: 'array', items: SUBTASK_NODE_JSON_SCHEMA },
+    added: { type: 'array', items: SUBTASK_NODE_JSON_SCHEMA },
     removedIds: { type: 'array', items: { type: 'string', minLength: 1 } },
     unchangedIds: { type: 'array', items: { type: 'string', minLength: 1 } },
     sizeJustification: { type: 'string' }

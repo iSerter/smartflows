@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { FindingsLedgerEntrySchema, TaskNodeSchema, type TaskNode } from './artifacts'
+import { FindingsLedgerEntrySchema, SubtaskNodeSchema, type SubtaskNode } from './artifacts'
 import { ModelFamilySchema } from './config'
 import { CodeLocationAnchorSchema, FindingSchema } from './findings'
 
@@ -413,8 +413,8 @@ export type ImplementationIndex = z.infer<typeof ImplementationIndexSchema>
 // ── Amend-mode split ───────────────────────────────────────────────────
 
 export const AmendSplitPayloadSchema = z.object({
-  changed: z.array(TaskNodeSchema).default([]),
-  added: z.array(TaskNodeSchema).default([]),
+  changed: z.array(SubtaskNodeSchema).default([]),
+  added: z.array(SubtaskNodeSchema).default([]),
   removedIds: z.array(z.string().min(1)).default([]),
   unchangedIds: z.array(z.string().min(1)).default([]),
   sizeJustification: z.string().optional()
@@ -426,7 +426,7 @@ export type AmendSplitPayload = z.infer<typeof AmendSplitPayloadSchema>
  * normalization may change without altering the work.
  */
 export function buildTaskSpecHashInput(
-  node: Pick<TaskNode, 'id' | 'slug' | 'title' | 'specMarkdown' | 'ownedPaths' | 'verifyCommands'>
+  node: Pick<SubtaskNode, 'id' | 'slug' | 'title' | 'specMarkdown' | 'ownedPaths' | 'verifyCommands'>
 ): string {
   return JSON.stringify([
     node.id,

@@ -1,20 +1,20 @@
 import { RotateCcw } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
-import { DEFAULT_TARGET_TASKS, type TargetTasks } from '../../../../src/schemas/taskSizing'
+import { DEFAULT_TARGET_SUBTASKS, type TargetSubtasks } from '../../../../src/schemas/subtaskSizing'
 import { cn } from '../../lib/cn'
-import { editTargetTasks, resetRawSlot, type RawConfigObject } from '../../model/settingsModel'
+import { editTargetSubtasks, resetRawSlot, type RawConfigObject } from '../../model/settingsModel'
 import { Button, StatusPill, Switch } from '../../ui'
 
-function TargetTasksInput({
+function TargetSubtasksInput({
   bound,
   label,
   target,
   onCommit
 }: {
-  bound: keyof TargetTasks
+  bound: keyof TargetSubtasks
   label: string
-  target: TargetTasks
-  onCommit: (next: TargetTasks) => void
+  target: TargetSubtasks
+  onCommit: (next: TargetSubtasks) => void
 }) {
   const saved = String(target[bound])
   const [text, setText] = useState(saved)
@@ -22,7 +22,7 @@ function TargetTasksInput({
   useEffect(() => setText(saved), [saved])
 
   const commit = () => {
-    const next = editTargetTasks(target, bound, text)
+    const next = editTargetSubtasks(target, bound, text)
     setText(next ? String(next[bound]) : saved)
     // Leaving an unchanged field must not create an override.
     if (next && (next.min !== target.min || next.max !== target.max)) onCommit(next)
@@ -41,7 +41,7 @@ function TargetTasksInput({
         onKeyDown={(e) => {
           if (e.key === 'Enter') commit()
         }}
-        aria-describedby="target-tasks-hint"
+        aria-describedby="target-subtasks-hint"
         className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-fg tabular-nums"
       />
     </label>
@@ -59,8 +59,8 @@ export function PlanningTab({
 }) {
   const agentIds = Object.keys(effective?.agents ?? {})
   const effPlan = effective?.planning ?? {}
-  const targetTasks: TargetTasks = { ...DEFAULT_TARGET_TASKS, ...effPlan.synthesis?.targetTasks }
-  const commitTargetTasks = (next: TargetTasks) => updateSlot('synthesis', { targetTasks: next })
+  const targetSubtasks: TargetSubtasks = { ...DEFAULT_TARGET_SUBTASKS, ...effPlan.synthesis?.targetSubtasks }
+  const commitTargetSubtasks = (next: TargetSubtasks) => updateSlot('synthesis', { targetSubtasks: next })
 
   const updateSlot = <K extends 'clarify' | 'proposals' | 'crossReview' | 'synthesis'>(
     slot: K,
@@ -321,21 +321,21 @@ export function PlanningTab({
 
         <div className="space-y-1.5">
           <div className="grid gap-3 sm:grid-cols-3">
-            <TargetTasksInput
+            <TargetSubtasksInput
               bound="min"
-              label="Minimum tasks per split"
-              target={targetTasks}
-              onCommit={commitTargetTasks}
+              label="Minimum subtasks per split"
+              target={targetSubtasks}
+              onCommit={commitTargetSubtasks}
             />
-            <TargetTasksInput
+            <TargetSubtasksInput
               bound="max"
-              label="Maximum tasks per split"
-              target={targetTasks}
-              onCommit={commitTargetTasks}
+              label="Maximum subtasks per split"
+              target={targetSubtasks}
+              onCommit={commitTargetSubtasks}
             />
           </div>
-          <p id="target-tasks-hint" className="text-fg-muted">
-            A soft target. A split may use fewer tasks, or more with a justification.
+          <p id="target-subtasks-hint" className="text-fg-muted">
+            A soft target. A split may use fewer subtasks, or more with a justification.
           </p>
         </div>
 

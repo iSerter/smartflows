@@ -1,4 +1,4 @@
-import type { TaskGraphArtifact, TaskNode } from '../../../schemas/artifacts'
+import type { TaskGraphArtifact, SubtaskNode } from '../../../schemas/artifacts'
 import type { RawImplementationConfig } from '../../../schemas/config'
 import type { MilestoneEvent } from '../contracts'
 import { writeImplementationRecord } from '../records'
@@ -6,8 +6,8 @@ import { runSchedule, type RunScheduleOptions } from '../scheduler'
 import { GRAPH, taskDir } from './landingFixture'
 import { pass, setupRunner } from './runnerFixture'
 
-const node = (id: string, wave: number, dependsOn: string[] = []): TaskNode => ({
-  ...GRAPH.tasks[0]!,
+const node = (id: string, wave: number, dependsOn: string[] = []): SubtaskNode => ({
+  ...GRAPH.subtasks[0]!,
   id,
   slug: id.toLowerCase(),
   title: `Task ${id}`,
@@ -16,10 +16,10 @@ const node = (id: string, wave: number, dependsOn: string[] = []): TaskNode => (
   ownedPaths: [`src/${id}.ts`]
 })
 
-/** One contract task, two parallel tasks, and one that needs both. */
+/** One contract subtask, two parallel subtasks, and one that needs both. */
 export const THREE_WAVES: TaskGraphArtifact = {
   ...GRAPH,
-  tasks: [
+  subtasks: [
     node('T01', 0),
     node('T02', 1, ['T01']),
     node('T03', 1, ['T01']),

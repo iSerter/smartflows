@@ -323,29 +323,28 @@ export function renderMasterReviewMarkdown(rev: MasterReviewArtifact): string {
   return lines.join('\n')
 }
 
-export function renderSplitTaskFiles(
+export function renderSubtaskFiles(
   graph: TaskGraphArtifact
 ): Array<{ relativePath: string; content: string }> {
-  const sorted = [...graph.tasks].sort((a, b) => a.wave - b.wave || a.id.localeCompare(b.id))
-  return sorted.map((task, idx) => {
-    const cleanSlug = task.slug.replace(/[^a-zA-Z0-9._-]/g, '-').toLowerCase()
-    const fileName = `${pad2(idx + 1)}-${cleanSlug}.md`
+  const sorted = [...graph.subtasks].sort((a, b) => a.wave - b.wave || a.id.localeCompare(b.id))
+  return sorted.map((subtask) => {
+    const cleanSlug = subtask.slug.replace(/[^a-zA-Z0-9._-]/g, '-').toLowerCase()
     const lines: string[] = [
-      `# ${task.id}: ${task.title}`,
+      `# ${subtask.id}: ${subtask.title}`,
       '',
-      `- **Wave:** ${task.wave}${task.isSharedContractWave0 ? ' _(Wave-0 Shared Contracts)_' : ''}`,
-      `- **Depends On:** ${task.dependsOn.length > 0 ? task.dependsOn.map((d) => `\`${d}\``).join(', ') : '_None_'}`,
-      `- **Owned Paths:** ${task.ownedPaths.map((p) => `\`${p}\``).join(', ')}`,
+      `- **Wave:** ${subtask.wave}${subtask.isSharedContractWave0 ? ' _(Wave-0 Shared Contracts)_' : ''}`,
+      `- **Depends On:** ${subtask.dependsOn.length > 0 ? subtask.dependsOn.map((d) => `\`${d}\``).join(', ') : '_None_'}`,
+      `- **Owned Paths:** ${subtask.ownedPaths.map((p) => `\`${p}\``).join(', ')}`,
       `- **Verification Commands:**`,
-      ...task.verifyCommands.map((cmd) => `  - \`${cmd}\``),
+      ...subtask.verifyCommands.map((cmd) => `  - \`${cmd}\``),
       '',
       '---',
       '',
-      task.specMarkdown.trim(),
+      subtask.specMarkdown.trim(),
       ''
     ]
     return {
-      relativePath: `tasks/${fileName}`,
+      relativePath: `subtasks/${subtask.id}-${cleanSlug}.md`,
       content: lines.join('\n')
     }
   })

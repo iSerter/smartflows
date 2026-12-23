@@ -13,7 +13,7 @@ import {
 import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../engine/workflows'
 import type { TaskGraphArtifact } from '../schemas/artifacts'
 import type { PresetName } from '../schemas/config'
-import { describeTaskSizing, formatTaskSizingNotice } from '../schemas/taskSizing'
+import { describeSubtaskSizing, formatSubtaskSizingNotice } from '../schemas/subtaskSizing'
 import { startSmartFlowsServer } from '../server/app'
 import {
   createCliContext,
@@ -69,13 +69,13 @@ function printLiveEvent(ev: SmartFlowsLiveEvent): void {
 }
 
 /** Prints nothing within target, or when an older server returns no graph or no target. */
-function printTaskSizing(
-  graph: Pick<TaskGraphArtifact, 'tasks' | 'sizing'> | undefined,
+function printSubtaskSizing(
+  graph: Pick<TaskGraphArtifact, 'subtasks' | 'sizing'> | undefined,
   slug: string,
   stream: NodeJS.WritableStream
 ): void {
-  const notice = graph && describeTaskSizing(graph)
-  if (notice) stream.write(`${formatTaskSizingNotice(notice, slug).join('\n')}\n`)
+  const notice = graph && describeSubtaskSizing(graph)
+  if (notice) stream.write(`${formatSubtaskSizingNotice(notice, slug).join('\n')}\n`)
 }
 
 async function confirmBatchIfRequired(
@@ -614,7 +614,7 @@ export async function runCli(argv = process.argv): Promise<void> {
         if (delegated.delegated) {
           console.log(JSON.stringify(delegated.data, null, 2))
           // stdout must stay valid JSON.
-          printTaskSizing(delegated.data?.splitGraph, slug, process.stderr)
+          printSubtaskSizing(delegated.data?.splitGraph, slug, process.stderr)
           return
         }
       }
@@ -629,15 +629,15 @@ export async function runCli(argv = process.argv): Promise<void> {
         `APPROVED '${slug}' on sha256=${res.approvedSha256.slice(0, 12)}${res.diffApproved ? ` (diff-approved against verified ${res.passesVerifiedOnSha256?.slice(0, 12)})` : ''}`
       )
       if (res.splitGraph) {
-        console.log(`Decomposed into ${res.splitGraph.tasks.length} task(s).`)
-        printTaskSizing(res.splitGraph, slug, process.stdout)
+        console.log(`Decomposed into ${res.splitGraph.subtasks.length} subtask(s).`)
+        printSubtaskSizing(res.splitGraph, slug, process.stdout)
       }
     })
 
   // ── smartflows split <slug> ─────────────────────────────────────────
   program
     .command('split <slug>')
-    .description('Decompose an APPROVED 02-master-plan.md into data/03-task-graph.json and tasks/NN-*.md')
+    .description('Decompose an APPROVED 02-master-plan.md into data/03-task-graph.json and subtasks/TNN-*.md')
     .option('--agent <id>', 'Override decomposer agent ID')
     .option('--no-include-working-tree', 'Exclude uncommitted working tree changes')
     .action(async (slug: string, opts) => {
@@ -658,7 +658,7 @@ export async function runCli(argv = process.argv): Promise<void> {
         if (delegated.delegated) {
           console.log(JSON.stringify(delegated.data, null, 2))
           // stdout must stay valid JSON.
-          printTaskSizing(delegated.data?.taskGraph, slug, process.stderr)
+          printSubtaskSizing(delegated.data?.taskGraph, slug, process.stderr)
           return
         }
       }
@@ -670,9 +670,9 @@ export async function runCli(argv = process.argv): Promise<void> {
         includeWorkingTree: opts.includeWorkingTree
       })
       console.log(
-        `Generated ${res.renderedFiles.length} task file(s): ${res.renderedFiles.join(', ')}`
+        `Generated ${res.renderedFiles.length} subtask file(s): ${res.renderedFiles.join(', ')}`
       )
-      printTaskSizing(res.taskGraph, slug, process.stdout)
+      printSubtaskSizing(res.taskGraph, slug, process.stdout)
     })
 
   // ── smartflows archive-proposal <slug> <proposalId> ─────────────

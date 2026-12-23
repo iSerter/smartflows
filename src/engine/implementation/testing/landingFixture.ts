@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, vi } from 'vitest'
-import type { TaskGraphArtifact, TaskNode } from '../../../schemas/artifacts'
+import type { TaskGraphArtifact, SubtaskNode } from '../../../schemas/artifacts'
 import { computeRepoId, sha256Text, writeJsonAtomic } from '../../utils'
 import type { LandingGates, LandingRequest, RunContext, WorkItem } from '../contracts'
 import { HardenedGit } from '../gitPlumbing'
@@ -51,7 +51,7 @@ export function installLandingFixture(): void {
   })
 }
 
-const task = (id: string): TaskNode => ({
+const task = (id: string): SubtaskNode => ({
   id,
   slug: id.toLowerCase(),
   title: `Task ${id}`,
@@ -69,7 +69,7 @@ export const GRAPH: TaskGraphArtifact = {
   decomposerAgentId: 'a',
   approvedMasterSha256: 'x',
   autoSerializedOverlaps: [],
-  tasks: [task('T01'), task('T02')]
+  subtasks: [task('T01'), task('T02')]
 }
 
 /** Writes an approved, split task as the planning engine leaves it. */
@@ -101,7 +101,7 @@ export function writeApprovedTask(): Pick<RunContext, 'graphSha256' | 'masterSha
       path: graphPath,
       sha256: graphSha256,
       approvedMasterSha256: masterSha256,
-      renderedTaskPaths: []
+      renderedSubtaskPaths: []
     }
   })
   return { graphSha256, masterSha256 }
@@ -152,7 +152,7 @@ export async function startRun(worktreeDir: string | null = null) {
   let builds = 0
   /** Records a build that changes `files` on top of `from`. */
   const build = async (id: string, files: Record<string, string>, from = tip()) => {
-    const node = GRAPH.tasks.find((t) => t.id === id)!
+    const node = GRAPH.subtasks.find((t) => t.id === id)!
     const baseTreeSha = await git.treeOf(from)
     const edits = Object.entries(files).map(([file, content]) => {
       const sha = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repo, input: content })

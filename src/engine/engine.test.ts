@@ -24,7 +24,7 @@ import {
   validateRequiredPlanHeadings,
   verifyFindingsLedger
 } from '../index'
-import { TaskGraphArtifactSchema, type TaskNode } from '../schemas/artifacts'
+import { TaskGraphArtifactSchema, type SubtaskNode } from '../schemas/artifacts'
 import { installLandingFixture, put, SLUG } from './implementation/testing/landingFixture'
 import { node, setupEngine } from './implementation/testing/fixtures'
 
@@ -718,11 +718,11 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
           nonBlockingNotes: []
         }
       },
-      // 13. Task DAG Split (`03-task-graph.json`) — intentionally places T02 and T03 in wave 1 with overlapping `src/server/**` ownedPaths to test auto-serialization!
+      // 13. Subtask DAG Split (`03-task-graph.json`) — intentionally places T02 and T03 in wave 1 with overlapping `src/server/**` ownedPaths to test auto-serialization!
       {
         match: { promptIncludes: 'Decompose the APPROVED Master Plan' },
         output: {
-          tasks: [
+          subtasks: [
             {
               id: 'T01',
               slug: 'shared-contracts',
@@ -831,7 +831,7 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
     )
     expect(afterHumanEdit.state.canApproveDirectly).toBe(true)
 
-    // Approve directly against diff & split into Task DAG!
+    // Approve directly against diff & split into Subtask DAG!
     const approved = await engine.runApprove({
       slug: '01-factory',
       approvedBy: 'human:iserter',
@@ -840,12 +840,12 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
     expect(approved.diffApproved).toBe(true)
     expect(approved.passesVerifiedOnSha256).toBe(masterRes.masterSha256)
     expect(approved.state.badge).toBe('SPLIT_COMPLETE')
-    expect(approved.splitGraph?.tasks).toHaveLength(3)
+    expect(approved.splitGraph?.subtasks).toHaveLength(3)
 
     // Verify overlapping `ownedPaths` (`src/server/**` vs `src/server/security.ts`) were auto-serialized into waves 1 -> 2!
     expect(approved.splitGraph?.autoSerializedOverlaps).toHaveLength(1)
-    const t02 = approved.splitGraph!.tasks.find((t) => t.id === 'T02')!
-    const t03 = approved.splitGraph!.tasks.find((t) => t.id === 'T03')!
+    const t02 = approved.splitGraph!.subtasks.find((t) => t.id === 'T02')!
+    const t03 = approved.splitGraph!.subtasks.find((t) => t.id === 'T03')!
     expect(t02.wave).toBe(1)
     expect(t03.wave).toBe(2)
     expect(t03.dependsOn).toContain('T02')
@@ -1058,19 +1058,19 @@ describe('split sizing', () => {
   installLandingFixture()
 
   const SPLIT = 'Decompose the APPROVED Master Plan'
-  const nodes = (count: number, wave = 1): TaskNode[] =>
+  const nodes = (count: number, wave = 1): SubtaskNode[] =>
     Array.from({ length: count }, (_, i) => node(`T${String(i + 1).padStart(2, '0')}`, wave))
 
-  async function split(outputs: object[], targetTasks?: { min: number; max: number }) {
+  async function split(outputs: object[], targetSubtasks?: { min: number; max: number }) {
     const t = await setupEngine({
       host: outputs.map((output, i) => ({ ...(i === 0 ? { match: { promptIncludes: SPLIT } } : {}), output }))
     })
-    if (targetTasks) {
+    if (targetSubtasks) {
       put(
         'smartflows.json',
         JSON.stringify({
           version: 1,
-          planning: { synthesis: { agent: 'claude-opus', decomposerAgent: 'claude-opus', targetTasks } }
+          planning: { synthesis: { agent: 'claude-opus', decomposerAgent: 'claude-opus', targetSubtasks } }
         })
       )
     }
@@ -1082,53 +1082,87 @@ describe('split sizing', () => {
 
   it('saves the target and the trimmed justification when over target', async () => {
     const t = await split(
-      [{ tasks: nodes(3), sizeJustification: '  Independent adapters.\n' }],
+      [{ subtasks: nodes(3), sizeJustification: '  Independent adapters.\n' }],
       { min: 1, max: 2 }
     )
-    expect(t.saved.sizing).toEqual({ targetTasks: { min: 1, max: 2 }, justification: 'Independent adapters.' })
-    expect(t.host.calls[0]!.prompt).toContain('Aim for 1–2 tasks')
-    expect(t.events).toContainEqual(expect.objectContaining({ reason: 'Split into 3 tasks (target 1–2)' }))
+    expect(t.saved.sizing).toEqual({ targetSubtasks: { min: 1, max: 2 }, justification: 'Independent adapters.' })
+    expect(t.host.calls[0]!.prompt).toContain('Aim for 1–2 subtasks')
+    expect(t.events).toContainEqual(expect.objectContaining({ reason: 'Split into 3 subtasks (target 1–2)' }))
   })
 
   it('accepts an over-target split without a justification in one agent call', async () => {
-    const t = await split([{ tasks: nodes(11), sizeJustification: ' ' }])
-    expect(t.saved.tasks).toHaveLength(11)
-    expect(t.saved.sizing).toEqual({ targetTasks: { min: 3, max: 10 } })
+    const t = await split([{ subtasks: nodes(11), sizeJustification: ' ' }])
+    expect(t.saved.subtasks).toHaveLength(11)
+    expect(t.saved.sizing).toEqual({ targetSubtasks: { min: 3, max: 10 } })
     expect(t.host.calls).toHaveLength(1)
   })
 
   it('recovers an omitted field through the repair attempt', async () => {
-    const t = await split([{ tasks: nodes(1) }, { tasks: nodes(1), sizeJustification: '' }])
-    expect(t.saved.tasks).toHaveLength(1)
+    const t = await split([{ subtasks: nodes(1) }, { subtasks: nodes(1), sizeJustification: '' }])
+    expect(t.saved.subtasks).toHaveLength(1)
     expect(t.host.calls).toHaveLength(2)
   })
 
   it('discards a justification within target', async () => {
-    const t = await split([{ tasks: nodes(10), sizeJustification: 'Not needed.' }])
-    expect(t.saved.sizing).toEqual({ targetTasks: { min: 3, max: 10 } })
-    expect(t.events).toContainEqual(expect.objectContaining({ reason: 'Split into 10 tasks' }))
+    const t = await split([{ subtasks: nodes(10), sizeJustification: 'Not needed.' }])
+    expect(t.saved.sizing).toEqual({ targetSubtasks: { min: 3, max: 10 } })
+    expect(t.events).toContainEqual(expect.objectContaining({ reason: 'Split into 10 subtasks' }))
   })
 
   it('adds no dependencies when the graph starts at Wave 1', async () => {
-    const t = await split([{ tasks: nodes(3), sizeJustification: '' }])
-    expect(t.saved.tasks.map((n: TaskNode) => [n.wave, n.dependsOn])).toEqual([[1, []], [1, []], [1, []]])
+    const t = await split([{ subtasks: nodes(3), sizeJustification: '' }])
+    expect(t.saved.subtasks.map((n: SubtaskNode) => [n.wave, n.dependsOn])).toEqual([[1, []], [1, []], [1, []]])
   })
 
-  it('accepts a single ordinary task in Wave 0', async () => {
-    const t = await split([{ tasks: nodes(1, 0), sizeJustification: '' }])
-    expect(t.saved.tasks[0]).toMatchObject({ wave: 0, isSharedContractWave0: false, dependsOn: [] })
+  it('accepts a single ordinary subtask in Wave 0', async () => {
+    const t = await split([{ subtasks: nodes(1, 0), sizeJustification: '' }])
+    expect(t.saved.subtasks[0]).toMatchObject({ wave: 0, isSharedContractWave0: false, dependsOn: [] })
   })
 
-  it('loads an older graph without adding a target', () => {
-    const older = {
+  it('names spec files by subtask ID, replaces old ones and leaves a nested tasks folder alone', async () => {
+    const t = await setupEngine({
+      host: [
+        { match: { promptIncludes: SPLIT }, output: { subtasks: [node('T02', 2, ['T09']), node('T09', 1)], sizeJustification: '' } }
+      ]
+    })
+    const old = path.join(t.taskDir, 'tasks/01-old.md')
+    const stale = path.join(t.taskDir, 'subtasks/T77-stale.md')
+    for (const file of [old, stale]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, 'old\n')
+    }
+    const { renderedFiles } = await t.engine.runSplit({ slug: SLUG })
+    // The list keeps wave order. The names carry the ID, not the position.
+    expect(renderedFiles.map((f) => path.basename(f).slice(0, 4))).toEqual(['T09-', 'T02-'])
+    for (const file of renderedFiles) {
+      const id = path.basename(file).slice(0, 3)
+      expect(file).toMatch(/^subtasks\//)
+      expect(fs.readFileSync(path.join(t.taskDir, file), 'utf-8')).toMatch(new RegExp(`^# ${id}: `))
+    }
+    expect(fs.existsSync(old)).toBe(true)
+    expect(fs.existsSync(stale)).toBe(false)
+  })
+
+  it.each(['T1', 'task-1', '../T01'])('rejects the subtask ID %s before writing files', async (id) => {
+    const output = { subtasks: [node(id, 1)], sizeJustification: '' }
+    const t = await setupEngine({ host: [{ output, repeat: true }] })
+    const listing = () => fs.readdirSync(t.taskDir, { recursive: true }).map(String).filter((f) => f.endsWith('.md')).sort()
+    const graphFile = path.join(t.taskDir, 'data/03-task-graph.json')
+    const before = [listing(), fs.existsSync(graphFile) && fs.readFileSync(graphFile, 'utf-8')]
+    await expect(t.engine.runSplit({ slug: SLUG })).rejects.toThrow()
+    expect([listing(), fs.existsSync(graphFile) && fs.readFileSync(graphFile, 'utf-8')]).toEqual(before)
+  })
+
+  it('loads a graph without a saved target as it is', () => {
+    const graph = {
       version: 1,
       generatedAt: '2026-01-01T00:00:00.000Z',
       decomposerAgentId: 'a',
       approvedMasterSha256: 'b',
       autoSerializedOverlaps: [],
-      tasks: nodes(21)
+      subtasks: nodes(21)
     }
-    expect(TaskGraphArtifactSchema.parse(older)).toEqual(older)
-    expect(TaskGraphArtifactSchema.parse(older)).not.toHaveProperty('sizing')
+    expect(TaskGraphArtifactSchema.parse(graph)).toEqual(graph)
+    expect(TaskGraphArtifactSchema.parse(graph)).not.toHaveProperty('sizing')
   })
 })

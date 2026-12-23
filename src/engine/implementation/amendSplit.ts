@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { TaskGraphArtifact, TaskNode } from '../../schemas/artifacts'
+import type { TaskGraphArtifact, SubtaskNode } from '../../schemas/artifacts'
 import type { AmendSplitPayload } from '../../schemas/implementation'
 import { validateAndNormalizeTaskGraph } from '../taskGraph'
 import { computeTaskSpecSha256 } from './hashing'
@@ -16,14 +16,14 @@ export interface AmendSplitSummary {
   changedIds: string[]
   addedIds: string[]
   removedIds: string[]
-  /** Landed and unchanged tasks. */
+  /** Landed and unchanged subtasks. */
   keptIds: string[]
-  /** Changed tasks whose spec hash differs, so their checkpoints no longer apply. */
+  /** Changed subtasks whose spec hash differs, so their checkpoints no longer apply. */
   staleCheckpointIds: string[]
 }
 
 export interface AmendSplitResult {
-  graph: Pick<TaskGraphArtifact, 'tasks' | 'autoSerializedOverlaps'>
+  graph: Pick<TaskGraphArtifact, 'subtasks' | 'autoSerializedOverlaps'>
   summary: AmendSplitSummary
 }
 
@@ -34,18 +34,18 @@ export interface AmendSplitResult {
  */
 export function applyAmendSplit(params: {
   currentGraph: TaskGraphArtifact
-  landedTaskIds: ReadonlySet<string>
+  landedSubtaskIds: ReadonlySet<string>
   payload: AmendSplitPayload
 }): AmendSplitResult {
-  const { currentGraph, landedTaskIds, payload } = params
-  const currentById = new Map(currentGraph.tasks.map((t) => [t.id, t]))
-  for (const id of landedTaskIds) {
+  const { currentGraph, landedSubtaskIds, payload } = params
+  const currentById = new Map(currentGraph.subtasks.map((t) => [t.id, t]))
+  for (const id of landedSubtaskIds) {
     if (!currentById.has(id)) {
-      throw new Error(`Landed task '${id}' is missing from the current task graph.`)
+      throw new Error(`Landed subtask '${id}' is missing from the current task graph.`)
     }
   }
 
-  const problems = findPayloadProblems(currentById, landedTaskIds, payload)
+  const problems = findPayloadProblems(currentById, landedSubtaskIds, payload)
   if (problems.length > 0) throw new AmendSplitError(problems)
 
   const changedById = new Map(
@@ -54,30 +54,30 @@ export function applyAmendSplit(params: {
       .map((t) => [t.id, t])
   )
   const removed = new Set(payload.removedIds)
-  const surviving = currentGraph.tasks.filter((t) => !removed.has(t.id))
+  const surviving = currentGraph.subtasks.filter((t) => !removed.has(t.id))
   const kept = surviving.filter((t) => !changedById.has(t.id))
   const merged = [...surviving.map((t) => changedById.get(t.id) ?? t), ...payload.added]
 
   let normalized: ReturnType<typeof validateAndNormalizeTaskGraph>
   try {
     normalized = validateAndNormalizeTaskGraph(structuredClone(merged), {
-      frozenTaskIds: landedTaskIds,
-      retainedTaskIds: new Set(kept.filter((t) => !landedTaskIds.has(t.id)).map((t) => t.id))
+      frozenSubtaskIds: landedSubtaskIds,
+      retainedSubtaskIds: new Set(kept.filter((t) => !landedSubtaskIds.has(t.id)).map((t) => t.id))
     })
   } catch (err) {
     throw new AmendSplitError([err instanceof Error ? err.message : String(err)])
   }
 
-  const finalById = new Map(normalized.tasks.map((t) => [t.id, t]))
+  const finalById = new Map(normalized.subtasks.map((t) => [t.id, t]))
   const priorOverlaps = currentGraph.autoSerializedOverlaps.filter(
     (o) =>
-      finalById.has(o.earlierTaskId) &&
-      finalById.get(o.laterTaskId)?.dependsOn.includes(o.earlierTaskId)
+      finalById.has(o.earlierSubtaskId) &&
+      finalById.get(o.laterSubtaskId)?.dependsOn.includes(o.earlierSubtaskId)
   )
 
   return {
     graph: {
-      tasks: normalized.tasks,
+      subtasks: normalized.subtasks,
       autoSerializedOverlaps: [
         ...structuredClone(priorOverlaps),
         ...normalized.autoSerializedOverlaps
@@ -96,8 +96,8 @@ export function applyAmendSplit(params: {
 }
 
 function findPayloadProblems(
-  currentById: ReadonlyMap<string, TaskNode>,
-  landedTaskIds: ReadonlySet<string>,
+  currentById: ReadonlyMap<string, SubtaskNode>,
+  landedSubtaskIds: ReadonlySet<string>,
   payload: AmendSplitPayload
 ): string[] {
   const problems: string[] = []
@@ -111,31 +111,31 @@ function findPayloadProblems(
 
   for (const [id, lists] of placements) {
     if (lists.length > 1) {
-      problems.push(`Task '${id}' is classified more than once (${lists.join(', ')}); list it exactly once.`)
+      problems.push(`Subtask '${id}' is classified more than once (${lists.join(', ')}); list it exactly once.`)
     }
     for (const list of new Set(lists)) {
       if (list === 'added') {
         if (currentById.has(id)) {
           problems.push(
-            `Added task '${id}' reuses the ID of ${landedTaskIds.has(id) ? 'a landed' : 'an existing'} task; give new work an unused ID.`
+            `Added subtask '${id}' reuses the ID of ${landedSubtaskIds.has(id) ? 'a landed' : 'an existing'} subtask; give new work an unused ID.`
           )
         }
       } else if (!currentById.has(id)) {
         problems.push(
-          `Task '${id}' in ${list} does not exist in the current graph${list === 'changed' ? "; put new tasks in 'added'" : ''}.`
+          `Subtask '${id}' in ${list} does not exist in the current graph${list === 'changed' ? "; put new subtasks in 'added'" : ''}.`
         )
-      } else if (landedTaskIds.has(id) && list !== 'unchangedIds') {
+      } else if (landedSubtaskIds.has(id) && list !== 'unchangedIds') {
         problems.push(
-          `Task '${id}' has already landed and cannot appear in ${list}; add a follow-up task with a new ID instead.`
+          `Subtask '${id}' has already landed and cannot appear in ${list}; add a follow-up subtask with a new ID instead.`
         )
       }
     }
   }
 
   for (const id of currentById.keys()) {
-    if (!landedTaskIds.has(id) && !placements.has(id)) {
+    if (!landedSubtaskIds.has(id) && !placements.has(id)) {
       problems.push(
-        `Unlanded task '${id}' is not classified; list it in changed, removedIds or unchangedIds.`
+        `Unlanded subtask '${id}' is not classified; list it in changed, removedIds or unchangedIds.`
       )
     }
   }
@@ -152,10 +152,10 @@ function findPayloadProblems(
     for (const dep of new Set(t.dependsOn)) {
       if (removed.has(dep)) {
         problems.push(
-          `Removed task '${dep}' is still needed by '${t.id}'; keep '${dep}' or list '${t.id}' in changed without that dependency.`
+          `Removed subtask '${dep}' is still needed by '${t.id}'; keep '${dep}' or list '${t.id}' in changed without that dependency.`
         )
       } else if (!knownIds.has(dep)) {
-        problems.push(`Task '${t.id}' depends on unknown task '${dep}'.`)
+        problems.push(`Subtask '${t.id}' depends on unknown subtask '${dep}'.`)
       }
     }
   }

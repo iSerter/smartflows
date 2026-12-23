@@ -19,7 +19,7 @@ describe('requireApprovedGraph', () => {
   it('returns the graph with the hashes everything is bound to', () => {
     const hashes = writeApprovedTask()
     // The shared fixture does not bind its graph to a plan.
-    expect(requireApprovedGraph(taskDir, config)).toMatchObject({ ...hashes, graph: { tasks: GRAPH.tasks } })
+    expect(requireApprovedGraph(taskDir, config)).toMatchObject({ ...hashes, graph: { subtasks: GRAPH.subtasks } })
   })
 
   it('names the setting when implementation is off', () => {
@@ -49,7 +49,7 @@ describe('runPreflight', () => {
   const run = async (over: Partial<PreflightInput> = {}) => {
     const git = await HardenedGit.open(repo)
     return runPreflight({
-      git, config, graph: GRAPH, tasks: GRAPH.tasks,
+      git, config, graph: GRAPH, tasks: GRAPH.subtasks,
       sandbox: { select: async () => ready },
       detect: { build: async () => ({}), review: async () => ({}) },
       tipSha: sh(['rev-parse', 'HEAD']),

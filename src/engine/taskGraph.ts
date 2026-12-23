@@ -1,4 +1,4 @@
-import type { TaskGraphArtifact, TaskNode } from '../schemas/artifacts'
+import type { TaskGraphArtifact, SubtaskNode } from '../schemas/artifacts'
 
 function normalizePathPrefix(pattern: string): string {
   return pattern
@@ -50,45 +50,45 @@ export function findOverlappingPaths(aPaths: string[], bPaths: string[]): string
 type AutoSerializedOverlaps = TaskGraphArtifact['autoSerializedOverlaps']
 
 export interface TaskGraphNormalizeOptions {
-  /** Landed tasks: returned unchanged. A non-empty set selects amend-mode placement. */
-  frozenTaskIds?: ReadonlySet<string>
+  /** Landed subtasks: returned unchanged. A non-empty set selects amend-mode placement. */
+  frozenSubtaskIds?: ReadonlySet<string>
   /**
-   * Unlanded tasks the amend did not touch. They keep their wave, even inside a partly
-   * landed one, unless a dependency forces them later. Used only with `frozenTaskIds`.
+   * Unlanded subtasks the amend did not touch. They keep their wave, even inside a partly
+   * landed one, unless a dependency forces them later. Used only with `frozenSubtaskIds`.
    */
-  retainedTaskIds?: ReadonlySet<string>
+  retainedSubtaskIds?: ReadonlySet<string>
 }
 
 /**
  * Validates acyclic dependencies, Wave-0 contract ordering, and automatically
- * serializes any tasks scheduled in parallel whose `ownedPaths` overlap (§3.1 step 5).
+ * serializes any subtasks scheduled in parallel whose `ownedPaths` overlap (§3.1 step 5).
  */
 export function validateAndNormalizeTaskGraph(
-  rawTasks: TaskNode[],
+  rawSubtasks: SubtaskNode[],
   opts?: TaskGraphNormalizeOptions
 ): {
-  tasks: TaskNode[]
+  subtasks: SubtaskNode[]
   autoSerializedOverlaps: AutoSerializedOverlaps
 } {
-  if (rawTasks.length === 0) {
-    throw new Error('Task graph must contain at least one task.')
+  if (rawSubtasks.length === 0) {
+    throw new Error('Task graph must contain at least one subtask.')
   }
-  if (opts?.frozenTaskIds && opts.frozenTaskIds.size > 0) {
-    return normalizeAroundFrozen(rawTasks, opts.frozenTaskIds, opts.retainedTaskIds ?? new Set())
+  if (opts?.frozenSubtaskIds && opts.frozenSubtaskIds.size > 0) {
+    return normalizeAroundFrozen(rawSubtasks, opts.frozenSubtaskIds, opts.retainedSubtaskIds ?? new Set())
   }
 
-  const tasks: TaskNode[] = rawTasks.map((t) => ({
+  const subtasks: SubtaskNode[] = rawSubtasks.map((t) => ({
     ...t,
     dependsOn: [...new Set(t.dependsOn.filter((d) => d !== t.id))]
   }))
 
-  const byId = indexTasksOrThrow(tasks)
+  const byId = indexSubtasksOrThrow(subtasks)
 
-  // Ensure all non-Wave-0 tasks depend on Wave-0 shared contract tasks if any exist
-  const wave0ContractIds = tasks.filter((t) => t.isSharedContractWave0 || t.wave === 0).map((t) => t.id)
+  // Ensure all non-Wave-0 subtasks depend on Wave-0 shared contract subtasks if any exist
+  const wave0ContractIds = subtasks.filter((t) => t.isSharedContractWave0 || t.wave === 0).map((t) => t.id)
   if (wave0ContractIds.length > 0) {
     const wave0Set = new Set(wave0ContractIds)
-    for (const t of tasks) {
+    for (const t of subtasks) {
       if (wave0Set.has(t.id)) {
         t.wave = 0
         continue
@@ -102,10 +102,10 @@ export function validateAndNormalizeTaskGraph(
   }
 
   // Cycle check + initial topological wave assignment
-  const topoOrder = topologicalSortOrThrow(tasks, byId)
+  const topoOrder = topologicalSortOrThrow(subtasks, byId)
   recomputeWaves(topoOrder, byId)
 
-  return serializeOverlaps(tasks, byId, topoOrder, recomputeWaves)
+  return serializeOverlaps(subtasks, byId, topoOrder, recomputeWaves)
 }
 
 /**
@@ -113,38 +113,38 @@ export function validateAndNormalizeTaskGraph(
  * and overlap with them needs no serialization.
  */
 function normalizeAroundFrozen(
-  rawTasks: TaskNode[],
+  rawSubtasks: SubtaskNode[],
   frozenIds: ReadonlySet<string>,
   retainedIds: ReadonlySet<string>
 ): ReturnType<typeof validateAndNormalizeTaskGraph> {
-  const isFrozen = (t: TaskNode) => frozenIds.has(t.id)
-  const isRetained = (t: TaskNode) => retainedIds.has(t.id)
+  const isFrozen = (t: SubtaskNode) => frozenIds.has(t.id)
+  const isRetained = (t: SubtaskNode) => retainedIds.has(t.id)
 
-  const tasks: TaskNode[] = rawTasks.map((t) =>
+  const subtasks: SubtaskNode[] = rawSubtasks.map((t) =>
     isFrozen(t) ? { ...t } : { ...t, dependsOn: [...new Set(t.dependsOn.filter((d) => d !== t.id))] }
   )
-  const byId = indexTasksOrThrow(tasks)
+  const byId = indexSubtasksOrThrow(subtasks)
 
   for (const id of frozenIds) {
     const node = byId.get(id)
-    if (!node) throw new Error(`Landed task '${id}' is missing from the task graph.`)
+    if (!node) throw new Error(`Landed subtask '${id}' is missing from the task graph.`)
     const unlanded = node.dependsOn.find((dep) => !frozenIds.has(dep))
     if (unlanded) {
-      throw new Error(`Landed task '${id}' cannot depend on unlanded task '${unlanded}'.`)
+      throw new Error(`Landed subtask '${id}' cannot depend on unlanded subtask '${unlanded}'.`)
     }
   }
-  topologicalSortOrThrow(tasks, byId)
+  topologicalSortOrThrow(subtasks, byId)
 
-  const unlandedTasks = tasks.filter((t) => !isFrozen(t))
-  const firstNewWave = Math.max(...tasks.filter(isFrozen).map((t) => t.wave)) + 1
-  for (const t of unlandedTasks) {
+  const unlandedSubtasks = subtasks.filter((t) => !isFrozen(t))
+  const firstNewWave = Math.max(...subtasks.filter(isFrozen).map((t) => t.wave)) + 1
+  for (const t of unlandedSubtasks) {
     if (isRetained(t)) continue
     t.wave = t.isSharedContractWave0 ? firstNewWave : Math.max(t.wave, firstNewWave)
   }
 
-  const contracts = unlandedTasks.filter((t) => t.isSharedContractWave0)
+  const contracts = unlandedSubtasks.filter((t) => t.isSharedContractWave0)
   for (const contract of contracts) {
-    for (const t of unlandedTasks) {
+    for (const t of unlandedSubtasks) {
       if (t.isSharedContractWave0 || t.dependsOn.includes(contract.id)) continue
       if (isRetained(t) && t.wave < contract.wave) continue
       // The contract may itself build on `t`; an edge back would be a cycle of our making.
@@ -153,38 +153,38 @@ function normalizeAroundFrozen(
     }
   }
 
-  const recompute = (order: TaskNode[]): void => {
+  const recompute = (order: SubtaskNode[]): void => {
     for (const t of order) {
       if (isFrozen(t)) continue
       for (const dep of t.dependsOn) t.wave = Math.max(t.wave, byId.get(dep)!.wave + 1)
     }
   }
-  const topoOrder = topologicalSortOrThrow(tasks, byId)
+  const topoOrder = topologicalSortOrThrow(subtasks, byId)
   recompute(topoOrder)
 
-  return serializeOverlaps(tasks, byId, topoOrder, recompute, frozenIds, retainedIds)
+  return serializeOverlaps(subtasks, byId, topoOrder, recompute, frozenIds, retainedIds)
 }
 
-function indexTasksOrThrow(tasks: TaskNode[]): Map<string, TaskNode> {
-  const byId = new Map<string, TaskNode>()
-  for (const t of tasks) {
+function indexSubtasksOrThrow(subtasks: SubtaskNode[]): Map<string, SubtaskNode> {
+  const byId = new Map<string, SubtaskNode>()
+  for (const t of subtasks) {
     if (byId.has(t.id)) {
-      throw new Error(`Duplicate task ID '${t.id}' in task graph.`)
+      throw new Error(`Duplicate subtask ID '${t.id}' in task graph.`)
     }
     byId.set(t.id, t)
   }
 
-  for (const t of tasks) {
+  for (const t of subtasks) {
     for (const dep of t.dependsOn) {
       if (!byId.has(dep)) {
-        throw new Error(`Task '${t.id}' dependsOn unknown task '${dep}'.`)
+        throw new Error(`Subtask '${t.id}' dependsOn unknown subtask '${dep}'.`)
       }
     }
   }
   return byId
 }
 
-function dependsTransitively(from: TaskNode, targetId: string, byId: Map<string, TaskNode>): boolean {
+function dependsTransitively(from: SubtaskNode, targetId: string, byId: Map<string, SubtaskNode>): boolean {
   const seen = new Set<string>()
   const pending = [...from.dependsOn]
   while (pending.length > 0) {
@@ -197,25 +197,25 @@ function dependsTransitively(from: TaskNode, targetId: string, byId: Map<string,
   return false
 }
 
-/** Auto-serializes tasks in the same wave that declare overlapping `ownedPaths`. */
+/** Auto-serializes subtasks in the same wave that declare overlapping `ownedPaths`. */
 function serializeOverlaps(
-  tasks: TaskNode[],
-  byId: Map<string, TaskNode>,
-  initialOrder: TaskNode[],
-  recompute: (order: TaskNode[], byId: Map<string, TaskNode>) => void,
+  subtasks: SubtaskNode[],
+  byId: Map<string, SubtaskNode>,
+  initialOrder: SubtaskNode[],
+  recompute: (order: SubtaskNode[], byId: Map<string, SubtaskNode>) => void,
   frozenIds: ReadonlySet<string> = new Set(),
   retainedIds: ReadonlySet<string> = new Set()
-): { tasks: TaskNode[]; autoSerializedOverlaps: AutoSerializedOverlaps } {
+): { subtasks: SubtaskNode[]; autoSerializedOverlaps: AutoSerializedOverlaps } {
   let topoOrder = initialOrder
   const autoSerializedOverlaps: AutoSerializedOverlaps = []
-  // Untouched tasks go first, so an amend moves the new work rather than the old.
-  const rank = (t: TaskNode) => (retainedIds.has(t.id) ? 0 : 1)
+  // Untouched subtasks go first, so an amend moves the new work rather than the old.
+  const rank = (t: SubtaskNode) => (retainedIds.has(t.id) ? 0 : 1)
   let changed = true
   let guard = 0
-  while (changed && guard < tasks.length * tasks.length + 5) {
+  while (changed && guard < subtasks.length * subtasks.length + 5) {
     changed = false
     guard += 1
-    const byWave = new Map<number, TaskNode[]>()
+    const byWave = new Map<number, SubtaskNode[]>()
     for (const t of topoOrder) {
       if (frozenIds.has(t.id)) continue
       const list = byWave.get(t.wave) ?? []
@@ -223,22 +223,22 @@ function serializeOverlaps(
       byWave.set(t.wave, list)
     }
 
-    for (const [, waveTasks] of [...byWave.entries()].sort((a, b) => a[0] - b[0])) {
-      if (waveTasks.length < 2) continue
-      waveTasks.sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))
-      for (let i = 0; i < waveTasks.length; i++) {
-        for (let j = i + 1; j < waveTasks.length; j++) {
-          const earlier = waveTasks[i]!
-          const later = waveTasks[j]!
+    for (const [, waveSubtasks] of [...byWave.entries()].sort((a, b) => a[0] - b[0])) {
+      if (waveSubtasks.length < 2) continue
+      waveSubtasks.sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))
+      for (let i = 0; i < waveSubtasks.length; i++) {
+        for (let j = i + 1; j < waveSubtasks.length; j++) {
+          const earlier = waveSubtasks[i]!
+          const later = waveSubtasks[j]!
           const overlaps = findOverlappingPaths(earlier.ownedPaths, later.ownedPaths)
           if (overlaps.length > 0 && !later.dependsOn.includes(earlier.id)) {
             later.dependsOn.push(earlier.id)
             autoSerializedOverlaps.push({
-              earlierTaskId: earlier.id,
-              laterTaskId: later.id,
+              earlierSubtaskId: earlier.id,
+              laterSubtaskId: later.id,
               overlappingPaths: overlaps
             })
-            topoOrder = topologicalSortOrThrow(tasks, byId)
+            topoOrder = topologicalSortOrThrow(subtasks, byId)
             recompute(topoOrder, byId)
             changed = true
             break
@@ -250,19 +250,19 @@ function serializeOverlaps(
     }
   }
 
-  const finalTasks = topoOrder.sort((a, b) => a.wave - b.wave || a.id.localeCompare(b.id))
+  const finalSubtasks = topoOrder.sort((a, b) => a.wave - b.wave || a.id.localeCompare(b.id))
   return {
-    tasks: finalTasks,
+    subtasks: finalSubtasks,
     autoSerializedOverlaps
   }
 }
 
 function topologicalSortOrThrow(
-  tasks: TaskNode[],
-  byId: Map<string, TaskNode>
-): TaskNode[] {
+  subtasks: SubtaskNode[],
+  byId: Map<string, SubtaskNode>
+): SubtaskNode[] {
   const state = new Map<string, 'visiting' | 'visited'>()
-  const ordered: TaskNode[] = []
+  const ordered: SubtaskNode[] = []
 
   const visit = (id: string, stack: string[]): void => {
     const st = state.get(id)
@@ -279,14 +279,14 @@ function topologicalSortOrThrow(
     ordered.push(node)
   }
 
-  for (const t of tasks) {
+  for (const t of subtasks) {
     visit(t.id, [])
   }
 
   return ordered
 }
 
-function recomputeWaves(topoOrder: TaskNode[], byId: Map<string, TaskNode>): void {
+function recomputeWaves(topoOrder: SubtaskNode[], byId: Map<string, SubtaskNode>): void {
   const hasWave0 = topoOrder.some((t) => t.isSharedContractWave0 || t.wave === 0)
   for (const node of topoOrder) {
     if (node.dependsOn.length === 0) {

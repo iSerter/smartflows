@@ -1,19 +1,19 @@
 import fs from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_TARGET_TASKS, describeTaskSizing, formatTaskSizingNotice } from './taskSizing'
+import { DEFAULT_TARGET_SUBTASKS, describeSubtaskSizing, formatSubtaskSizingNotice } from './subtaskSizing'
 
 const graph = (count: number, justification?: string) => ({
-  tasks: Array.from({ length: count }, () => ({})),
-  sizing: { targetTasks: { ...DEFAULT_TARGET_TASKS }, justification }
+  subtasks: Array.from({ length: count }, () => ({})),
+  sizing: { targetSubtasks: { ...DEFAULT_TARGET_SUBTASKS }, justification }
 })
 const lines = (count: number, justification?: string) =>
-  formatTaskSizingNotice(describeTaskSizing(graph(count, justification))!, '01-x')
+  formatSubtaskSizingNotice(describeSubtaskSizing(graph(count, justification))!, '01-x')
 
-describe('task sizing', () => {
+describe('subtask sizing', () => {
   it('gives a notice only above the target', () => {
-    for (const count of [1, 2, 3, 10]) expect(describeTaskSizing(graph(count))).toBeNull()
-    expect(describeTaskSizing(graph(11, ' Why. '))).toEqual({
-      taskCount: 11,
+    for (const count of [1, 2, 3, 10]) expect(describeSubtaskSizing(graph(count))).toBeNull()
+    expect(describeSubtaskSizing(graph(11, ' Why. '))).toEqual({
+      subtaskCount: 11,
       target: { min: 3, max: 10 },
       justification: 'Why.',
       suggestMilestones: false
@@ -21,17 +21,17 @@ describe('task sizing', () => {
   })
 
   it('suggests milestones above twice the maximum', () => {
-    expect(describeTaskSizing(graph(20))!.suggestMilestones).toBe(false)
-    expect(describeTaskSizing(graph(21))!.suggestMilestones).toBe(true)
+    expect(describeSubtaskSizing(graph(20))!.suggestMilestones).toBe(false)
+    expect(describeSubtaskSizing(graph(21))!.suggestMilestones).toBe(true)
   })
 
   it('gives no notice for a graph without a saved target', () => {
-    expect(describeTaskSizing({ tasks: graph(37).tasks })).toBeNull()
+    expect(describeSubtaskSizing({ subtasks: graph(37).subtasks })).toBeNull()
   })
 
   it('formats the notice', () => {
     expect(lines(14, 'Independent adapters.')).toEqual([
-      '14 tasks, above the target of 3–10.',
+      '14 subtasks, above the target of 3–10.',
       'Reason: Independent adapters.',
       'Accept this result, or run `smartflows split 01-x` again.'
     ])
@@ -39,7 +39,7 @@ describe('task sizing', () => {
   })
 
   it('reports a missing or blank justification', () => {
-    expect(describeTaskSizing(graph(11, '  '))!.justification).toBeNull()
+    expect(describeSubtaskSizing(graph(11, '  '))!.justification).toBeNull()
     for (const text of [undefined, ' ', '\u001b[31m\u001b[0m', '\u0007']) {
       expect(lines(11, text)[1]).toBe('No justification was given.')
     }
@@ -51,7 +51,7 @@ describe('task sizing', () => {
   })
 
   it('has no imports, so the browser bundle stays free of Zod', () => {
-    const source = fs.readFileSync(new URL('./taskSizing.ts', import.meta.url), 'utf-8')
+    const source = fs.readFileSync(new URL('./subtaskSizing.ts', import.meta.url), 'utf-8')
     expect(source).not.toMatch(/^\s*(?:import\b|export\b[^\n]*\bfrom\b)|\b(?:import|require)\s*\(/m)
   })
 })

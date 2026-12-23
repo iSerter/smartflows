@@ -191,7 +191,7 @@ describe('taskPresentation & deriveNextAction', () => {
     expect(verifiedWithStale.secondaryChips.some((c) => c.id === 'stale-brief')).toBe(true)
 
     const approvedCanSplit = deriveNextAction(makeState({ badge: 'APPROVED', canSplit: true }))
-    expect(approvedCanSplit.action).toBe('split-into-tasks')
+    expect(approvedCanSplit.action).toBe('split-into-subtasks')
 
     const stages = deriveLifecycleStages(makeState({ badge: 'SPLIT_COMPLETE' }))
     expect(stages.every((s) => s.status === 'done')).toBe(true)
@@ -275,7 +275,7 @@ describe('taskPresentation & deriveNextAction', () => {
   })
 
   it('offers a build after the split only when implementation is enabled', () => {
-    expect(deriveNextAction(makeState({ badge: 'SPLIT_COMPLETE' })).action).toBe('view-task-dag')
+    expect(deriveNextAction(makeState({ badge: 'SPLIT_COMPLETE' })).action).toBe('view-subtask-dag')
     expect(
       deriveNextAction(makeState({ badge: 'SPLIT_COMPLETE', canImplement: true })).action
     ).toBe('start-implementation')

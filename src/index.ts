@@ -1,6 +1,6 @@
 export * from './schemas/config'
 export * from './schemas/githubSafety'
-export * from './schemas/taskSizing'
+export * from './schemas/subtaskSizing'
 export * from './schemas/presets'
 export * from './schemas/findings'
 export * from './schemas/artifacts'

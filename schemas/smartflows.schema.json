@@ -99,9 +99,9 @@
             "decomposerAgent": { "type": "string" },
             "allowAutoApproveForSplit": { "type": "boolean", "default": false },
             "maxAutoRevisionsPerInvocation": { "type": "integer", "minimum": 0 },
-            "targetTasks": {
+            "targetSubtasks": {
               "type": "object",
-              "description": "Soft number of tasks to aim for in a split. min must not exceed max.",
+              "description": "Soft number of subtasks to aim for in a split. min must not exceed max.",
               "required": ["min", "max"],
               "properties": {
                 "min": { "type": "integer", "minimum": 1 },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { FullTaskDetail } from '../api'
-import { buildDocCatalog } from './docCatalog'
+import { buildDocCatalog, findSubtaskSpecKey } from './docCatalog'
 
 function makeDetail(): FullTaskDetail {
   return {
@@ -68,7 +68,7 @@ function makeDetail(): FullTaskDetail {
         { revision: 1, sha256: 'sha1', author: 'agent', agentId: 'claude-opus', markdown: '# Master v1' },
         { revision: 2, sha256: 'sha2', author: 'human', markdown: '# Master v2' }
       ],
-      splitTasks: [{ path: 'tasks/01-shared.md', markdown: '# T01' }]
+      subtasks: [{ path: 'subtasks/T01-shared.md', markdown: '# T01' }]
     },
     records: {
       findingsLedger: null,
@@ -76,7 +76,7 @@ function makeDetail(): FullTaskDetail {
       notes: null,
       clarifications: null,
       context: null,
-      taskGraph: { tasks: [{ id: 'T01', wave: 0 }] }
+      taskGraph: { subtasks: [{ id: 'T01', wave: 0 }] }
     }
   }
 }
@@ -103,8 +103,23 @@ describe('buildDocCatalog', () => {
   it('calls the task view a Wave Board once the task can be built', () => {
     const detail = makeDetail()
     const label = () => buildDocCatalog(detail).byKey.get('dag')!.label
-    expect(label()).toBe('Task DAG')
+    expect(label()).toBe('Subtask DAG')
     detail.state.implementation = {} as NonNullable<typeof detail.state.implementation>
     expect(label()).toBe('Wave Board')
+  })
+})
+
+describe('findSubtaskSpecKey', () => {
+  const paths = ['subtasks/T01-api-routes.md', 'subtasks/T02-api.md', 'subtasks/T100-api.md']
+
+  it('matches the exact ID, whatever the slugs look like', () => {
+    expect(findSubtaskSpecKey(paths, 'T02')).toBe('subtask:subtasks/T02-api.md')
+    expect(findSubtaskSpecKey(paths, 'T01')).toBe('subtask:subtasks/T01-api-routes.md')
+    expect(findSubtaskSpecKey(paths, 'T100')).toBe('subtask:subtasks/T100-api.md')
+  })
+
+  it('returns null for a subtask without a file', () => {
+    expect(findSubtaskSpecKey(paths, 'T10')).toBeNull()
+    expect(findSubtaskSpecKey([], 'T01')).toBeNull()
   })
 })

@@ -188,6 +188,7 @@ describe('gitPolicy commit core and worktree rebase detection', () => {
       ['01-plan-proposal-01.md', true],
       ['01-plan-proposal-01-review-01.md', true],
       ['data/01-plan-proposal-01-review-01.json', true],
+      ['subtasks/T01-x.md', false],
       ['02-master-plan.md', false],
       ['02-findings-ledger.md', false],
       ['data/02-findings-ledger.json', false]

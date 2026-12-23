@@ -6,7 +6,7 @@ import type { SandboxSelection } from '../../sandbox/select'
 import {
   TaskGraphArtifactSchema,
   type TaskGraphArtifact,
-  type TaskNode
+  type SubtaskNode
 } from '../../schemas/artifacts'
 import type { EffectiveSmartFlowsConfig, SandboxBackend } from '../../schemas/config'
 import { loadManifest } from '../locks'
@@ -88,7 +88,7 @@ export interface PreflightInput {
   config: EffectiveSmartFlowsConfig
   graph: TaskGraphArtifact
   /** Work of this run. Only these need a builder and reviewers. */
-  tasks: TaskNode[]
+  tasks: SubtaskNode[]
   sandbox: Pick<SandboxRegistry, 'select'>
   /** The explicit `--sandbox` flag. */
   sandboxOverride?: SandboxBackend
@@ -203,7 +203,7 @@ async function collectRepositoryWarnings(input: PreflightInput): Promise<string[
 /** Changes in the checkout that no builder will see, although one of `tasks` owns the file. */
 export async function findUncommittedOwnedPaths(
   git: HardenedGit,
-  tasks: Array<Pick<TaskNode, 'ownedPaths'>>
+  tasks: Array<Pick<SubtaskNode, 'ownedPaths'>>
 ): Promise<string[]> {
   // A linked worktree has its own index and HEAD.
   const dotGit = path.join(git.repoRoot, '.git')

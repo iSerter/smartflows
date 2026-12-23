@@ -49,8 +49,8 @@ describe('crash recovery', () => {
     const run = await startRun()
     const req = (await run.build('T01', { 'src/b.ts': 'b\n' }))(passingGates())
     await expect(run.lander(crashAt('branch-updated')).land(req)).rejects.toThrow('crash')
-    const [t1, t2] = GRAPH.tasks
-    const graph = { ...GRAPH, tasks: [{ ...t1!, title: 'Changed' }, t2!] }
+    const [t1, t2] = GRAPH.subtasks
+    const graph = { ...GRAPH, subtasks: [{ ...t1!, title: 'Changed' }, t2!] }
     const changed = await recoverLandings({ ...run.landerOptions, slug: SLUG, graph })
     expect(changed).toMatchObject({ recovered: [], warnings: [expect.stringContaining('T01')] })
 

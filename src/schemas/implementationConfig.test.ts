@@ -25,7 +25,7 @@ const synthesis = (rounds: number) => ({
   decomposerAgent: 'claude-opus',
   allowAutoApproveForSplit: false,
   maxAutoRevisionsPerInvocation: rounds,
-  targetTasks: { min: 3, max: 10 }
+  targetSubtasks: { min: 3, max: 10 }
 })
 const standardReview = {
   reviewsPerProposal: 1,
@@ -67,11 +67,11 @@ describe('implementation config', () => {
 
   it('defaults the soft task target and validates its range', () => {
     const slot = { agent: 'claude-opus', decomposerAgent: 'claude-opus' }
-    const config = (targetTasks?: unknown) => ({
+    const config = (targetSubtasks?: unknown) => ({
       version: 1,
-      planning: { synthesis: { ...slot, ...(targetTasks === undefined ? {} : { targetTasks }) } }
+      planning: { synthesis: { ...slot, ...(targetSubtasks === undefined ? {} : { targetSubtasks }) } }
     })
-    const target = (raw: object) => resolveEffectiveConfig(raw).planning.synthesis.targetTasks
+    const target = (raw: object) => resolveEffectiveConfig(raw).planning.synthesis.targetSubtasks
     expect(target({ version: 1 })).toEqual({ min: 3, max: 10 })
     expect(target(config())).toEqual({ min: 3, max: 10 })
     expect(target(config({ min: 2, max: 5 }))).toEqual({ min: 2, max: 5 })
@@ -82,11 +82,11 @@ describe('implementation config', () => {
       expect(parse(bad).success, JSON.stringify(bad)).toBe(false)
     }
     expect(parse({ min: 8, max: 4 }).error?.issues.map((i) => i.path)).toEqual([
-      ['planning', 'synthesis', 'targetTasks', 'max']
+      ['planning', 'synthesis', 'targetSubtasks', 'max']
     ])
 
     const root = JSON.parse(fs.readFileSync(schemaPath, 'utf-8'))
-    expect(root.properties.planning.properties.synthesis.properties.targetTasks).toMatchObject({
+    expect(root.properties.planning.properties.synthesis.properties.targetSubtasks).toMatchObject({
       required: ['min', 'max'],
       additionalProperties: false,
       default: { min: 3, max: 10 }
@@ -224,7 +224,7 @@ describe('implementation config', () => {
     }
     compare(RawSmartFlowsConfigSchema, root, 'config')
     expect(compared).toContain('config.agents{}')
-    expect(compared).toContain('config.planning.synthesis.targetTasks')
+    expect(compared).toContain('config.planning.synthesis.targetSubtasks')
     expect(compared).toHaveLength(22)
     expect(EffectiveSmartFlowsConfigSchema._def.unknownKeys).toBe('strict')
   })

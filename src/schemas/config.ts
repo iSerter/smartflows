@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { DEFAULT_TARGET_TASKS } from './taskSizing'
+import { DEFAULT_TARGET_SUBTASKS } from './subtaskSizing'
 
 export const CliProviderIdSchema = z.enum([
   'claude-code',
@@ -139,8 +139,8 @@ export const CrossReviewSlotSchema = z.object({
   rubric: z.string().min(1).default('builtin:cross-review')
 }).strict()
 
-/** Soft number of tasks to aim for in a split. Exceeding it never fails anything. */
-export const TargetTasksSchema = z
+/** Soft number of subtasks to aim for in a split. Exceeding it never fails anything. */
+export const TargetSubtasksSchema = z
   .object({
     min: z.number().int().min(1),
     max: z.number().int().min(1)
@@ -156,7 +156,7 @@ export const SynthesisSlotSchema = z.object({
   decomposerAgent: z.string().min(1),
   allowAutoApproveForSplit: z.boolean().default(false),
   maxAutoRevisionsPerInvocation: z.number().int().min(0).optional(),
-  targetTasks: TargetTasksSchema.default(() => ({ ...DEFAULT_TARGET_TASKS }))
+  targetSubtasks: TargetSubtasksSchema.default(() => ({ ...DEFAULT_TARGET_SUBTASKS }))
 }).strict()
 
 export const PlanningConfigPartialSchema = z.object({

@@ -103,7 +103,7 @@ export interface FullTaskDetail {
     proposalReviews: Array<any & { markdown: string; data: any }>
     masterReviews: Array<any & { markdown: string; data: any }>
     masterHistory: Array<any & { markdown: string }>
-    splitTasks: Array<{ path: string; markdown: string }>
+    subtasks: Array<{ path: string; markdown: string }>
   }
   records: {
     findingsLedger: any | null
