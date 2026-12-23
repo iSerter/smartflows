@@ -1,6 +1,6 @@
 # SmartFlows Developer Quickstart
 
-SmartFlows (`@iserter/smartflows`) is a local-first, human-on-the-loop multi-agent planning engine and Web UI. It orchestrates **2 to 4+ coding-agent CLIs** (`claude`, `agy`, `codex`, `opencode`) strictly over your **existing vendor subscriptions**—never raw AI API keys—to produce blind competing plans, cross-family reviews, a 100% ledger-verified Master Plan, and an execution-ready Task DAG.
+SmartFlows (`@iserter/smartflows`) is a local-first, human-on-the-loop multi-agent planning engine and Web UI. It orchestrates **2 to 4+ coding-agent CLIs** (`claude`, `agy`, `codex`, `opencode`) strictly over your **existing vendor subscriptions**—never raw AI API keys—to produce blind competing plans, cross-family reviews, a 100% findings-ledger-verified Master Plan, and an execution-ready Subtask DAG.
 
 ---
 
@@ -86,7 +86,7 @@ cd /path/to/your-project
 smartflows init --preset plan-standard
 ```
 
-*(Add `--lean-pr` if you want intermediate suggestion/review drafts gitignored while keeping `00-task-brief.md`, `02-master-plan.md`, `02-ledger.md`, `02-decision-summary.md`, and `tasks/*` tracked.)*
+*(Add `--lean-pr` if you want intermediate proposal/review drafts gitignored while keeping `00-task-brief.md`, `02-master-plan.md`, `02-findings-ledger.md`, `02-decision-summary.md`, and `subtasks/*` tracked.)*
 
 ### Step 2: Create a Task & Write the Brief
 
@@ -113,51 +113,51 @@ What happens under the hood:
      smartflows clarify 01-realtime-sync --answer Q1="File-backed JSON" --defaults
      smartflows plan 01-realtime-sync
      ```
-3. **Blind Parallel Suggestions (`01-plan-suggestion-01..02.md`):** `claude-opus` and `agy-gemini` run concurrently in `mode: 'read-only'` inside isolated external snapshots (`~/.smartflows/work/<repoId>/<runId>/`) with `<tasksDir>` scrubbed so neither planner can see the other's draft. Required `##` headings are validated deterministically.
-4. **Cross-Family Reviews (`01-plan-suggestion-XX-review-01.md`):** Each planner cross-reviews the peer family's suggestion (while comparing sibling plans side-by-side to extract `findings[]`, `factChecks[]`, `mustAdoptIdeas[]`, and `designForks[]`), then pauses at the **Open Planning Workbench**.
+3. **Blind Parallel Proposals (`01-plan-proposal-01..02.md`):** `claude-opus` and `agy-gemini` run concurrently in `mode: 'read-only'` inside isolated external snapshots (`~/.smartflows/work/<repoId>/<runId>/`) with `<tasksDir>` scrubbed so neither planner can see the other's draft. Required `##` headings are validated deterministically.
+4. **Cross-Family Reviews (`01-plan-proposal-XX-review-01.md`):** Each planner cross-reviews the peer family's proposal (while comparing sibling plans side-by-side to extract `findings[]`, `factChecks[]`, `mustAdoptIdeas[]`, and `designForks[]`), then pauses at the **Open Planning Workbench**.
 
 ### Step 4: Iterate at the Workbench & Synthesize the Master Plan
 
-At the Workbench, there are **zero iteration caps**. You can go straight to Master Plan synthesis or trigger additional suggestions and reviews—with or without extra notes:
+At the Workbench, there are **zero iteration caps**. You can go straight to Master Plan synthesis or trigger additional proposals and reviews—with or without extra notes:
 
 ```bash
-# Optional: ask for an additional informed (or --blind) suggestion with extra direction
-smartflows suggest 01-realtime-sync --agents claude-opus --notes "Keep WebSocket payloads binary" --auto-review
+# Optional: ask for an additional informed (or --blind) proposal with extra direction
+smartflows propose 01-realtime-sync --agents claude-opus --notes "Keep WebSocket payloads binary" --auto-review
 
-# Optional: run an extra security review pass on S01 or on master
-smartflows review 01-realtime-sync --target S01 --rubric builtin:security
+# Optional: run an extra security review pass on P01 or on master
+smartflows review 01-realtime-sync --target P01 --rubric builtin:security
 
-# Optional: mark an abandoned suggestion inactive so its findings leave the active ledger gate
-smartflows archive-suggestion 01-realtime-sync S02
+# Optional: mark an abandoned proposal inactive so its findings leave the active findings ledger gate
+smartflows archive-proposal 01-realtime-sync P02
 
-# Synthesize 02-master-plan.md + 100% verified 02-ledger.md + run masterReviewPasses[]
+# Synthesize 02-master-plan.md + 100% verified 02-findings-ledger.md + run masterReviewPasses[]
 smartflows master 01-realtime-sync
 ```
 
 During `smartflows master`:
 - **Step A** emits native Markdown `02-master-plan.md` (validated for all 7 required `##` headings).
-- **Step B** emits `data/02-ledger.json` and `data/02-decisions.json`, verified in TypeScript by `LedgerVerifier` (every active `mustAdopt` idea and `BLOCKER`/`MAJOR` finding must map to an actual `#`/`##`/`###` heading in `02-master-plan.md`, be rejected with $\ge 40$-char rationale, or be superseded by a valid `NOTE-XX`).
+- **Step B** emits `data/02-findings-ledger.json` and `data/02-decisions.json`, verified in TypeScript by `FindingsLedgerVerifier` (every active `mustAdopt` idea and `BLOCKER`/`MAJOR` finding must map to an actual `#`/`##`/`###` heading in `02-master-plan.md`, be rejected with $\ge 40$-char rationale, or be superseded by a valid `NOTE-XX`).
 - **Ordered `masterReviewPasses[]`** verify the Master Plan in forward order (auto-revising via the synthesizer up to `maxAutoRevisionsPerInvocation` without backward ping-pong loops).
 
-### Step 5: Edit in IDE (Optional), Approve & Split into Task DAG
+### Step 5: Edit in IDE (Optional), Approve & Split into Subtask DAG
 
 You can edit `tasks/01-realtime-sync/02-master-plan.md` directly in your IDE at any time:
-- Minor human edits do **not** force re-running every AI review pass: SmartFlows runs zero-token heading + `LedgerVerifier` checks immediately and lets you approve directly against the diff since the last verified SHA.
-- Once satisfied, record human approval and decompose the plan into a Task DAG:
+- Minor human edits do **not** force re-running every AI review pass: SmartFlows runs zero-token heading + `FindingsLedgerVerifier` checks immediately and lets you approve directly against the diff since the last verified SHA.
+- Once satisfied, record human approval and decompose the plan into a Subtask DAG:
 
 ```bash
 smartflows approve 01-realtime-sync --split
 ```
 
 This emits:
-- `tasks/01-realtime-sync/data/03-task-graph.json` (validated acyclic DAG with automatic wave serialization of any tasks with overlapping `ownedPaths`; Wave 0 appears only when several tasks share a contract)
-- `tasks/01-realtime-sync/tasks/01-*.md`, `02-*.md`, ...
+- `tasks/01-realtime-sync/data/03-task-graph.json` (validated acyclic DAG with automatic wave serialization of any subtasks with overlapping `ownedPaths`; Wave 0 appears only when several subtasks share a contract)
+- `tasks/01-realtime-sync/subtasks/T01-*.md`, `T02-*.md`, ...
 
-The split aims for 3–10 tasks. This is a soft target: small plans may use fewer, and a split above it still succeeds. The CLI and the Web UI then show the task count and the decomposer's reason, so you can accept the result or split again. See [the setting](#task-count-target) to change it.
+The split aims for 3–10 subtasks. This is a soft target: small plans may use fewer, and a split above it still succeeds. The CLI and the Web UI then show the subtask count and the decomposer's reason, so you can accept the result or split again. See [the setting](#subtask-count-target) to change it.
 
 ### Step 6: Build It in Sandboxes (Optional, Experimental)
 
-With `implementation.enabled: true`, SmartFlows can also build the approved tasks. It needs Docker or Tart, and a second agent family for the reviews. The result is the branch `smartflows/01-realtime-sync`. Your checkout does not change, and you do the merge.
+With `implementation.enabled: true`, SmartFlows can also build the approved subtasks. It needs Docker or Tart, and a second agent family for the reviews. The result is the branch `smartflows/01-realtime-sync`. Your checkout does not change, and you do the merge.
 
 ```bash
 smartflows doctor                        # shows what the sandbox still needs
@@ -214,13 +214,13 @@ smartflows status 01-realtime-sync --json
 - **`plan-standard` (default):** 2 blind planners (`claude-opus`, `agy-gemini`), 1 cross-family review per plan, 1 `sufficiency` Master review pass.
 - **`plan-deep`:** 3 blind planners (`claude-opus`, `agy-gemini`, `opencode`), `"all-peers"` cross-reviews, and 2 ordered Master review passes (`sufficiency` $\rightarrow$ `security`).
 
-- **`full-factory`:** the planning of `plan-deep`, plus sandboxed builds with a code review and a security review per task.
-- **`quick-build`:** 2 planners without a clarify step, plus sandboxed builds with one code review per task and an integration review of the last wave.
+- **`full-factory`:** the planning of `plan-deep`, plus sandboxed builds with a code review and a security review per subtask.
+- **`quick-build`:** 2 planners without a clarify step, plus sandboxed builds with one code review per subtask and an integration review of the last wave.
 
 > With `full-factory` and `quick-build`, `smartflows run` can continue into builds after a human approved the plan and confirmed the batch.
 
 ### Slot Override Rule
-Any top-level slot specified under `planning` in `smartflows.json` (`clarify`, `suggestions`, `crossReview`, `synthesis`, `masterReviewPasses`) **replaces that preset slot as a whole**—arrays are never implicitly merged:
+Any top-level slot specified under `planning` in `smartflows.json` (`clarify`, `proposals`, `crossReview`, `synthesis`, `masterReviewPasses`) **replaces that preset slot as a whole**—arrays are never implicitly merged:
 
 ```json
 {
@@ -251,8 +251,8 @@ Any top-level slot specified under `planning` in `smartflows.json` (`clarify`, `
 }
 ```
 
-### Task Count Target
-`planning.synthesis.targetTasks` sets the soft number of tasks for `smartflows split`. Both keys are required, and `min` must not exceed `max`:
+### Subtask Count Target
+`planning.synthesis.targetSubtasks` sets the soft number of subtasks for `smartflows split`. Both keys are required, and `min` must not exceed `max`:
 
 ```json
 {
@@ -260,13 +260,13 @@ Any top-level slot specified under `planning` in `smartflows.json` (`clarify`, `
     "synthesis": {
       "agent": "claude-opus",
       "decomposerAgent": "claude-opus",
-      "targetTasks": { "min": 3, "max": 10 }
+      "targetSubtasks": { "min": 3, "max": 10 }
     }
   }
 }
 ```
 
-A `synthesis` override replaces the whole slot, so include its other fields too. If `targetTasks` is missing, the default of 3–10 applies.
+A `synthesis` override replaces the whole slot, so include its other fields too. If `targetSubtasks` is missing, the default of 3–10 applies.
 
 ---
 
@@ -278,18 +278,18 @@ A `synthesis` override replaces the whole slot, so include its other fields too.
 | `smartflows init [--preset ...] [--lean-pr]` | Write `smartflows.json` in current repo and register in `~/.smartflows/projects.json`. |
 | `smartflows doctor [--json]` | Check CLI versions, subscription logins, quotas, `ffmpeg`/`ffprobe`, and prune orphaned snapshots. |
 | `smartflows new <slug> [--preset ...] [--brief-file ...]` | Create `tasks/<slug>/00-task-brief.md` and `data/manifest.json`. |
-| `smartflows plan <slug> [--agents a,b] [--detach]` | Run deterministic inventory $\rightarrow$ Clarify Gate $\rightarrow$ blind suggestions $\rightarrow$ cross-reviews. |
+| `smartflows plan <slug> [--agents a,b] [--detach]` | Run deterministic inventory $\rightarrow$ Clarify Gate $\rightarrow$ blind proposals $\rightarrow$ cross-reviews. |
 | `smartflows clarify <slug> --answer Q1="..." [--defaults]` | Record answers to `data/00-clarifications.json`. |
-| `smartflows suggest <slug> [--agents ...] [--blind] [--notes "..."]` | Request `1..N` additional plan suggestions (`--auto-review` optional). |
-| `smartflows review <slug> --target <S01\|master> [--rubric ...]` | Run `1..N` read-only reviews with `builtin:*` or `prompts/*.md` rubric. |
-| `smartflows master <slug> [--notes "..."] [--only-passes]` | Synthesize/revise `02-master-plan.md` + `02-ledger.json` and run `masterReviewPasses[]`. |
+| `smartflows propose <slug> [--agents ...] [--blind] [--notes "..."]` | Request `1..N` additional plan proposals (`--auto-review` optional). |
+| `smartflows review <slug> --target <P01\|master> [--rubric ...]` | Run `1..N` read-only reviews with `builtin:*` or `prompts/*.md` rubric. |
+| `smartflows master <slug> [--notes "..."] [--only-passes]` | Synthesize/revise `02-master-plan.md` + `02-findings-ledger.json` and run `masterReviewPasses[]`. |
 | `smartflows approve <slug> [--split] [--acknowledge-stale-brief]` | Record human `APPROVED` status (supports diff-based IDE edit approval) and optionally split. |
-| `smartflows split <slug>` | Decompose `APPROVED` Master Plan into `data/03-task-graph.json` and `tasks/NN-*.md`. |
-| `smartflows archive-suggestion <slug> <SXX> [--restore]` | Toggle a suggestion `inactive` / `active`. |
+| `smartflows split <slug>` | Decompose `APPROVED` Master Plan into `data/03-task-graph.json` and `subtasks/TNN-*.md`. |
+| `smartflows archive-proposal <slug> <PXX> [--restore]` | Toggle a proposal `inactive` / `active`. |
 | `smartflows resolve-conflict <slug> --strategy <mode>` | Resolve a CAS edit conflict (`keep-human` \| `accept-candidate` \| `merge`). |
 | `smartflows run <slug> [--detach]` | Drive statelessly until the next human gate (exits `42` when paused, `0` when split). Continues into `implement` when implementation is enabled. |
-| `smartflows implement <slug> [--wave n] [--task T03] [--resume] [--fresh]` | *Experimental.* Build the approved task graph in sandboxes (exits `42` when paused, `0` when ready to merge). |
-| `smartflows check <slug> [--task T03]` | Run the checks on built work, without AI (exits `1` when they fail). |
+| `smartflows implement <slug> [--wave n] [--subtask T03] [--resume] [--fresh]` | *Experimental.* Build the approved task graph in sandboxes (exits `42` when paused, `0` when ready to merge). |
+| `smartflows check <slug> [--subtask T03]` | Run the checks on built work, without AI (exits `1` when they fail). |
 | `smartflows stop <slug>` | Stop a build after its current step. |
 | `smartflows ack-protected-paths <slug>`, `ack-baseline <slug>` | Human decisions: accept changes to protected files, or checks that failed before the build. |
 | `smartflows master <slug> --from-escalation`, `dismiss-escalation <slug> <E01>` | Human decisions: revise a plan that turned out wrong, or keep it. |

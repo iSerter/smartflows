@@ -12,13 +12,13 @@ Eg:
 tasks/
 └── task-slug/
     ├── 00-task-brief.md
-    ├── 01-plan-suggestion-01.md
-    ├── 01-plan-suggestion-02.md # preferably done by another model
-    ├── 01-plan-suggestion-01-review-01.md
-    ├── 01-plan-suggestion-02-review-01.md
+    ├── 01-plan-proposal-01.md
+    ├── 01-plan-proposal-02.md # preferably done by another model
+    ├── 01-plan-proposal-01-review-01.md
+    ├── 01-plan-proposal-02-review-01.md
     ├── master-plan.md
-    ├── task-01.md
-    ├── task-02.md
+    ├── subtasks/T01-<slug>.md
+    ├── subtasks/T02-<slug>.md
     ... 
 ```
 

@@ -2,7 +2,7 @@
 
 > **Experimental.** `smartflows implement` keeps this label until the [live smoke test](./sandboxing.md#smoke-test) has passed on a Mac with Tart and on a Linux host with Docker. See [what has been tested](./sandboxing.md#what-has-been-tested).
 
-After a human approves a plan and it is split into tasks, SmartFlows can build it. AI agents write the code in sandboxes. SmartFlows checks it, has another agent family review it, and puts it on a separate branch, `smartflows/<slug>`. **You merge that branch. SmartFlows never does.**
+After a human approves a plan and it is split into subtasks, SmartFlows can build it. AI agents write the code in sandboxes. SmartFlows checks it, has another agent family review it, and puts it on a separate branch, `smartflows/<slug>`. **You merge that branch. SmartFlows never does.**
 
 Your checkout, current branch, index and stash do not change. In your working tree, SmartFlows only writes to `tasks/<slug>/`.
 
@@ -12,7 +12,7 @@ How the sandboxes work, and what they do not protect against, is in [Sandboxing]
 
 ## Before the first build
 
-1. **Turn it on.** Use the `full-factory` or `quick-build` preset, or add this to `smartflows.json`. Agents alone are not enough: without `checks`, only the tasks' own verify commands test the code.
+1. **Turn it on.** Use the `full-factory` or `quick-build` preset, or add this to `smartflows.json`. Agents alone are not enough: without `checks`, only the subtasks' own verify commands test the code.
 
    ```json
    {
@@ -27,7 +27,7 @@ How the sandboxes work, and what they do not protect against, is in [Sandboxing]
 
 2. **Prepare a sandbox.** You need git 2.41 or later, and Docker or Tart. `smartflows doctor` shows what is missing. `smartflows sandbox build` builds the image.
 3. **Check the logins.** The builder needs a login that works in a sandbox. On macOS, Claude Code needs a [one-time token](./sandboxing.md#claude-code-on-macos). Reviews need an agent from **another** family. Codex can build but cannot review in a sandbox, and Antigravity cannot run in one yet.
-4. **Commit your work.** A build starts from the committed `HEAD`. Uncommitted changes are not part of it, and SmartFlows warns if a task owns such a file.
+4. **Commit your work.** A build starts from the committed `HEAD`. Uncommitted changes are not part of it, and SmartFlows warns if a subtask owns such a file.
 
 ## Workflow
 
@@ -46,7 +46,7 @@ smartflows stop 01-my-feature              # stop after the current step
 ```mermaid
 flowchart TD
   A[Approved task graph] --> B[Baseline checks on your commit]
-  B --> C[Build a task in a sandbox]
+  B --> C[Build a subtask in a sandbox]
   C --> D[Audit the changed files]
   D --> E[Commit hooks]
   E --> F[Checks on a clean copy]
@@ -61,7 +61,7 @@ flowchart TD
   G -->|plan is wrong| X[Escalate to you]
 ```
 
-Tasks of one wave build in parallel, up to `sandbox.maxConcurrent` and the limits of each provider. Landing is one at a time. The next wave starts from the landed code of the previous one.
+Subtasks of one wave build in parallel, up to `sandbox.maxConcurrent` and the limits of each provider. Landing is one at a time. The next wave starts from the landed code of the previous one.
 
 ## Gates
 
@@ -71,23 +71,23 @@ Each gate is tied to the exact content it saw. If the code changes, the gate run
 |---|---|---|
 | Audit | No | Every changed path, by the classes below |
 | Hooks | No | The repository's own commit hooks, in a sandbox |
-| Checks | No | The task's verify commands and `implementation.checks`, without a network, on a clean copy |
+| Checks | No | The subtask's verify commands and `implementation.checks`, without a network, on a clean copy |
 | Code review | Yes | `codeReviewPasses`, in order. Any `BLOCKER` or `MAJOR` finding must be fixed or answered |
 | Wave gate | Yes | Checks on the combined code, then `integrationReviewPasses` |
 
-When a gate fails, the builder gets the output and tries again, up to `builder.autoRepairRounds` times per task and run. If the same failure comes twice in a row, the task pauses early.
+When a gate fails, the builder gets the output and tries again, up to `builder.autoRepairRounds` times per subtask and run. If the same failure comes twice in a row, the subtask pauses early.
 
 **Path classes**
 
 | Class | Paths | Result |
 |---|---|---|
 | Forbidden | The tasks folder, `.git`, submodules, symlinks that leave the repository | Always refused |
-| Protected | `.github/workflows/**`, `.husky/**`, `.claude/**`, `.codex/**`, `.mcp.json`, `opencode.json`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.gitattributes`, `smartflows.json`, tracked hook folders | The task must own the path, and you must accept it |
-| Owned | The task's `ownedPaths` | Allowed |
+| Protected | `.github/workflows/**`, `.husky/**`, `.claude/**`, `.codex/**`, `.mcp.json`, `opencode.json`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.gitattributes`, `smartflows.json`, tracked hook folders | The subtask must own the path, and you must accept it |
+| Owned | The subtask's `ownedPaths` | Allowed |
 | Hot | `integration.hotFiles`, by default package manifests and lockfiles | Allowed, but listed |
 | Out of scope | Everything else | Sent back to the builder, then paused |
 
-If two tasks changed the same hot file, the second is merged onto the first and all its gates run again. A real conflict pauses.
+If two subtasks changed the same hot file, the second is merged onto the first and all its gates run again. A real conflict pauses.
 
 ## When it pauses
 
@@ -96,37 +96,37 @@ If two tasks changed the same hot file, the second is merged onto the first and 
 | Reason | Meaning | What to do |
 |---|---|---|
 | `checks-failed` | Checks still fail after all repair rounds | Read the evidence, then `--resume`, with `--note` to guide the builder |
-| `scope-violation` | The task changes files that it may not change | `--resume` with a note, or change `ownedPaths` through the plan |
-| `protected-path` | The task changes protected files | Read the diff. To accept: `ack-protected-paths <slug> --task T03` |
-| `rebase-conflict` | The task conflicts with code that has landed | `implement <slug> --task T03 --fresh` |
+| `scope-violation` | The subtask changes files that it may not change | `--resume` with a note, or change `ownedPaths` through the plan |
+| `protected-path` | The subtask changes protected files | Read the diff. To accept: `ack-protected-paths <slug> --subtask T03` |
+| `rebase-conflict` | The subtask conflicts with code that has landed | `implement <slug> --subtask T03 --fresh` |
 | `review-blocked` | Findings are still open after all rounds | Read the findings, then `--resume` with a note |
 | `hook-blocked` | A hook failed, or needs a network or a tool | Fix the hook, or add its hosts to `sandbox.hookAllowedHosts`, then `--resume` |
-| `baseline-red` | The checks fail on your own commit, before any task | Fix them first, or accept it: `ack-baseline <slug>` |
+| `baseline-red` | The checks fail on your own commit, before any subtask | Fix them first, or accept it: `ack-baseline <slug>` |
 | `approval-changed` | The plan or task graph changed during the build | Approve and split again, then `--resume` |
 | `branch-diverged` | Someone changed the history of the integration branch | Restore the branch. SmartFlows never resets it |
 | `sandbox-unavailable` | No sandbox can start | `smartflows doctor`, or `smartflows sandbox build` |
 | `agent-unavailable` | No agent can build or review, for example because of a login or quota | `smartflows doctor`, sign in, or choose another agent |
 | `resource-limit` | A timeout or too little memory | Raise `checkTimeoutMinutes` or `memoryMb` |
-| `wave-complete` | You asked for one wave or task, and it is done | `--resume` |
+| `wave-complete` | You asked for one wave or subtask, and it is done | `--resume` |
 | `batch-time-limit` | `safety.batchPauseAfterMinutes` was reached | `--resume` |
 | `stopped` | You stopped it | `--resume` |
 | `interrupted` | The process ended without a result, for example in a crash | `--resume` |
 
 ### `--resume` and `--fresh`
 
-- **`--resume`** continues all remaining work, or that of `--task` or `--wave`. Finished steps that still match are kept, and landed tasks are not built again.
-- **`--fresh --task T03`** discards the unlanded work of one task and starts it again from the current branch. It never undoes landed code.
+- **`--resume`** continues all remaining work, or that of `--subtask` or `--wave`. Finished steps that still match are kept, and landed subtasks are not built again.
+- **`--fresh --subtask T03`** discards the unlanded work of one subtask and starts it again from the current branch. It never undoes landed code.
 
 A crash is safe: SmartFlows recognises a commit that landed just before the crash and does not land it twice.
 
 ## When the plan is wrong
 
-A builder or reviewer can report that the plan itself cannot work. The badge becomes `PLAN_INVALIDATED`, no new task starts, and landed work stays. You decide:
+A builder or reviewer can report that the plan itself cannot work. The badge becomes `PLAN_INVALIDATED`, no new subtask starts, and landed work stays. You decide:
 
 - **Change the plan.** `smartflows master <slug> --from-escalation` revises it with the evidence. Read it, then run `smartflows approve <slug> --split` and `smartflows implement <slug> --resume`.
 - **Keep the plan.** `smartflows dismiss-escalation <slug> E01 --rationale "…"`, with at least 20 characters. The finding opens again and needs a normal answer.
 
-**Splitting after code has landed (amend mode).** Landed tasks are frozen: they stay exactly as they are, and a split that changes one is refused. New work goes after the last landed wave. If landed code must change, that becomes a follow-up task. The task sizing rules apply to new and changed tasks only, so a split does not merge existing tasks to reach the target. The notice about too many tasks counts the whole graph, including landed tasks.
+**Splitting after code has landed (amend mode).** Landed subtasks are frozen: they stay exactly as they are, and a split that changes one is refused. New work goes after the last landed wave. If landed code must change, that becomes a follow-up subtask. The subtask sizing rules apply to new and changed subtasks only, so a split does not merge existing subtasks to reach the target. The notice about too many subtasks counts the whole graph, including landed subtasks.
 
 ## Merging
 
@@ -150,11 +150,13 @@ tasks/<slug>/
 └── data/04-implementation/
     ├── index.json                  # List of records, rebuilt when needed
     ├── runs/run-01.json            # Start of a run; run-01-end.json says why it ended
-    ├── T01/build-01.json           # Also check-, review-, ledger- and landing-NN.json
+    ├── T01/build-01.json           # Also check-, review-, findings-ledger- and landing-NN.json
     ├── W0/…                        # Wave checks, integration reviews and fixes
     ├── escalations/E01.json
     └── decisions/D01.json          # What a human accepted or dismissed
 ```
+
+Each landed commit carries the trailers `SmartFlows-Subtask`, `SmartFlows-Build` and, for subtasks, `SmartFlows-Spec`. They let an interrupted landing be recovered from git. The value of `SmartFlows-Subtask` is a scope: a subtask ID such as `T03`, or `W<N>` for a fix of wave N.
 
 Full logs are in the gitignored `tasks/<slug>/.smartflows/logs/`. Unlanded work is kept in private git refs under `refs/smartflows/<slug>/`.
 
@@ -175,23 +177,23 @@ All keys are under `implementation` in `smartflows.json`. The Settings page of t
 |---|---|---|
 | `enabled` | `false`; `true` in `full-factory` and `quick-build` | Allows builds |
 | `builder.agent` | `claude-opus` | Agent that builds |
-| `builder.perWave`, `builder.perTask` | `{}` | Other builders for single waves or tasks. A task beats a wave |
-| `builder.autoRepairRounds` | `2` | Repairs per task and run |
-| `checks` | `[]` | Commands that must pass for every task and wave |
+| `builder.perWave`, `builder.perSubtask` | `{}` | Other builders for single waves or subtasks. A subtask beats a wave |
+| `builder.autoRepairRounds` | `2` | Repairs per subtask and run |
+| `checks` | `[]` | Commands that must pass for every subtask and wave |
 | `worktreeSetupCmd` | `null` | Installs dependencies |
 | `setup.timeoutMinutes` | `15` | Limit for the setup command |
 | `setup.cacheKeyFiles` | `package.json`, `pnpm-lock.yaml` | Files that decide whether cached dependencies still fit |
 | `setup.cachePaths` | `node_modules` | Folders to cache |
 | `setup.lockfileCmd` | `null` | Updates the lockfile after a builder changed a key file |
-| `codeReviewPasses`, `integrationReviewPasses` | Depends on the preset | Reviews per task and per wave |
+| `codeReviewPasses`, `integrationReviewPasses` | Depends on the preset | Reviews per subtask and per wave |
 | `integration.branchPrefix` | `smartflows/` | Start of the branch name |
-| `integration.hotFiles` | Package manifests and lockfiles | Files that any task may change |
+| `integration.hotFiles` | Package manifests and lockfiles | Files that any subtask may change |
 | `integration.reviewWaves` | `every`; `final` in `quick-build` | `final` reviews only the last wave. Checks always run |
 | `sandbox.*` | — | See [Sandboxing](./sandboxing.md#settings) |
 
 ## Limits
 
-- **Submodules** are empty folders in the sandbox, and tasks cannot change them.
+- **Submodules** are empty folders in the sandbox, and subtasks cannot change them.
 - **Git LFS** files are pointer files in the sandbox, not the real content.
 - **Xcode and other macOS-only tools** are not available in the Linux guests.
 - Checks have no network. Tools they need must be in the image or in the cached dependencies.

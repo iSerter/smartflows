@@ -1,6 +1,6 @@
 # SmartFlows Architecture & Engineering Guide
 
-SmartFlows is a three-layer TypeScript system designed around a single premise: **orchestrate heterogeneous vendor coding-agent CLIs (`claude`, `agy`, `codex`, `opencode`) over existing developer subscriptions using deterministic code invariants, native Markdown prose, canonical JSON ledgers, and external workspace isolation.**
+SmartFlows is a three-layer TypeScript system designed around a single premise: **orchestrate heterogeneous vendor coding-agent CLIs (`claude`, `agy`, `codex`, `opencode`) over existing developer subscriptions using deterministic code invariants, native Markdown prose, canonical JSON findings ledgers, and external workspace isolation.**
 
 ---
 
@@ -25,7 +25,7 @@ flowchart TD
     INV["Deterministic Inventory (00-context.json + ffprobe/ffmpeg)"]
     SNAP["External Scrubbed Snapshots (~/.smartflows/work/<repoId>/<runId>/)"]
     PAIR["Cross-Family Reviewer Pairing & Anti-Self-Review Fallbacks"]
-    VER["Heading Validator + LedgerVerifier + Ordered Pass Provenance"]
+    VER["Heading Validator + FindingsLedgerVerifier + Ordered Pass Provenance"]
     LOCK["Millisecond task.lock + runtime.json inFlight[] Matrix + CAS"]
     DAG["TaskGraph Validator (Wave-0 Contracts + ownedPaths Serialization)"]
   end
@@ -75,7 +75,7 @@ smartflows/
 │   │   ├── inventory.ts               # 100% deterministic 00-context.json + ffmpeg keyframes
 │   │   ├── snapshots.ts               # External ~/.smartflows/work/ snapshots & blindness audit
 │   │   ├── headings.ts                # ATX heading parser (fence-aware) & 7-heading validator
-│   │   ├── ledgerVerifier.ts          # ActiveRequiredFindings & strict TypeScript LedgerVerifier
+│   │   ├── findingsLedgerVerifier.ts  # ActiveRequiredFindings & strict TypeScript FindingsLedgerVerifier
 │   │   ├── state.ts                   # Pure evaluateTaskState & forward-only pass provenance
 │   │   ├── locks.ts                   # Short task.lock, inFlight[] conflict matrix, CAS commits
 │   │   ├── pairing.ts                 # Cross-family pairing (active team primary pool + overflow)
@@ -113,10 +113,10 @@ smartflows/
    - SmartFlows never calls model HTTP APIs directly and never extracts OAuth tokens into third-party harnesses. Every invocation spawns the vendor's unmodified CLI binary (`claude`, `agy`, `codex`, `opencode`).
    - Child processes receive a strict environment allowlist stripping all `*_API_KEY` variables so ambient developer keys never trigger silent pay-per-token spend.
 2. **Hybrid Storage — Native Markdown for Prose, Canonical JSON for Invariants:**
-   - Long-form documents (`00-task-brief.md`, `01-plan-suggestion-XX.md`, `02-master-plan.md`) are stored natively as `.md`—never escaped inside 20KB JSON string fields (which degrades prose quality, breaks `opencode` extraction, and prevents direct IDE editing).
-   - Machine-counted records (`manifest.json`, `00-context.json`, `00-clarifications.json`, `00-notes.json`, `*-review-*.json`, `02-ledger.json`, `02-decisions.json`, `03-task-graph.json`) live in Zod-validated `data/*.json`, from which human-readable `.md` views are deterministically rendered.
+   - Long-form documents (`00-task-brief.md`, `01-plan-proposal-XX.md`, `02-master-plan.md`) are stored natively as `.md`—never escaped inside 20KB JSON string fields (which degrades prose quality, breaks `opencode` extraction, and prevents direct IDE editing).
+   - Machine-counted records (`manifest.json`, `00-context.json`, `00-clarifications.json`, `00-notes.json`, `*-review-*.json`, `02-findings-ledger.json`, `02-decisions.json`, `03-task-graph.json`) live in Zod-validated `data/*.json`, from which human-readable `.md` views are deterministically rendered.
 3. **Read-Only Planning & Reviews:**
-   - Every planning step (clarify, suggest, cross-review, master synthesis, master review, task split) executes strictly with `mode: 'read-only'`—write, shell, web-exfiltration (`WebFetch`/`webfetch`), and untrusted MCP servers are disabled at the CLI layer. Only the SmartFlows engine writes files into `tasks/<slug>/`.
+   - Every planning step (clarify, propose, cross-review, master synthesis, master review, split) executes strictly with `mode: 'read-only'`—write, shell, web-exfiltration (`WebFetch`/`webfetch`), and untrusted MCP servers are disabled at the CLI layer. Only the SmartFlows engine writes files into `tasks/<slug>/`.
 4. **Zero Mutable Stage Cursor:**
    - `data/manifest.json` stores artifact hashes and provenance—never a linear `currentStep` pointer. Readiness is computed purely by `evaluateTaskState(taskDir, manifest, config)` so unbounded human Workbench actions and direct IDE `.md` edits never desynchronize state.
 
@@ -160,64 +160,64 @@ Planners and reviewers never run directly inside your main git working copy:
    - Immediately after snapshot creation, `<snapshot>/<tasksDir>/` is **deleted completely**.
    - Only authorized inputs for that specific run are staged back into `<snapshot>/<tasksDir>/<slug>/`:
      - **Blind runs:** `00-task-brief.md`, `data/00-context.json`, `00-clarifications.md` (if present), `.smartflows/assets/`, and a freshly rendered **`notes-for-run.md`** containing **only** notes explicitly scoped to that run (`inputNoteIds`)—never full `00-notes.md`, which may mention earlier plans.
-     - **Informed runs:** Adds active suggestions, reviews, and Master Plan files in scope.
+     - **Informed runs:** Adds active proposals, reviews, and Master Plan files in scope.
 4. **Post-Run Cooperative Blindness Audit:**
    - Because read-only CLI sandboxes block *writes* rather than reads of world-readable host paths, `auditOutsideSnapshotReads` scans every `tool-call` event after each blind run. Any path resolving outside `<snapshotDir>` flags `blindnessViolated: true` and `outsideReads[]` in `manifest.json` and surfaces a warning banner in the Workbench.
 
 ### 4.2 Cross-Family Reviewer Pairing (`pairing.ts`)
 
-- **Active Team Primary Pool:** `assignCrossReviewers` and `selectMasterPassReviewers` prioritize the active `planning.suggestions.agents` team first (so a 2-agent `plan-standard` run with `claude-opus` + `agy-gemini` pairs those two directly with each other without unexpectedly spawning a 3rd catalog agent). Inactive catalog agents in `config.agents` act strictly as an overflow/fallback pool.
+- **Active Team Primary Pool:** `assignCrossReviewers` and `selectMasterPassReviewers` prioritize the active `planning.proposals.agents` team first (so a 2-agent `plan-standard` run with `claude-opus` + `agy-gemini` pairs those two directly with each other without unexpectedly spawning a 3rd catalog agent). Inactive catalog agents in `config.agents` act strictly as an overflow/fallback pool.
 - **Anti-Self-Review Invariant:** Reviewers must satisfy `reviewer.agentId !== author.agentId` (and never share `(provider, model)`), preferring distinct `family` peers first and tagging `sameFamilyWarning: true` only when falling back to same-family different-harness peers under `"all-peers"`. Runtime fallbacks on `quota-exceeded` / `provider-not-authenticated` preserve `avoidAgentIds: [targetAuthor]` so a fallback can never self-review.
 
-### 4.3 Two-Step Synthesis, `LedgerVerifier` & Forward-Only Review Passes
+### 4.3 Two-Step Synthesis, `FindingsLedgerVerifier` & Forward-Only Review Passes
 
 ```mermaid
 sequenceDiagram
   participant Engine as SmartFlowsEngine
   participant Synth as synthesis.agent (Read-Only)
-  participant Verifier as HeadingParser + LedgerVerifier
+  participant Verifier as HeadingParser + FindingsLedgerVerifier
   participant P1 as Pass 1: sufficiency (Cross-Family)
   participant P2 as Pass 2: security (Cross-Family)
 
   Engine->>Synth: Step A (stream-json) -> Native Markdown 02-master-plan.md (v1)
   Synth-->>Verifier: Validate 7 required ## headings (1 retry if missing), parse headings H[]
-  Engine->>Synth: Step B (--json-schema) -> 02-ledger.json + 02-decisions.json
+  Engine->>Synth: Step B (--json-schema) -> 02-findings-ledger.json + 02-decisions.json
   Synth-->>Verifier: Verify 100% ActiveRequiredFindings & real targetHeading in H[] (1 retry on gap)
   Engine->>P1: Review Master v1
   P1-->>Engine: approved: true (verified on sha_v1)
   Engine->>P2: Review Master v1
   P2-->>Engine: approved: false, blockingIssues: [M-R02-B01]
   Engine->>Synth: Auto-revise v2 with revisionCause { passId: "security", reviewId: "M-R02" }
-  Synth-->>Verifier: Re-verify headings + LedgerVerifier (includes M-R02-B01)
+  Synth-->>Verifier: Re-verify headings + FindingsLedgerVerifier (includes M-R02-B01)
   Note over Engine,P1: Pass 1 stays valid via provenance (zero backward ping-pong!)
   Engine->>P2: Re-verify Pass 2 on Master v2 (+ diff since sha_v1)
   P2-->>Engine: approved: true
 ```
 
-1. **`ActiveRequiredFindings` (`ledgerVerifier.ts`):**
-   - Dynamically computed union of every `mustAdoptIdeas[]` item and `BLOCKER`/`MAJOR` finding across reviews of `status === 'active'` suggestions, plus every `BLOCKER`/`MAJOR` `blockingIssues[]` entry from Master Plan reviews.
+1. **`ActiveRequiredFindings` (`findingsLedgerVerifier.ts`):**
+   - Dynamically computed union of every `mustAdoptIdeas[]` item and `BLOCKER`/`MAJOR` finding across reviews of `status === 'active'` proposals, plus every `BLOCKER`/`MAJOR` `blockingIssues[]` entry from Master Plan reviews.
    - Carried-forward resolutions remain valid across revisions unless reopened (`reopensFindingId`) or citing a `targetHeading` no longer present in `02-master-plan.md`.
-2. **Strict `LedgerVerifier` Rules:**
+2. **Strict `FindingsLedgerVerifier` Rules:**
    - `"adopted"`: `targetHeading` must match a parsed `#`/`##`/`###` heading (ignoring fenced code blocks) in `02-master-plan.md` AND `summaryOfChange` $\ge 20$ chars.
    - `"rejected"`: `rationale` $\ge 40$ chars.
    - `"superseded_by_human_note"`: `noteId` must exist in `data/00-notes.json` with explanation $\ge 15$ chars.
 3. **Provenance Validity Across Ordered `masterReviewPasses[]` (`state.ts`):**
    - Passes $P_1 \dots P_K$ run strictly in forward order. When Pass $P_k$ requests changes, **`synthesis.agent`** (always the reviser, never the critic) produces a new revision tagged `revisionCause: { passId: P_k.id, reviewId }`.
-   - Earlier passes $P_j$ ($j < k$) remain **`provenance`-verified** as long as every subsequent revision has a `revisionCause` from a later pass whose blocking findings are 100% accounted for in `02-ledger.json`. Later passes also receive the unified diff since $P_1$'s verified SHA for regression spot-checking.
+   - Earlier passes $P_j$ ($j < k$) remain **`provenance`-verified** as long as every subsequent revision has a `revisionCause` from a later pass whose blocking findings are 100% accounted for in `02-findings-ledger.json`. Later passes also receive the unified diff since $P_1$'s verified SHA for regression spot-checking.
 4. **Diff-Based Human Edit Approval:**
-   - When a human edits `02-master-plan.md` directly after `lastVerifiedSha256`, `evaluateTaskState` detects the hash delta (`HUMAN_EDITED_DIFF_READY`), runs zero-token heading + `LedgerVerifier` validation, computes `diffSinceLastVerified`, and allows direct human approval (`{ status: "APPROVED", approvedSha256, passesVerifiedOnSha256 }`) without forcing N expensive re-reviews for prose tweaks.
+   - When a human edits `02-master-plan.md` directly after `lastVerifiedSha256`, `evaluateTaskState` detects the hash delta (`HUMAN_EDITED_DIFF_READY`), runs zero-token heading + `FindingsLedgerVerifier` validation, computes `diffSinceLastVerified`, and allows direct human approval (`{ status: "APPROVED", approvedSha256, passesVerifiedOnSha256 }`) without forcing N expensive re-reviews for prose tweaks.
 
 ### 4.4 Two-Tier Task Concurrency & Compare-and-Swap (`locks.ts`)
 
 1. **Short Metadata Mutex (`tasks/<slug>/.smartflows/task.lock`):**
-   - Held for **milliseconds only** during sequential ID allocation (`S03`, `S01-R02`, `NOTE-02`), `inFlight[]` registration, CAS checks, and atomic file renames.
+   - Held for **milliseconds only** during sequential ID allocation (`P03`, `P01-R02`, `NOTE-02`), `inFlight[]` registration, CAS checks, and atomic file renames.
 2. **In-Flight Run Registry (`runtime.json -> inFlight[]`) & Command Conflict Matrix:**
    - Tracks `{ runId, command, inputs[], outputs[], pid, processStartTime }`. Dead `(pid, processStartTime)` entries are automatically reaped while preserving `.smartflows/staging/`.
 
-   | Starting $\downarrow$ / In-Flight $\rightarrow$ | `suggest` | `review-suggestion` | `review-master` | `master` | `split` |
+   | Starting $\downarrow$ / In-Flight $\rightarrow$ | `propose` | `review-proposal` | `review-master` | `master` | `split` |
    |---|---|---|---|---|---|
-   | **`suggest`** | Allowed | Allowed | Allowed | Warn | Allowed |
-   | **`review-suggestion`** | Allowed | Allowed | Allowed | Warn | Allowed |
+   | **`propose`** | Allowed | Allowed | Allowed | Warn | Allowed |
+   | **`review-proposal`** | Allowed | Allowed | Allowed | Warn | Allowed |
    | **`review-master`** | Allowed | Allowed | Allowed | **Block** | **Block** |
    | **`master`** | **Block** (`--force`) | **Block** (`--force`) | **Block** | **Block** | **Block** |
    | **`approve`** | Allowed (warn) | Warn | **Block** | **Block** | **Block** |
@@ -226,12 +226,12 @@ sequenceDiagram
 3. **Optimistic Compare-and-Swap (CAS) for IDE Edits:**
    - `runMaster` records `expectedTargetSha256` of `02-master-plan.md` before starting. Inside `task.lock` at commit time, if `02-master-plan.md` changed on disk while the agent ran, SmartFlows **never overwrites the human's file**—it writes `.smartflows/staging/02-master-plan.candidate-vN.md` (+ candidate JSONs) and sets `manifest.conflict`, surfacing 3-way resolution (*Keep Human*, *Accept Candidate*, *Synthesize Merge*).
 
-### 4.5 Task DAG Validation & `ownedPaths` Auto-Serialization (`taskGraph.ts`)
+### 4.5 Subtask DAG Validation & `ownedPaths` Auto-Serialization (`taskGraph.ts`)
 
 - Requires human `status: "APPROVED"` (refusing machine `"APPROVED_AUTO"` unless `allowAutoApproveForSplit: true`).
 - Validates unique IDs and zero dependency cycles via topological sort.
-- Locks `isSharedContractWave0` / `wave: 0` tasks ahead of all subsequent waves.
-- Conservatively compares `ownedPaths[]` globs across tasks scheduled in the same wave; any overlapping pair (e.g. `src/server/**` and `src/server/security.ts`) automatically receives a `dependsOn` edge, increments downstream wave numbers, and records the adjustment in `autoSerializedOverlaps[]`.
+- Locks `isSharedContractWave0` / `wave: 0` subtasks ahead of all subsequent waves.
+- Conservatively compares `ownedPaths[]` globs across subtasks scheduled in the same wave; any overlapping pair (e.g. `src/server/**` and `src/server/security.ts`) automatically receives a `dependsOn` edge, increments downstream wave numbers, and records the adjustment in `autoSerializedOverlaps[]`.
 
 ---
 
@@ -242,14 +242,14 @@ The workflow is in the [Implementation Factory](./implementation-factory.md) gui
 1. **The host never runs builder code.** Builders, setup, checks, repository hooks and reviews run in sandboxes. On the host, SmartFlows only handles git objects, with hooks, filters and attributes of the built tree switched off (`gitPlumbing.ts`).
 2. **State is computed, not stored.** Write-once JSON records and git facts go into the pure function `evaluateImplementationState`. A crash leaves nothing to repair by hand.
 3. **Every gate is tied to a tree SHA.** A pass is never carried over to different code. A review survives a rebase only if the patch is the same.
-4. **Landed tasks are frozen.** `amendSplit.ts` puts them back unchanged when a plan is split again.
+4. **Landed subtasks are frozen.** `amendSplit.ts` puts them back unchanged when a plan is split again.
 5. **The primary checkout is not touched**, except for `tasks/<slug>/`. Branches advance by compare-and-swap.
 
 | Module | Role |
 |---|---|
 | `service.ts` | Behind the thin methods of `SmartFlowsEngine` |
-| `scheduler.ts`, `waveGate.ts` | Order of tasks and waves |
-| `taskRunner.ts` | One task: build, audit, hooks, checks, review, repair |
+| `scheduler.ts`, `waveGate.ts` | Order of subtasks and waves |
+| `subtaskRunner.ts` | One subtask: build, audit, hooks, checks, review, repair |
 | `builder.ts`, `codeReview.ts`, `checks.ts`, `setup.ts`, `hooks.ts` | The single phases |
 | `landing.ts`, `integrationBranch.ts` | Rebase, commit, compare-and-swap, crash recovery |
 | `records.ts`, `state.ts` | Records and the state computed from them |
@@ -283,21 +283,21 @@ tasks/<slug>/
 ├── 00-task-brief.md                        # Human brief (native Markdown)
 ├── 00-clarifications.md                    # Rendered Q&A from data/00-clarifications.json
 ├── 00-notes.md                             # Rendered human directives
-├── 01-plan-suggestion-01..NN.md            # Native Markdown plans (validated for 7 ## headings)
-├── 01-plan-suggestion-XX-review-01..MM.md  # Rendered cross-reviews
+├── 01-plan-proposal-01..NN.md              # Native Markdown plans (validated for 7 ## headings)
+├── 01-plan-proposal-XX-review-01..MM.md    # Rendered cross-reviews
 ├── 02-master-plan.md                       # Native Markdown Master Plan (CAS-protected)
 ├── 02-decision-summary.md                  # Rendered 1-page executive digest
-├── 02-ledger.md                            # Rendered 100% adoption/rejection ledger & decisions
+├── 02-findings-ledger.md                   # Rendered 100% adoption/rejection findings ledger & decisions
 ├── 02-master-plan-review-01..MM.md         # Rendered Master Plan pass reviews
-├── tasks/NN-<task-slug>.md                 # Rendered Task DAG wave specs (post-APPROVE & split)
+├── subtasks/TNN-<slug>.md                  # Rendered Subtask DAG wave specs (post-APPROVE & split)
 ├── 04-implementation.md                    # Rendered build summary (Phase 3)
 ├── data/                                   # Committed canonical JSON records (2-space pretty JSON)
 │   ├── manifest.json
 │   ├── 00-context.json
 │   ├── 00-clarifications.json
 │   ├── 00-notes.json
-│   ├── 01-plan-suggestion-XX-review-YY.json
-│   ├── 02-ledger.json
+│   ├── 01-plan-proposal-XX-review-YY.json
+│   ├── 02-findings-ledger.json
 │   ├── 02-decisions.json
 │   ├── 02-master-plan-history/v01..vNN.md
 │   ├── 02-master-plan-review-YY.json
@@ -322,6 +322,6 @@ tasks/<slug>/
 
 Four Phase 1 contracts were designed to be polymorphic, so Phase 2 (Always-On Dev Server & GitHub Intake) and Phase 3 (Sandboxed Implementation) could build on them without schema migrations:
 1. **`Finding.anchor` Discriminated Union (`findings.ts`):** Already supports `{ kind: "plan_section", targetId, heading? }` (Phase 1) and `{ kind: "code_location", file, startLine?, endLine? }` (Phase 3).
-2. **Target-Agnostic `LedgerVerifier` (`ledgerVerifier.ts`):** Already validates both Phase 1 plan resolutions (`adopted | rejected | superseded_by_human_note`) and Phase 3 code-review resolutions (`fixed | rejected_false_positive | plan_invalidated` with `citedFile`/`citedTest`).
+2. **Target-Agnostic `FindingsLedgerVerifier` (`findingsLedgerVerifier.ts`):** Already validates both Phase 1 plan resolutions (`adopted | rejected | superseded_by_human_note`) and Phase 3 code-review resolutions (`fixed | rejected_false_positive | plan_invalidated` with `citedFile`/`citedTest`).
 3. **Uniform `ReviewPassConfig` (`config.ts`):** Shared across `planning.masterReviewPasses[]` today and `implementation.codeReviewPasses[]` / `integrationReviewPasses[]` in Phase 3.
 4. **Approval Provenance (`artifacts.ts`):** Distinguishes human `"APPROVED"` from machine `"APPROVED_AUTO"`, gating `split` and Phase 3 worktree code execution on explicit human sign-off by default.

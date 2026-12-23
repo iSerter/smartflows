@@ -849,6 +849,44 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
     expect(t02.wave).toBe(1)
     expect(t03.wave).toBe(2)
     expect(t03.dependsOn).toContain('T02')
+
+    // Every generated file and JSON key uses the current names. Paths are relative to the
+    // task folder, because the top-level `tasks/` folder keeps its name.
+    const { taskDir } = afterMaster
+    const files = fs
+      .readdirSync(taskDir, { recursive: true, withFileTypes: true })
+      .filter((e) => e.isFile())
+      .map((e) => path.relative(taskDir, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
+      .filter((f) => !f.startsWith('.smartflows/logs/'))
+    expect(files).toEqual(
+      expect.arrayContaining([
+        '01-plan-proposal-01.md',
+        '01-plan-proposal-01-review-01.md',
+        'data/01-plan-proposal-01-review-01.json',
+        '02-findings-ledger.md',
+        'data/02-findings-ledger.json',
+        'data/03-task-graph.json',
+        'subtasks/T01-shared-contracts.md',
+        'subtasks/T02-server-core.md',
+        'subtasks/T03-server-security.md'
+      ])
+    )
+    expect(files.filter((f) => /suggestion|02-ledger|(^|\/)tasks\//.test(f))).toEqual([])
+
+    const OLD_KEY =
+      /[sS]uggestion|^(ledger\w*|candidateLedgerPath|tasks|splitTasks|targetTasks|perTask|taskSpecSha256|renderedTaskPaths|taskIds?|\w+TaskIds?)$/
+    const oldKeys: string[] = []
+    const walk = (value: unknown, at: string): void => {
+      if (typeof value !== 'object' || value === null) return
+      for (const [key, child] of Object.entries(value)) {
+        if (!Array.isArray(value) && OLD_KEY.test(key)) oldKeys.push(`${at}.${key}`)
+        walk(child, `${at}.${key}`)
+      }
+    }
+    for (const file of files.filter((f) => f.endsWith('.json'))) {
+      walk(JSON.parse(fs.readFileSync(path.join(taskDir, file), 'utf-8')), file)
+    }
+    expect(oldKeys).toEqual([])
   })
 
   it('protects concurrent human IDE edits via Compare-and-Swap (.candidate-vN.md + CONFLICT) and enforces Command Conflict Matrix', async () => {

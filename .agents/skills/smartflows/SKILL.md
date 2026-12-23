@@ -1,11 +1,11 @@
 ---
 name: smartflows
-description: Orchestrate multi-agent blind planning, cross-family code/plan reviews, verified Master Plan synthesis, task DAG decomposition, and sandboxed implementation over subscription coding CLIs (claude, agy, codex, opencode) using SmartFlows.
+description: Orchestrate multi-agent blind planning, cross-family code/plan reviews, verified Master Plan synthesis, subtask DAG decomposition, and sandboxed implementation over subscription coding CLIs (claude, agy, codex, opencode) using SmartFlows.
 ---
 
 # SmartFlows Agent Skill
 
-Use `smartflows` whenever the user asks for airtight multi-agent planning, cross-family plan reviews, Master Plan synthesis with 100% ledger verification, or task DAG decomposition. It can also build an approved task graph in sandboxes (`implement`, experimental).
+Use `smartflows` whenever the user asks for airtight multi-agent planning, cross-family plan reviews, Master Plan synthesis with 100% findings-ledger verification, or subtask DAG decomposition. It can also build an approved task graph in sandboxes (`implement`, experimental).
 
 ## Core Guardrails
 
@@ -38,20 +38,20 @@ smartflows status <slug> --json
 smartflows clarify <slug> --answer Q1="Chosen option"
 
 # 6. From the Open Planning Workbench, trigger unbounded iterations as directed by the human:
-#    - Request extra suggestions (blind or informed, with or without notes):
-smartflows suggest <slug> --agents claude-opus,agy-gemini --notes "Focus on ..." --detach
+#    - Request extra proposals (blind or informed, with or without notes):
+smartflows propose <slug> --agents claude-opus,agy-gemini --notes "Focus on ..." --detach
 smartflows wait <slug> --until-pause
 
 #    - Request additional reviews with any rubric:
-smartflows review <slug> --target S01 --rubric builtin:security --detach
+smartflows review <slug> --target P01 --rubric builtin:security --detach
 smartflows wait <slug> --until-pause
 
-#    - Synthesize / revise 02-master-plan.md + 02-ledger.json + ordered masterReviewPasses[]:
+#    - Synthesize / revise 02-master-plan.md + 02-findings-ledger.json + ordered masterReviewPasses[]:
 smartflows master <slug> --detach
 smartflows wait <slug> --until-pause
 
-# 7. After explicit human approval, record approval and decompose into a Task DAG
-#    (soft target of 3-10 tasks; Wave 0 only when several tasks share a contract):
+# 7. After explicit human approval, record approval and decompose into a Subtask DAG
+#    (soft target of 3-10 subtasks; Wave 0 only when several subtasks share a contract):
 smartflows approve <slug> --split
 
 # 8. Manually mark a task completed (e.g. implemented directly), cancel it, or reopen it:
@@ -69,28 +69,28 @@ Needs `implementation.enabled: true` in `smartflows.json`, a plan that a human a
 smartflows doctor
 smartflows sandbox build
 
-# 2. After the human agreed: build, check, review and land all tasks
+# 2. After the human agreed: build, check, review and land all subtasks
 smartflows implement <slug> --detach --yes
 smartflows wait <slug> --until-pause --timeout-minutes 600
 
 #    Narrow it down, or guide the builders:
 smartflows implement <slug> --wave 0
-smartflows implement <slug> --task T03 --note "Use the existing parser"
+smartflows implement <slug> --subtask T03 --note "Use the existing parser"
 smartflows implement <slug> --resume            # continue all remaining work
-smartflows implement <slug> --task T03 --fresh  # discard its unlanded work and build again
+smartflows implement <slug> --subtask T03 --fresh  # discard its unlanded work and build again
 
 # 3. Look at wave progress, the pause reason, its evidence and the suggested next command
 smartflows status <slug>
 
 # 4. Run only the deterministic checks, without AI
-smartflows check <slug> --task T03
+smartflows check <slug> --subtask T03
 
 # 5. Stop after the current step. `cancel` would close the whole task
 smartflows stop <slug>
 
 # 6. Only when the human decided so:
-smartflows ack-protected-paths <slug> --task T03          # accept changes to protected files
-smartflows ack-baseline <slug>                            # accept checks that failed before any task was built
+smartflows ack-protected-paths <slug> --subtask T03          # accept changes to protected files
+smartflows ack-baseline <slug>                            # accept checks that failed before any subtask was built
 smartflows master <slug> --from-escalation --detach       # revise a plan that turned out wrong, then approve --split again
 smartflows dismiss-escalation <slug> E01 --rationale "…"  # keep the plan (at least 20 characters)
 
@@ -111,7 +111,7 @@ When the branch is ready, the command prints its name, its commit and merge comm
 
 - **Executive 1-page digest:** `tasks/<slug>/02-decision-summary.md`
 - **Master Plan (IDE-editable native Markdown):** `tasks/<slug>/02-master-plan.md`
-- **100% Adoption/Rejection Ledger:** `tasks/<slug>/02-ledger.md` (`data/02-ledger.json`)
+- **100% Adoption/Rejection Findings Ledger:** `tasks/<slug>/02-findings-ledger.md` (`data/02-findings-ledger.json`)
 - **Artifact-hash manifest:** `tasks/<slug>/data/manifest.json`
-- **Decomposed Task DAG:** `tasks/<slug>/data/03-task-graph.json` and `tasks/<slug>/tasks/NN-*.md`
+- **Subtask DAG:** `tasks/<slug>/data/03-task-graph.json` and `tasks/<slug>/subtasks/TNN-*.md`
 - **Implementation summary:** `tasks/<slug>/04-implementation.md` (records in `data/04-implementation/`)
