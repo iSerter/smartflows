@@ -57,7 +57,8 @@ describe('runPreflight', () => {
     })
   }
   const loggedOut = { installed: true, authStatus: 'missing' as const }
-  const nobody = { 'claude-code': loggedOut, codex: loggedOut, antigravity: loggedOut, opencode: loggedOut }
+  // OpenCode's free models need no login, so it only counts as missing when it is not installed.
+  const nobody = { 'claude-code': loggedOut, codex: loggedOut, antigravity: loggedOut, opencode: { installed: false, authStatus: 'unknown' as const } }
 
   it('passes a healthy repository without warnings', async () => {
     expect(await run()).toMatchObject({ ok: true, warnings: [], selection: { driverId: 'docker' } })

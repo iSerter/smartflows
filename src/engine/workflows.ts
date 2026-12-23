@@ -3627,6 +3627,53 @@ export class SmartFlowsEngine {
         }
       }
 
+      // Headless agy ends the turn with an empty "SUCCESS" when it denies a tool. The session
+      // keeps everything it has read, so ask once for the answer before giving up.
+      const isEmpty = (r: CliRunResult): boolean =>
+        !r.error && !r.timedOut && !r.text?.trim() && r.structuredOutput === undefined
+      const actualAgent = params.config.agents[actualAgentId]
+      if (
+        actualAgent?.provider === 'antigravity' &&
+        isEmpty(result) &&
+        result.sessionId &&
+        !ac.signal.aborted
+      ) {
+        const first = result
+        appendLog({
+          type: 'empty-response-resume',
+          timestamp: new Date().toISOString(),
+          sessionId: first.sessionId,
+          result: first
+        })
+        const second = await queue.enqueue(actualAgent.provider, {
+          ...req,
+          model: actualAgent.model,
+          effort: actualAgent.effort,
+          resumeSessionId: first.sessionId,
+          prompt: [
+            'Your previous turn ended without a response, most likely because a tool call was not permitted.',
+            'Do not retry that call. Using what you have already read, complete the original request now and return the full answer in the format it asked for.',
+            '',
+            'The original request was:',
+            '',
+            params.prompt
+          ].join('\n')
+        })
+        result = {
+          ...second,
+          durationMs: first.durationMs + second.durationMs,
+          tokensIn: (first.tokensIn ?? 0) + (second.tokensIn ?? 0) || undefined,
+          tokensOut: (first.tokensOut ?? 0) + (second.tokensOut ?? 0) || undefined
+        }
+        if (isEmpty(result)) {
+          result.error = {
+            code: 'unknown',
+            message:
+              'Antigravity returned an empty response twice, most likely because it denied a tool call. See the run log for the denied call.'
+          }
+        }
+      }
+
       appendLog({ type: 'result', timestamp: new Date().toISOString(), actualAgentId, result })
       this.onEvent?.({
         type: 'agent-run-finished',
