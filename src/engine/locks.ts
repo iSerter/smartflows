@@ -8,12 +8,12 @@ import {
   type CommandKind,
   type DecisionsArtifact,
   type InFlightRunRecord,
-  type LedgerArtifact,
+  type FindingsLedgerArtifact,
   type RevisionCause,
   type RuntimeState,
   type TaskManifest
 } from '../schemas/artifacts'
-import { renderDecisionSummaryMarkdown, renderLedgerMarkdown } from './renderers'
+import { renderDecisionSummaryMarkdown, renderFindingsLedgerMarkdown } from './renderers'
 import {
   pad2,
   readJsonFile,
@@ -450,7 +450,7 @@ export interface CasMasterCommitParams {
   expectedTargetSha256: string | null
   briefSha256: string
   newMasterMarkdown: string
-  ledger: LedgerArtifact
+  ledger: FindingsLedgerArtifact
   decisions: DecisionsArtifact
   agentId: string
   revisionCause?: RevisionCause
@@ -463,7 +463,7 @@ export type CasMasterCommitOutcome =
       status: 'conflict'
       humanSha256: string
       candidatePath: string
-      candidateLedgerPath: string
+      candidateFindingsLedgerPath: string
       candidateDecisionsPath: string
     }
 
@@ -489,12 +489,12 @@ export async function commitMasterPlanWithCas(
       // Concurrent human edit detected! Never overwrite.
       const candTag = `candidate-v${pad2(nextRevision)}`
       const candidatePath = `.smartflows/staging/02-master-plan.${candTag}.md`
-      const candidateLedgerPath = `.smartflows/staging/02-ledger.${candTag}.json`
+      const candidateFindingsLedgerPath = `.smartflows/staging/02-findings-ledger.${candTag}.json`
       const candidateDecisionsPath = `.smartflows/staging/02-decisions.${candTag}.json`
 
       const newSha = sha256Text(params.newMasterMarkdown)
       writeTextAtomic(path.join(params.taskDir, candidatePath), params.newMasterMarkdown)
-      writeJsonAtomic(path.join(params.taskDir, candidateLedgerPath), {
+      writeJsonAtomic(path.join(params.taskDir, candidateFindingsLedgerPath), {
         ...params.ledger,
         targetMasterSha256: newSha
       })
@@ -508,7 +508,7 @@ export async function commitMasterPlanWithCas(
         expectedSha256: params.expectedTargetSha256 ?? '(nonexistent)',
         humanSha256: diskSha ?? '(deleted)',
         candidatePath,
-        candidateLedgerPath,
+        candidateFindingsLedgerPath,
         candidateDecisionsPath,
         detectedAt: new Date().toISOString()
       }
@@ -518,7 +518,7 @@ export async function commitMasterPlanWithCas(
         status: 'conflict',
         humanSha256: diskSha ?? '(deleted)',
         candidatePath,
-        candidateLedgerPath,
+        candidateFindingsLedgerPath,
         candidateDecisionsPath
       }
     }
@@ -531,7 +531,7 @@ export async function commitMasterPlanWithCas(
     writeTextAtomic(masterAbs, params.newMasterMarkdown)
     writeTextAtomic(path.join(params.taskDir, historyRel), params.newMasterMarkdown)
 
-    const finalLedger: LedgerArtifact = {
+    const finalLedger: FindingsLedgerArtifact = {
       ...params.ledger,
       updatedAt: now,
       targetMasterSha256: newSha
@@ -542,7 +542,7 @@ export async function commitMasterPlanWithCas(
       targetMasterSha256: newSha
     }
 
-    const ledgerRel = 'data/02-ledger.json'
+    const ledgerRel = 'data/02-findings-ledger.json'
     const decisionsRel = 'data/02-decisions.json'
     writeJsonAtomic(path.join(params.taskDir, ledgerRel), finalLedger)
     writeJsonAtomic(path.join(params.taskDir, decisionsRel), finalDecisions)
@@ -557,7 +557,7 @@ export async function commitMasterPlanWithCas(
       lastAuthor: 'agent',
       agentId: params.agentId,
       ...(params.revisionCause ? { revisionCause: params.revisionCause } : {}),
-      ledgerPath: ledgerRel,
+      findingsLedgerPath: ledgerRel,
       decisionsPath: decisionsRel,
       history: [
         ...priorHistory,
@@ -578,8 +578,8 @@ export async function commitMasterPlanWithCas(
 
     // Render human-readable `.md` views from canonical JSON
     writeTextAtomic(
-      path.join(params.taskDir, '02-ledger.md'),
-      renderLedgerMarkdown(finalLedger, finalDecisions)
+      path.join(params.taskDir, '02-findings-ledger.md'),
+      renderFindingsLedgerMarkdown(finalLedger, finalDecisions)
     )
     writeTextAtomic(
       path.join(params.taskDir, '02-decision-summary.md'),

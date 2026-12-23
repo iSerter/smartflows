@@ -215,7 +215,7 @@ describe('reads', () => {
     const open = vi.spyOn(HardenedGit, 'open')
     await t.engine.getTaskStatus(slug)
     expect(await t.engine.getImplementation(slug)).toEqual({
-      state: null, records: [], ledgerEntries: [], openFindings: [],
+      state: null, records: [], findingsLedgerEntries: [], openFindings: [],
       unresolvedAnchorFindingIds: [], openEscalations: []
     })
     expect(open).not.toHaveBeenCalled()
@@ -256,7 +256,7 @@ describe('reads', () => {
     const detail = await t.engine.getImplementation(slug)
     expect(detail.records[0]).toMatchObject({ kind: 'run', id: 'run-01', path: 'runs/run-01.json' })
     expect(detail.records.map((r) => r.kind)).toEqual(expect.arrayContaining(['build', 'review', 'landing', 'gate']))
-    expect(detail.ledgerEntries).toMatchObject([{ scopeId: 'T01', resolution: 'fixed' }])
+    expect(detail.findingsLedgerEntries).toMatchObject([{ scopeId: 'T01', resolution: 'fixed' }])
     expect(detail.openFindings).toEqual([])
     expect(await t.engine.getImplementationDiff(slug, 'T01', 40)).toMatchObject({ truncated: true })
     await expect(t.engine.getImplementationDiff(slug, 'HEAD')).rejects.toThrow(/Unknown task/)

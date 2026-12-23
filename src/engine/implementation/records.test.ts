@@ -44,7 +44,7 @@ const check = (scopeId = 'T01'): RecordDraft<'check'> => ({
   passed: true,
   failureFingerprint: null
 })
-const ledger: RecordDraft<'ledger'> = {
+const ledger: RecordDraft<'findings-ledger'> = {
   scopeId: 'T01',
   buildId: 'build-01',
   treeSha: GIT,
@@ -138,18 +138,18 @@ describe('implementation record store', () => {
   })
 
   it('gives the ID to the draft callback and supports a held lock', async () => {
-    const written = await writeImplementationRecordWithId(taskDir, 'ledger', 'T01', (id) => {
+    const written = await writeImplementationRecordWithId(taskDir, 'findings-ledger', 'T01', (id) => {
       expect(fs.existsSync(path.join(taskDir, '.smartflows/task.lock'))).toBe(true)
-      expect(id).toBe('ledger-01')
+      expect(id).toBe('findings-ledger-01')
       return ledger
     })
-    expect(written.path).toBe('T01/ledger-01.json')
+    expect(written.path).toBe('T01/findings-ledger-01.json')
     const second = await withTaskLock(taskDir, () =>
-      writeImplementationRecordUnsafe(taskDir, 'ledger', ledger)
+      writeImplementationRecordUnsafe(taskDir, 'findings-ledger', ledger)
     )
-    expect(second.record.id).toBe('ledger-02')
+    expect(second.record.id).toBe('findings-ledger-02')
     await expect(
-      writeImplementationRecordWithId(taskDir, 'ledger', 'T02', () => ledger)
+      writeImplementationRecordWithId(taskDir, 'findings-ledger', 'T02', () => ledger)
     ).rejects.toThrow(/different scope/)
   })
 

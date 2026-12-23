@@ -23,7 +23,7 @@ describe('createTaskRunner escalations', () => {
     expect(t.requests.at(-1)!.feedback).toContain('The plan is right about this.')
   })
 
-  it('raises a plan_invalidated ledger entry before any further gate', async () => {
+  it('raises a plan_invalidated findings ledger entry before any further gate', async () => {
     const entry = {
       ...fixes('F-build-01'),
       resolution: 'plan_invalidated' as const,
@@ -31,12 +31,12 @@ describe('createTaskRunner escalations', () => {
       targetHeading: 'Plan'
     }
     const t = await setupRunner({
-      steps: [NEW, { report: { ledgerEntries: [entry] } }],
+      steps: [NEW, { report: { findingsLedgerEntries: [entry] } }],
       verdicts: ['MAJOR']
     })
     expect(await t.run()).toMatchObject({
       status: 'escalated',
-      record: { findingIds: ['F-build-01'], source: { kind: 'ledger' } }
+      record: { findingIds: ['F-build-01'], source: { kind: 'findings-ledger' } }
     })
     expect(t.log.at(-1)).toBe('build:review-revision')
     expect(t.records().landing).toEqual([])
@@ -76,7 +76,7 @@ describe('createTaskRunner resume', () => {
 
   it('revises a tree that was already rejected instead of reviewing it again', async () => {
     const t = await setupRunner({
-      steps: [NEW, { ...NEWER, report: { ledgerEntries: [fixes('F-build-01')] } }],
+      steps: [NEW, { ...NEWER, report: { findingsLedgerEntries: [fixes('F-build-01')] } }],
       verdicts: ['MAJOR']
     })
     await t.run({ passes: [pass('p1', 0)] })

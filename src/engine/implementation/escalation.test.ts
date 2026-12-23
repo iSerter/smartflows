@@ -2,14 +2,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { CodeLedgerEntry, CodeReviewRecord } from '../../schemas/implementation'
+import type { CodeFindingsLedgerEntry, CodeReviewRecord } from '../../schemas/implementation'
 import { resolveEffectiveConfig } from '../../schemas/presets'
-import { computeActiveCodeFindings } from '../ledgerVerifier'
+import { computeActiveCodeFindings } from '../findingsLedgerVerifier'
 import { sha256File } from '../utils'
 import {
   collectDismissedFindingIds,
   dismissEscalation,
-  escalationFromLedgerEntries,
+  escalationFromFindingsLedgerEntries,
   hasOpenEscalation,
   listOpenEscalations,
   raiseEscalation,
@@ -136,8 +136,8 @@ describe('raising', () => {
     expect(await raise({ findingIds: [] })).toMatchObject({ created: true, record: { id: 'E02' } })
   })
 
-  it('builds an escalation from plan_invalidated ledger entries only', async () => {
-    const entry = (findingId: string, over: Partial<CodeLedgerEntry>): CodeLedgerEntry => ({
+  it('builds an escalation from plan_invalidated findings ledger entries only', async () => {
+    const entry = (findingId: string, over: Partial<CodeFindingsLedgerEntry>): CodeFindingsLedgerEntry => ({
       findingId,
       sourceId: 'review-01',
       kind: 'code_finding',
@@ -146,9 +146,9 @@ describe('raising', () => {
       ...over
     })
     const fixed = entry('F2', { resolution: 'fixed', citedFile: 'a.ts' })
-    expect(escalationFromLedgerEntries([fixed])).toBeNull()
+    expect(escalationFromFindingsLedgerEntries([fixed])).toBeNull()
     expect(
-      escalationFromLedgerEntries([
+      escalationFromFindingsLedgerEntries([
         entry('F1', { rationale: 'No such API.', targetHeading: 'Storage' }),
         fixed
       ])

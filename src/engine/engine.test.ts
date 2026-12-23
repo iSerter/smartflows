@@ -22,7 +22,7 @@ import {
   sha256File,
   validateAndNormalizeTaskGraph,
   validateRequiredPlanHeadings,
-  verifyLedger
+  verifyFindingsLedger
 } from '../index'
 import { TaskGraphArtifactSchema, type TaskNode } from '../schemas/artifacts'
 import { installLandingFixture, put, SLUG } from './implementation/testing/landingFixture'
@@ -56,7 +56,7 @@ function initGitRepo(dir: string): void {
   execFileSync('git', ['commit', '-m', 'initial commit'], { cwd: dir, stdio: 'ignore' })
 }
 
-describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => {
+describe('Presets, Slot Override Rules, Heading Parser & FindingsLedgerVerifier', () => {
   it('replaces top-level planning slots as a whole without implicit array merging (§4.1)', () => {
     const cfg = resolveEffectiveConfig({
       version: 1,
@@ -197,7 +197,7 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
     expect(valid.missingHeadings).toEqual([])
   })
 
-  it('enforces strict LedgerVerifier rules on targetHeading existence, summary length, rationale length, and noteId', () => {
+  it('enforces strict FindingsLedgerVerifier rules on targetHeading existence, summary length, rationale length, and noteId', () => {
     const headings = parseMarkdownHeadings(buildValidPlanMarkdown('Master'))
     const required = [
       {
@@ -225,8 +225,8 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
       }
     ]
 
-    // Bad ledger: nonexistent heading + short rationale + unknown noteId
-    const badCheck = verifyLedger({
+    // Bad findings ledger: nonexistent heading + short rationale + unknown noteId
+    const badCheck = verifyFindingsLedger({
       requiredFindings: required,
       parsedMasterHeadings: headings,
       notes: { version: 1, notes: [{ id: 'NOTE-01', createdAt: 'now', author: 'human', text: 'Phase 2', scope: 'global', targetIds: [] }] },
@@ -269,8 +269,8 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
       ])
     )
 
-    // Valid ledger
-    const goodCheck = verifyLedger({
+    // Valid findings ledger
+    const goodCheck = verifyFindingsLedger({
       requiredFindings: required,
       parsedMasterHeadings: headings,
       notes: { version: 1, notes: [{ id: 'NOTE-01', createdAt: 'now', author: 'human', text: 'Phase 2', scope: 'global', targetIds: [] }] },
@@ -593,7 +593,7 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
         output: buildValidPlanMarkdown('Master Plan v1'),
         sessionId: 'synth-v1'
       },
-      // 7. Master Synthesis v1 — Step B (Ledger + Decisions)
+      // 7. Master Synthesis v1 — Step B (Findings Ledger + Decisions)
       {
         match: { promptIncludes: 'produce Step B' },
         output: {
@@ -677,7 +677,7 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
         output: buildValidPlanMarkdown('Master Plan v2 (Hardened Host/Origin Guard)'),
         sessionId: 'synth-v2'
       },
-      // 11. Auto-Revision v2 — Step B (includes M-R02-B01 in ledger!)
+      // 11. Auto-Revision v2 — Step B (includes M-R02-B01 in findings ledger!)
       {
         match: { promptIncludes: 'produce Step B' },
         output: {

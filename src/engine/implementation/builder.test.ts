@@ -132,7 +132,7 @@ describe('createBuilderInvoker', () => {
       resolution: 'fixed' as const
     }
     for (const summaryOfChange of ['old answer', 'new answer']) {
-      await writeImplementationRecord(taskDir, 'ledger', {
+      await writeImplementationRecord(taskDir, 'findings-ledger', {
         scopeId: 'T01', buildId: 'build-01', treeSha, codeTreeSha,
         entries: [{ ...entry, summaryOfChange }]
       })
@@ -147,13 +147,13 @@ describe('createBuilderInvoker', () => {
     await t.build({ cause: 'check-repair', feedback: 'fix the red test' })
 
     expect(Object.keys(seen).sort()).toEqual([
-      'human-notes.md', 'ledger.json', 'master-plan.md', 'prior-failures.md', 'prompt', 'task-spec.md'
+      'findings-ledger.json', 'human-notes.md', 'master-plan.md', 'prior-failures.md', 'prompt', 'task-spec.md'
     ])
     expect(seen['task-spec.md']).toBe('# T01')
     expect(seen['master-plan.md']).toBe('# Plan\n')
     expect(seen['human-notes.md']).toContain('Prefer small files')
     expect(seen['prior-failures.md']).toMatch(/pnpm test[\s\S]*red[\s\S]*fix the red test/)
-    expect(JSON.parse(seen['ledger.json']!)).toEqual([{ ...entry, summaryOfChange: 'new answer' }])
+    expect(JSON.parse(seen['findings-ledger.json']!)).toEqual([{ ...entry, summaryOfChange: 'new answer' }])
     expect(seen.prompt).toContain('`/context/context/prior-failures.md`')
     expect(seen.prompt).toContain('fix the red test')
   })

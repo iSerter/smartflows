@@ -38,7 +38,7 @@ function fakeDetail(slug: string): FullTaskDetail {
         lastVerifiedSha256: null,
         diffSinceLastVerified: '',
         headingsCheck: null,
-        ledgerCheck: null,
+        findingsLedgerCheck: null,
         passStatuses: [],
         allPassesVerifiedOnLatestAgentRevision: false
       },
@@ -51,7 +51,7 @@ function fakeDetail(slug: string): FullTaskDetail {
       briefMarkdown: `# ${slug}`,
       masterPlanMarkdown: null,
       decisionSummaryMarkdown: null,
-      ledgerMarkdown: null,
+      findingsLedgerMarkdown: null,
       conflictCandidateMarkdown: null,
       proposals: [],
       proposalReviews: [],
@@ -60,7 +60,7 @@ function fakeDetail(slug: string): FullTaskDetail {
       splitTasks: []
     },
     records: {
-      ledger: null,
+      findingsLedger: null,
       decisions: null,
       notes: null,
       clarifications: null,

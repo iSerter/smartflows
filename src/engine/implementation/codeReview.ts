@@ -23,8 +23,8 @@ import {
   CodeReviewPayloadSchema,
   type BuilderEscalation,
   type CodeFinding,
-  type CodeLedgerArtifact,
-  type CodeLedgerEntry,
+  type CodeFindingsLedgerArtifact,
+  type CodeFindingsLedgerEntry,
   type CodeReviewPayload,
   type CodeReviewRecord
 } from '../../schemas/implementation'
@@ -32,9 +32,9 @@ import { CODE_REVIEW_OUTPUT_JSON_SCHEMA } from '../../schemas/jsonSchemas'
 import type { PassBadgeWire } from '../../schemas/wireTypes'
 import {
   computeActiveCodeFindings,
-  verifyLedger,
-  type LedgerVerificationViolation
-} from '../ledgerVerifier'
+  verifyFindingsLedger,
+  type FindingsLedgerVerificationViolation
+} from '../findingsLedgerVerifier'
 import {
   AgentUnavailableError,
   NoReviewerAvailableError,
@@ -55,7 +55,7 @@ import {
   type ReviewRequest
 } from './contracts'
 import { isProtectedPath, matchPathGlob, parseRawDiff } from './diffAudit'
-import { collectDismissedFindingIds, escalationFromLedgerEntries } from './escalation'
+import { collectDismissedFindingIds, escalationFromFindingsLedgerEntries } from './escalation'
 import type { HardenedGit, TreeEntry } from './gitPlumbing'
 import {
   CONTEXT_FILES,
@@ -89,7 +89,7 @@ const REPLACEABLE: ReadonlySet<CliRunError['code']> = new Set([
 type Detections = Awaited<ReturnType<CliAgentRegistry['detectAll']>>
 type ReviewRecords = Pick<
   ImplementationRecords,
-  'build' | 'review' | 'ledger' | 'escalation' | 'decision'
+  'build' | 'review' | 'findings-ledger' | 'escalation' | 'decision'
 >
 
 const isBlocking = (f: CodeFinding): boolean => f.severity === 'BLOCKER' || f.severity === 'MAJOR'
@@ -120,7 +120,7 @@ export function nextPassToRun(
   return passes.find((p) => !approved.has(p.id)) ?? null
 }
 
-// ── Findings and the code ledger ───────────────────────────────────────
+// ── Findings and the code findings ledger ───────────────────────────────────────
 
 interface KnownFinding {
   finding: CodeFinding
@@ -136,9 +136,9 @@ function findingsById(records: ReviewRecords, scopeId: string): Map<string, Know
 }
 
 /** The newest answer to each finding, without those that no longer count. */
-function settledEntries(records: ReviewRecords, scopeId: string): CodeLedgerEntry[] {
-  const answers = new Map<string, { entry: CodeLedgerEntry; at: number }>()
-  for (const ledger of records.ledger) {
+function settledEntries(records: ReviewRecords, scopeId: string): CodeFindingsLedgerEntry[] {
+  const answers = new Map<string, { entry: CodeFindingsLedgerEntry; at: number }>()
+  for (const ledger of records['findings-ledger']) {
     if (ledger.scopeId !== scopeId) continue
     for (const entry of ledger.entries) {
       answers.set(entry.findingId, { entry, at: Date.parse(ledger.createdAt) })
@@ -166,7 +166,7 @@ function requiredFindings(records: ReviewRecords, scopeId: string) {
   }).required
 }
 
-/** BLOCKER and MAJOR findings of a scope that still need a ledger entry, for the builder. */
+/** BLOCKER and MAJOR findings of a scope that still need a findings ledger entry, for the builder. */
 export function listOpenCodeFindings(all: ReviewRecords, scopeId: string): PromptFinding[] {
   const records = sinceFreshStart(all, scopeId)
   const settled = new Set(settledEntries(records, scopeId).map((e) => e.findingId))
@@ -176,7 +176,7 @@ export function listOpenCodeFindings(all: ReviewRecords, scopeId: string): Promp
     .map((r) => ({ ...known.get(r.id)!.finding, sourceId: r.sourceId }))
 }
 
-export interface VerifyCodeLedgerInput {
+export interface VerifyCodeFindingsLedgerInput {
   git: HardenedGit
   taskDir: string
   scopeId: string
@@ -186,27 +186,27 @@ export interface VerifyCodeLedgerInput {
   baseTreeSha: string
   treeSha: string
   codeTreeSha: string
-  /** `ledgerEntries` of the builder report. Earlier valid answers are added. */
-  entries: CodeLedgerEntry[]
+  /** `findingsLedgerEntries` of the builder report. Earlier valid answers are added. */
+  entries: CodeFindingsLedgerEntry[]
 }
 
-export type CodeLedgerOutcome =
+export type CodeFindingsLedgerOutcome =
   | {
       ok: true
-      record: CodeLedgerArtifact
+      record: CodeFindingsLedgerArtifact
       recordPath: string
       /** Set when an entry says `plan_invalidated`: raise it and do not land. */
       escalation: BuilderEscalation | null
     }
-  | (GateFailure & { violations: LedgerVerificationViolation[] })
+  | (GateFailure & { violations: FindingsLedgerVerificationViolation[] })
 
-/** Checks that every blocking finding is answered, and records the ledger only if so. */
-export async function verifyCodeLedger(input: VerifyCodeLedgerInput): Promise<CodeLedgerOutcome> {
+/** Checks that every blocking finding is answered, and records the findings ledger only if so. */
+export async function verifyCodeFindingsLedger(input: VerifyCodeFindingsLedgerInput): Promise<CodeFindingsLedgerOutcome> {
   const { git, taskDir, scopeId } = input
   const records = sinceFreshStart(loadImplementationRecords(taskDir), scopeId)
   const known = findingsById(records, scopeId)
 
-  const fresh = input.entries.flatMap((entry): CodeLedgerEntry[] => {
+  const fresh = input.entries.flatMap((entry): CodeFindingsLedgerEntry[] => {
     const source = known.get(entry.findingId)
     // An entry for an invented finding answers nothing; a mistyped ID shows up as missing.
     if (!source) return []
@@ -238,7 +238,7 @@ export async function verifyCodeLedger(input: VerifyCodeLedgerInput): Promise<Co
   const deleted = parseRawDiff(await git.rawDiff(input.baseTreeSha, input.treeSha))
     .filter((e) => e.status === 'D')
     .map((e) => e.path)
-  const { ok, violations } = verifyLedger({
+  const { ok, violations } = verifyFindingsLedger({
     entries,
     requiredFindings: requiredFindings(records, scopeId),
     parsedMasterHeadings: [],
@@ -247,13 +247,13 @@ export async function verifyCodeLedger(input: VerifyCodeLedgerInput): Promise<Co
       treePaths: new Set((await git.listTree(input.treeSha)).keys()),
       deletedPaths: new Set(deleted)
     },
-    ledgerLabel: `${scopeId} code ledger`
+    findingsLedgerLabel: `${scopeId} code findings ledger`
   })
   if (!ok) {
     return {
       ok: false,
       reason: 'review-blocked',
-      message: `The code ledger of ${scopeId} has ${violations.length} problem(s).`,
+      message: `The code findings ledger of ${scopeId} has ${violations.length} problem(s).`,
       evidencePaths: [],
       repairable: true,
       repairMessage: violations.map((v) => `- ${v.message}`).join('\n'),
@@ -262,7 +262,7 @@ export async function verifyCodeLedger(input: VerifyCodeLedgerInput): Promise<Co
   }
   const { record, path: recordPath } = await writeImplementationRecordWithId(
     taskDir,
-    'ledger',
+    'findings-ledger',
     scopeId,
     () => ({
       scopeId,
@@ -272,7 +272,7 @@ export async function verifyCodeLedger(input: VerifyCodeLedgerInput): Promise<Co
       entries
     })
   )
-  return { ok: true, record, recordPath, escalation: escalationFromLedgerEntries(entries) }
+  return { ok: true, record, recordPath, escalation: escalationFromFindingsLedgerEntries(entries) }
 }
 
 // ── Review trees and anchors ───────────────────────────────────────────
@@ -702,7 +702,7 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
         : item.specMarkdown,
       plan,
       ...(notes && notes.notes.length > 0 ? { notes: renderNotesMarkdown(notes) } : {}),
-      ...(ledger.length > 0 ? { ledger: JSON.stringify(ledger, null, 2) } : {}),
+      ...(ledger.length > 0 ? { findingsLedger: JSON.stringify(ledger, null, 2) } : {}),
       ...(check ? { checks: JSON.stringify(check, null, 2) } : {}),
       diff,
       ...(diffSinceFirstPass ? { diffSinceFirstPass } : {})

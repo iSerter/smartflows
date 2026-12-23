@@ -10,7 +10,7 @@ export * from './schemas/wireTypes'
 
 export * from './engine/utils'
 export * from './engine/headings'
-export * from './engine/ledgerVerifier'
+export * from './engine/findingsLedgerVerifier'
 export * from './engine/renderers'
 export * from './engine/state'
 export * from './engine/inventory'

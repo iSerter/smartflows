@@ -13,7 +13,7 @@ import type {
 import { sha256Text } from '../utils'
 import { auditTree, hasCheckpoint, writeBuildWithCheckpoint } from './candidates'
 import { combineCheckCommands } from './checks'
-import { listOpenCodeFindings, nextPassToRun, verifyCodeLedger } from './codeReview'
+import { listOpenCodeFindings, nextPassToRun, verifyCodeFindingsLedger } from './codeReview'
 import type {
   BuilderInvoker,
   CheckRunner,
@@ -328,9 +328,9 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
     const path = recordRelPath('build', found)
     const sources = [
       path,
-      ...records.ledger
+      ...records['findings-ledger']
         .filter((l) => l.scopeId === scopeId && l.buildId === found.id)
-        .map((l) => recordRelPath('ledger', l))
+        .map((l) => recordRelPath('findings-ledger', l))
     ]
     const raised = records.escalation.findLast((e) => sources.includes(e.source.recordPath))
     if (raised) {
@@ -458,14 +458,14 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
     const hasFindings = reviews.some((r) =>
       r.findings.some((f) => f.severity === 'BLOCKER' || f.severity === 'MAJOR')
     )
-    // A review of this build started only after its ledger was accepted.
+    // A review of this build started only after its findings ledger was accepted.
     const accepted =
       c.ledgerVerified ||
       reviews.some((r) => r.buildId === build.id) ||
-      records.ledger.some((l) => l.scopeId === scopeId && l.buildId === build.id)
+      records['findings-ledger'].some((l) => l.scopeId === scopeId && l.buildId === build.id)
     if (accepted || !hasFindings) return null
 
-    const verified = await verifyCodeLedger({
+    const verified = await verifyCodeFindingsLedger({
       git,
       taskDir,
       scopeId,
@@ -473,18 +473,18 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
       baseTreeSha: build.baseTreeSha,
       treeSha: build.treeSha,
       codeTreeSha: build.codeTreeSha,
-      entries: build.report?.ledgerEntries ?? []
+      entries: build.report?.findingsLedgerEntries ?? []
     })
     if (!verified.ok) {
       if (ledgerRetried || !chargePass(build.passId)) {
         return pause(verified, [c.path], verified.repairMessage)
       }
       ledgerRetried = true
-      return buildFrom(build, { cause: 'ledger-retry', feedback: verified.repairMessage })
+      return buildFrom(build, { cause: 'findings-ledger-retry', feedback: verified.repairMessage })
     }
     ledgerRetried = false
     if (!verified.escalation) return null
-    return escalate(c, verified.escalation, { kind: 'ledger', recordPath: verified.recordPath })
+    return escalate(c, verified.escalation, { kind: 'findings-ledger', recordPath: verified.recordPath })
   }
 
   const runChecks = async (
@@ -669,7 +669,7 @@ async function runTask(opts: CreateTaskRunnerOptions, req: TaskRunRequest): Prom
     if (answered) return answered
     c = { ...c, ledgerVerified: true }
 
-    const explained = report?.noChangeReason || report?.ledgerEntries.length
+    const explained = report?.noChangeReason || report?.findingsLedgerEntries.length
     if (c.build.treeSha === c.build.baseTreeSha && !explained) {
       const failure: GateFailure = {
         ok: false,

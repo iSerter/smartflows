@@ -2,7 +2,7 @@ import type {
   ClarificationsArtifact,
   DecisionsArtifact,
   HumanNote,
-  LedgerArtifact,
+  FindingsLedgerArtifact,
   MasterReviewArtifact,
   NotesArtifact,
   ProposalReviewArtifact,
@@ -166,18 +166,18 @@ export function renderProposalReviewMarkdown(rev: ProposalReviewArtifact): strin
   return lines.join('\n')
 }
 
-export function renderLedgerMarkdown(
-  ledger: LedgerArtifact,
+export function renderFindingsLedgerMarkdown(
+  ledger: FindingsLedgerArtifact,
   decisions: DecisionsArtifact
 ): string {
   const lines: string[] = [
-    '# Adoption & Resolution Ledger + Architectural Decisions (`02-master-plan.md`)',
+    '# Findings Ledger + Architectural Decisions (`02-master-plan.md`)',
     '',
     `- **Updated At:** ${ledger.updatedAt}`,
     `- **Target Master Plan SHA-256:** \`${ledger.targetMasterSha256.slice(0, 12)}\``,
     `- **Total Tracked Entries:** ${ledger.entries.length}`,
     '',
-    '## 1. Adoption & Resolution Ledger',
+    '## 1. Findings Ledger',
     ''
   ]
 
@@ -227,7 +227,7 @@ export function renderLedgerMarkdown(
 
 export function renderDecisionSummaryMarkdown(
   decisions: DecisionsArtifact,
-  ledger: LedgerArtifact,
+  ledger: FindingsLedgerArtifact,
   manifest: TaskManifest
 ): string {
   const adoptedCount = ledger.entries.filter((e) => e.resolution === 'adopted').length
@@ -240,7 +240,7 @@ export function renderDecisionSummaryMarkdown(
     `- **Updated At:** ${decisions.updatedAt}`,
     `- **Master Plan:** \`02-master-plan.md\` (\`${decisions.targetMasterSha256.slice(0, 12)}\`)`,
     `- **Lineage:** ${manifest.proposals.filter((s) => s.status === 'active').length} active proposal(s), ${manifest.proposalReviews.length} cross-review(s), ${manifest.masterReviews.length} master review(s)`,
-    `- **Ledger Accounting:** ${adoptedCount} adopted · ${rejectedCount} rejected · ${noteCount} superseded by human note`,
+    `- **Findings Ledger Accounting:** ${adoptedCount} adopted · ${rejectedCount} rejected · ${noteCount} superseded by human note`,
     '',
     '## Executive Digest',
     '',

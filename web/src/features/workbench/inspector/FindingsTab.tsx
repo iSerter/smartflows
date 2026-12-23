@@ -57,10 +57,10 @@ export function FindingsTab({
       ...(implementation ? buildCodeFindings(implementation) : []),
       ...buildCombinedFindings({
         activeRequiredFindings: detail.state.activeRequiredFindings ?? [],
-        ledgerEntries: detail.records.ledger?.entries ?? []
+        findingsLedgerEntries: detail.records.findingsLedger?.entries ?? []
       })
     ],
-    [implementation, detail.state.activeRequiredFindings, detail.records.ledger]
+    [implementation, detail.state.activeRequiredFindings, detail.records.findingsLedger]
   )
 
   const summary = useMemo(() => summarizeFindings(allItems), [allItems])

@@ -100,7 +100,7 @@ describe('buildBuilderPrompt', () => {
       'hook-repair',
       'check-repair',
       'review-revision',
-      'ledger-retry',
+      'findings-ledger-retry',
       'integration-fix'
     ]
     expect(new Set(causes.map((cause) => builder({ cause }))).size).toBe(causes.length)
@@ -121,7 +121,7 @@ describe('buildBuilderPrompt', () => {
     expect(formatCommandFailure({ command: 'x', exitCode: null, output: '' })).toContain('killed')
   })
 
-  it('asks for a ledger entry per finding with the allowed resolutions', () => {
+  it('asks for a findings ledger entry per finding with the allowed resolutions', () => {
     const prompt = builder({
       cause: 'review-revision',
       openFindings: [finding('F1', { sourceId: 'review-02' }), finding('F2')]
@@ -129,7 +129,7 @@ describe('buildBuilderPrompt', () => {
     expect(prompt).toContain('"id": "F1"')
     expect(prompt).toContain('"sourceId": "review-02"')
     expect(prompt).toContain('"id": "F2"')
-    const entry = BUILDER_REPORT_OUTPUT_JSON_SCHEMA.properties.ledgerEntries.items.properties
+    const entry = BUILDER_REPORT_OUTPUT_JSON_SCHEMA.properties.findingsLedgerEntries.items.properties
     for (const resolution of entry.resolution.enum) expect(prompt).toContain(`\`${resolution}\``)
     expect(prompt).toContain('at least 40 characters')
     expect(prompt).toContain('at least 20 characters')
@@ -157,7 +157,7 @@ describe('review prompts', () => {
   const base = {
     passId: 'security',
     rubricText: loadRubricText('builtin:security', '/repo'),
-    context: { dir: '/ctx', files: ['diff', 'ledger'] as const },
+    context: { dir: '/ctx', files: ['diff', 'findingsLedger'] as const },
     findingIdPrefix: 'T03-build-02-security',
     diff: '+const a = 1'
   }

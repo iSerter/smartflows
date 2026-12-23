@@ -19,7 +19,7 @@ data/04-implementation/*/build-*.json
 data/04-implementation/*/check-*.json
 data/04-implementation/*/review-*.json
 data/04-implementation/*/review-*.md
-data/04-implementation/*/ledger-*.json
+data/04-implementation/*/findings-ledger-*.json
 `
 
 /**

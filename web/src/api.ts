@@ -43,7 +43,7 @@ export interface EvaluatedTaskStateDto {
     expectedSha256: string
     humanSha256: string
     candidatePath: string
-    candidateLedgerPath?: string
+    candidateFindingsLedgerPath?: string
     candidateDecisionsPath?: string
     detectedAt: string
   } | null
@@ -61,7 +61,7 @@ export interface EvaluatedTaskStateDto {
     lastVerifiedSha256: string | null
     diffSinceLastVerified: string
     headingsCheck: { ok: boolean; missingHeadings: string[]; parsedHeadings: any[] } | null
-    ledgerCheck: {
+    findingsLedgerCheck: {
       ok: boolean
       totalRequired: number
       resolvedCount: number
@@ -97,7 +97,7 @@ export interface FullTaskDetail {
     briefMarkdown: string
     masterPlanMarkdown: string | null
     decisionSummaryMarkdown: string | null
-    ledgerMarkdown: string | null
+    findingsLedgerMarkdown: string | null
     conflictCandidateMarkdown: string | null
     proposals: Array<any & { markdown: string }>
     proposalReviews: Array<any & { markdown: string; data: any }>
@@ -106,7 +106,7 @@ export interface FullTaskDetail {
     splitTasks: Array<{ path: string; markdown: string }>
   }
   records: {
-    ledger: any | null
+    findingsLedger: any | null
     decisions: any | null
     notes: { version: number; notes: Array<{ id: string; createdAt: string; author: string; text: string; scope: 'global' | 'scoped'; targetIds: string[] }> } | null
     clarifications: any | null
@@ -143,7 +143,7 @@ export type ImplementationRecordKindDto =
   | 'build'
   | 'check'
   | 'review'
-  | 'ledger'
+  | 'findings-ledger'
   | 'landing'
   | 'gate'
   | 'escalation'
@@ -164,7 +164,7 @@ export interface CodeAnchorDto {
   endLine?: number
 }
 
-export interface CodeLedgerEntryDto {
+export interface CodeFindingsLedgerEntryDto {
   findingId: string
   sourceId: string
   kind: string
@@ -194,7 +194,7 @@ export interface ImplementationDetailDto {
   /** Null until implementation records exist. */
   state: ImplementationStateWire | null
   records: ImplementationRecordSummaryDto[]
-  ledgerEntries: CodeLedgerEntryDto[]
+  findingsLedgerEntries: CodeFindingsLedgerEntryDto[]
   /** Blocking review findings that nobody has answered yet. */
   openFindings: OpenCodeFindingDto[]
   /** Findings that point at a file or line the reviewed code does not have. */

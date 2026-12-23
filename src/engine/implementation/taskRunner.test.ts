@@ -113,7 +113,7 @@ describe('createTaskRunner gates', () => {
 describe('createTaskRunner reviews', () => {
   it('revises for the rejecting pass and never repeats an approved one', async () => {
     const t = await setupRunner({
-      steps: [NEW, { ...NEWER, report: { ledgerEntries: [fixes('F-build-01')] } }],
+      steps: [NEW, { ...NEWER, report: { findingsLedgerEntries: [fixes('F-build-01')] } }],
       verdicts: ['approve', 'MAJOR', 'approve']
     })
     expect(await t.run({ passes: [pass('p1'), pass('p2')] })).toMatchObject({ status: 'landed' })
@@ -132,17 +132,17 @@ describe('createTaskRunner reviews', () => {
     })
   })
 
-  it('gives one ledger retry, paid by the pass', async () => {
-    const steps = [NEW, NEWER, { report: { ledgerEntries: [fixes('F-build-01')] } }]
+  it('gives one findings ledger retry, paid by the pass', async () => {
+    const steps = [NEW, NEWER, { report: { findingsLedgerEntries: [fixes('F-build-01')] } }]
     const t = await setupRunner({ steps, verdicts: ['MAJOR', 'approve'] })
     expect(await t.run({ passes: [pass('p1', 2)] })).toMatchObject({ status: 'landed' })
     expect(t.log.filter((l) => l.startsWith('build'))).toEqual([
-      'build:initial', 'build:review-revision', 'build:ledger-retry'
+      'build:initial', 'build:review-revision', 'build:findings-ledger-retry'
     ])
     expect(t.requests[2]!.feedback).toContain('F-build-01')
   })
 
-  it('pauses when no round is left for a ledger retry', async () => {
+  it('pauses when no round is left for a findings ledger retry', async () => {
     const t = await setupRunner({ steps: [NEW, NEWER], verdicts: ['MAJOR'] })
     expect(await t.run()).toMatchObject(paused('review-blocked', /F-build-01/))
     expect(t.log.at(-1)).toBe('build:review-revision')

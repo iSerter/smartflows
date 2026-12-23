@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LedgerArtifactSchema, TaskManifestSchema, type TaskNode } from './artifacts'
+import { FindingsLedgerArtifactSchema, TaskManifestSchema, type TaskNode } from './artifacts'
 import {
   AmendSplitPayloadSchema,
   BuilderReportSchema,
@@ -67,7 +67,7 @@ const samples: Record<ImplementationRecordKind, Record<string, unknown>> = {
     checkpointRef: 'refs/smartflows/x/T01/build-01',
     taskSpecSha256: sha,
     audit,
-    report: { summary: 'did it', testsAdded: [], ledgerEntries: [] }
+    report: { summary: 'did it', testsAdded: [], findingsLedgerEntries: [] }
   },
   check: {
     ...base,
@@ -116,9 +116,9 @@ const samples: Record<ImplementationRecordKind, Record<string, unknown>> = {
     unresolvedAnchorFindingIds: [],
     nonBlockingNotes: []
   },
-  ledger: {
+  'findings-ledger': {
     ...base,
-    id: 'ledger-01',
+    id: 'findings-ledger-01',
     scopeId: 'T01',
     buildId: 'build-02',
     ...tree,
@@ -237,7 +237,7 @@ describe('implementation records', () => {
     expect(BuilderReportSchema.parse({ summary: 'x' })).toEqual({
       summary: 'x',
       testsAdded: [],
-      ledgerEntries: []
+      findingsLedgerEntries: []
     })
     expect(AmendSplitPayloadSchema.parse({})).toEqual({
       changed: [],
@@ -273,7 +273,7 @@ describe('implementation records', () => {
     }
   })
 
-  it('still parses a pre-implementation manifest and ledger', () => {
+  it('still parses a pre-implementation manifest and findings ledger', () => {
     const manifest = TaskManifestSchema.parse({
       version: 1,
       slug: 'old',
@@ -284,7 +284,7 @@ describe('implementation records', () => {
     })
     expect('implementation' in manifest).toBe(false)
     expect(
-      LedgerArtifactSchema.parse({
+      FindingsLedgerArtifactSchema.parse({
         version: 1,
         updatedAt: 'x',
         targetMasterSha256: 'abc',

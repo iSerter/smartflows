@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { LedgerEntrySchema, TaskNodeSchema, type TaskNode } from './artifacts'
+import { FindingsLedgerEntrySchema, TaskNodeSchema, type TaskNode } from './artifacts'
 import { ModelFamilySchema } from './config'
 import { CodeLocationAnchorSchema, FindingSchema } from './findings'
 
@@ -95,8 +95,8 @@ export type ImplementationRunEndRecord = z.infer<typeof ImplementationRunEndReco
 
 // ── Builder report and builds ──────────────────────────────────────────
 
-export const CodeLedgerEntrySchema = LedgerEntrySchema
-export type CodeLedgerEntry = z.infer<typeof CodeLedgerEntrySchema>
+export const CodeFindingsLedgerEntrySchema = FindingsLedgerEntrySchema
+export type CodeFindingsLedgerEntry = z.infer<typeof CodeFindingsLedgerEntrySchema>
 
 export const BuilderEscalationSchema = z.object({
   findingIds: z.array(z.string().min(1)).default([]),
@@ -109,7 +109,7 @@ export type BuilderEscalation = z.infer<typeof BuilderEscalationSchema>
 export const BuilderReportSchema = z.object({
   summary: z.string().min(1),
   testsAdded: z.array(z.string().min(1)).default([]),
-  ledgerEntries: z.array(CodeLedgerEntrySchema).default([]),
+  findingsLedgerEntries: z.array(CodeFindingsLedgerEntrySchema).default([]),
   noChangeReason: z.string().min(1).optional(),
   escalation: BuilderEscalationSchema.optional()
 })
@@ -136,7 +136,7 @@ export const BuildCauseSchema = z.enum([
   'hook-repair',
   'check-repair',
   'review-revision',
-  'ledger-retry',
+  'findings-ledger-retry',
   'integration-fix',
   /** Engine-made candidates: no agent ran, but the captured tree changed. */
   'hook-reformat',
@@ -212,7 +212,7 @@ export const CheckRecordSchema = RecordBaseSchema.extend({
 })
 export type CheckRecord = z.infer<typeof CheckRecordSchema>
 
-// ── Reviews and the code ledger ────────────────────────────────────────
+// ── Reviews and the code findings ledger ────────────────────────────────────────
 
 export const CodeFindingSchema = FindingSchema.extend({ anchor: CodeLocationAnchorSchema })
 export type CodeFinding = z.infer<typeof CodeFindingSchema>
@@ -258,14 +258,14 @@ export const CodeReviewRecordSchema = RecordBaseSchema.extend({
 })
 export type CodeReviewRecord = z.infer<typeof CodeReviewRecordSchema>
 
-export const CodeLedgerArtifactSchema = RecordBaseSchema.extend({
-  id: recordId('ledger-'),
+export const CodeFindingsLedgerArtifactSchema = RecordBaseSchema.extend({
+  id: recordId('findings-ledger-'),
   scopeId: RecordScopeIdSchema,
   buildId: recordId('build-'),
   ...TreeBindingShape,
-  entries: z.array(CodeLedgerEntrySchema)
+  entries: z.array(CodeFindingsLedgerEntrySchema)
 })
-export type CodeLedgerArtifact = z.infer<typeof CodeLedgerArtifactSchema>
+export type CodeFindingsLedgerArtifact = z.infer<typeof CodeFindingsLedgerArtifactSchema>
 
 // ── Landings and wave gates ────────────────────────────────────────────
 
@@ -328,7 +328,7 @@ export const EscalationRecordSchema = RecordBaseSchema.extend({
   proposedPlanDelta: z.string().min(1),
   masterSha256: Sha256Schema,
   source: z.object({
-    kind: z.enum(['build', 'ledger']),
+    kind: z.enum(['build', 'findings-ledger']),
     recordPath: z.string().min(1)
   })
 })
@@ -369,7 +369,7 @@ export const ImplementationRecordKindSchema = z.enum([
   'build',
   'check',
   'review',
-  'ledger',
+  'findings-ledger',
   'landing',
   'gate',
   'escalation',
@@ -383,7 +383,7 @@ export const IMPLEMENTATION_RECORD_SCHEMAS = {
   build: BuildRecordSchema,
   check: CheckRecordSchema,
   review: CodeReviewRecordSchema,
-  ledger: CodeLedgerArtifactSchema,
+  'findings-ledger': CodeFindingsLedgerArtifactSchema,
   landing: LandingRecordSchema,
   gate: WaveGateRecordSchema,
   escalation: EscalationRecordSchema,

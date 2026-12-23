@@ -321,11 +321,11 @@ export const BUILDER_REPORT_OUTPUT_JSON_SCHEMA = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   type: 'object',
   additionalProperties: false,
-  required: ['summary', 'testsAdded', 'ledgerEntries'],
+  required: ['summary', 'testsAdded', 'findingsLedgerEntries'],
   properties: {
     summary: { type: 'string', minLength: 1 },
     testsAdded: { type: 'array', items: { type: 'string', minLength: 1 } },
-    ledgerEntries: {
+    findingsLedgerEntries: {
       type: 'array',
       items: {
         type: 'object',

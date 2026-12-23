@@ -35,7 +35,7 @@ function makeState(overrides: Partial<EvaluatedTaskStateDto> = {}): EvaluatedTas
       lastVerifiedSha256: null,
       diffSinceLastVerified: '',
       headingsCheck: null,
-      ledgerCheck: null,
+      findingsLedgerCheck: null,
       passStatuses: [],
       allPassesVerifiedOnLatestAgentRevision: false
     },

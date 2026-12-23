@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import type { LedgerEntry } from '../schemas/artifacts'
+import type { FindingsLedgerEntry } from '../schemas/artifacts'
 import type { CodeFinding, CodeReviewRecord } from '../schemas/implementation'
 import { parseMarkdownHeadings } from './headings'
 import {
   computeActiveCodeFindings,
-  verifyLedger,
+  verifyFindingsLedger,
   type ActiveRequiredFinding
-} from './ledgerVerifier'
+} from './findingsLedgerVerifier'
 
 const SHA = 'a'.repeat(40)
-const LABEL = 'data/04-implementation/T01/ledger-01.json'
+const LABEL = 'data/04-implementation/T01/findings-ledger-01.json'
 const codeTarget = {
   treePaths: new Set(['src/a.ts', 'src/a.test.ts']),
   deletedPaths: new Set(['src/old.ts'])
@@ -58,7 +58,7 @@ function review(
   }
 }
 
-function entry(resolution: LedgerEntry['resolution'], extra: Partial<LedgerEntry> = {}): LedgerEntry {
+function entry(resolution: FindingsLedgerEntry['resolution'], extra: Partial<FindingsLedgerEntry> = {}): FindingsLedgerEntry {
   return {
     findingId: 'F1',
     sourceId: 'review-01',
@@ -73,21 +73,21 @@ const required: ActiveRequiredFinding[] = computeActiveCodeFindings({
   reviews: [review('review-01', [finding('F1')])]
 }).required
 
-function verifyCode(entries: LedgerEntry[], requiredFindings = required) {
-  return verifyLedger({
+function verifyCode(entries: FindingsLedgerEntry[], requiredFindings = required) {
+  return verifyFindingsLedger({
     entries,
     requiredFindings,
     parsedMasterHeadings: [],
     targetKind: 'code',
     codeTarget,
-    ledgerLabel: LABEL
+    findingsLedgerLabel: LABEL
   })
 }
-const rules = (result: ReturnType<typeof verifyLedger>) => result.violations.map((v) => v.rule)
+const rules = (result: ReturnType<typeof verifyFindingsLedger>) => result.violations.map((v) => v.rule)
 
-describe('verifyLedger resolutions by target', () => {
+describe('verifyFindingsLedger resolutions by target', () => {
   // Each entry satisfies its own field rules, so only the target decides the verdict.
-  const valid: Array<[LedgerEntry, 'plan' | 'code']> = [
+  const valid: Array<[FindingsLedgerEntry, 'plan' | 'code']> = [
     [entry('adopted', { targetHeading: '## Design', summaryOfChange: 'x'.repeat(20) }), 'plan'],
     [entry('rejected', { rationale: 'x'.repeat(40) }), 'plan'],
     [entry('superseded_by_human_note', { noteId: 'NOTE-01', rationale: 'x'.repeat(20) }), 'plan'],
@@ -99,8 +99,8 @@ describe('verifyLedger resolutions by target', () => {
     (['plan', 'code'] as const).map((target) => [e.resolution, target, e, target === home] as const)
   )
 
-  it.each(cases)('%s in a %s ledger', (_resolution, targetKind, e, ok) => {
-    const result = verifyLedger({
+  it.each(cases)('%s in a %s findings ledger', (_resolution, targetKind, e, ok) => {
+    const result = verifyFindingsLedger({
       entries: [e],
       requiredFindings: required,
       parsedMasterHeadings: parseMarkdownHeadings('## Design'),
@@ -119,7 +119,7 @@ describe('verifyLedger resolutions by target', () => {
   })
 })
 
-describe('verifyLedger code rules', () => {
+describe('verifyFindingsLedger code rules', () => {
   it.each([
     ['existing file', { citedFile: 'src/a.ts' }, []],
     ['existing test', { citedTest: 'src/a.test.ts' }, []],
@@ -147,13 +147,13 @@ describe('verifyLedger code rules', () => {
     expect(rules(result)).toEqual(ok ? [] : ['rationale_too_short'])
   })
 
-  it('fails closed without a code target, even for an empty ledger', () => {
+  it('fails closed without a code target, even for an empty findings ledger', () => {
     const base = { parsedMasterHeadings: [], targetKind: 'code' as const }
-    const empty = verifyLedger({ ...base, entries: [], requiredFindings: [] })
+    const empty = verifyFindingsLedger({ ...base, entries: [], requiredFindings: [] })
     expect(empty.ok).toBe(false)
     expect(rules(empty)).toEqual(['missing_code_target'])
     expect(
-      verifyLedger({
+      verifyFindingsLedger({
         ...base,
         entries: [entry('fixed', { citedFile: 'src/a.ts' })],
         requiredFindings: required
@@ -173,10 +173,10 @@ describe('verifyLedger code rules', () => {
     expect(verifyCode([entry('adopted')]).violations[0]!.message).toContain(LABEL)
   })
 
-  it('defaults the label to 02-ledger.json', () => {
-    const result = verifyLedger({ entries: [], requiredFindings: required, parsedMasterHeadings: [] })
+  it('defaults the label to 02-findings-ledger.json', () => {
+    const result = verifyFindingsLedger({ entries: [], requiredFindings: required, parsedMasterHeadings: [] })
     expect(result.violations[0]!.message).toBe(
-      'Required code_finding \'F1\' (review-01: "Title F1") is missing from 02-ledger.json.'
+      'Required code_finding \'F1\' (review-01: "Title F1") is missing from 02-findings-ledger.json.'
     )
   })
 

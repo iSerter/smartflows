@@ -16,11 +16,11 @@ import { createSandboxedRegistry } from '../../../sandbox/sandboxedProvider'
 import { SecretPayload, type CredentialBridge, type SandboxSpec } from '../../../sandbox/types'
 import type { TaskGraphArtifact, TaskNode } from '../../../schemas/artifacts'
 import type { AgentConfig, ReviewPassConfig } from '../../../schemas/config'
-import type { CodeFinding, CodeLedgerEntry } from '../../../schemas/implementation'
+import type { CodeFinding, CodeFindingsLedgerEntry } from '../../../schemas/implementation'
 import { resolveEffectiveConfig } from '../../../schemas/presets'
 import { computeRepoId, sha256Text } from '../../utils'
 import type { SmartFlowsLiveEvent } from '../../workflows'
-import { createReviewInvoker, verifyCodeLedger } from '../codeReview'
+import { createReviewInvoker, verifyCodeFindingsLedger } from '../codeReview'
 import type { ReviewRequest, RunContext, WorkItem } from '../contracts'
 import { HardenedGit } from '../gitPlumbing'
 import { loadImplementationRecords, writeImplementationRecord, type RecordDraft } from '../records'
@@ -339,10 +339,10 @@ export async function setup(options: SetupOptions = {}) {
 
   const verify = async (
     treeSha: string,
-    entries: CodeLedgerEntry[],
-    over: Partial<Parameters<typeof verifyCodeLedger>[0]> = {}
+    entries: CodeFindingsLedgerEntry[],
+    over: Partial<Parameters<typeof verifyCodeFindingsLedger>[0]> = {}
   ) =>
-    verifyCodeLedger({
+    verifyCodeFindingsLedger({
       git,
       taskDir,
       scopeId: 'T01',

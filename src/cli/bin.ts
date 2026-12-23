@@ -514,7 +514,7 @@ export async function runCli(argv = process.argv): Promise<void> {
   // ── smartflows master <slug> ────────────────────────────────────────
   program
     .command('master <slug>')
-    .description('Synthesize or revise 02-master-plan.md + 02-ledger.json and run masterReviewPasses[]')
+    .description('Synthesize or revise 02-master-plan.md + 02-findings-ledger.json and run masterReviewPasses[]')
     .option('--agent <id>', 'Override synthesizer agent ID')
     .option('--notes <text>', 'Revisions / extra-notes directive')
     .option('--approve-if-clean', 'Record APPROVED_AUTO when all passes approve', false)
@@ -840,7 +840,7 @@ export async function runCli(argv = process.argv): Promise<void> {
             .map((p) => `${p.passId}:${p.verified ? `OK(${p.verifiedVia})` : 'OPEN'}`)
             .join(', ')
           console.log(
-            `Master Plan: sha=${state.masterPlanState.diskSha256?.slice(0, 12)} · headings=${state.masterPlanState.headingsCheck?.ok ? 'OK' : 'FAIL'} · ledger=${state.masterPlanState.ledgerCheck?.ok ? 'OK' : 'FAIL'} · passes=[${passes}]`
+            `Master Plan: sha=${state.masterPlanState.diskSha256?.slice(0, 12)} · headings=${state.masterPlanState.headingsCheck?.ok ? 'OK' : 'FAIL'} · findingsLedger=${state.masterPlanState.findingsLedgerCheck?.ok ? 'OK' : 'FAIL'} · passes=[${passes}]`
           )
         }
         if (state.hasStaleArtifacts) {

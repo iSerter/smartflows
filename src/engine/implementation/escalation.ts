@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type {
   BuilderEscalation,
-  CodeLedgerEntry,
+  CodeFindingsLedgerEntry,
   DecisionRecord,
   EscalationRecord
 } from '../../schemas/implementation'
@@ -95,11 +95,11 @@ function readMasterPlan(taskDir: string): { sha256: string; markdown: string } |
 
 // ── Raising ────────────────────────────────────────────────────────────
 
-/** Combines the `plan_invalidated` entries of one ledger, or null when it has none. */
-export function escalationFromLedgerEntries(entries: CodeLedgerEntry[]): BuilderEscalation | null {
+/** Combines the `plan_invalidated` entries of one findings ledger, or null when it has none. */
+export function escalationFromFindingsLedgerEntries(entries: CodeFindingsLedgerEntry[]): BuilderEscalation | null {
   const invalidated = entries.filter((e) => e.resolution === 'plan_invalidated')
   if (invalidated.length === 0) return null
-  const describe = (pick: (e: CodeLedgerEntry) => string | undefined, fallback: string) =>
+  const describe = (pick: (e: CodeFindingsLedgerEntry) => string | undefined, fallback: string) =>
     invalidated.map((e) => `${e.findingId} (${e.title}): ${pick(e)?.trim() || fallback}`).join('\n')
   return {
     findingIds: invalidated.map((e) => e.findingId),

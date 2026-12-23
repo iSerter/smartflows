@@ -243,7 +243,7 @@ function badgeReasonText(
     case 'CONFLICT':
       return 'A concurrent edit conflict on 02-master-plan.md needs resolution in the Workbench.'
     case 'MASTER_VERIFIED':
-      return 'Master plan passed headings, ledger, and review passes; ready for human approval.'
+      return 'Master plan passed headings, findings ledger, and review passes; ready for human approval.'
     case 'APPROVED':
       return 'Master plan has been approved.'
     case 'SPLIT_COMPLETE':

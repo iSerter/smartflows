@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import type { CodeLedgerEntry } from '../../schemas/implementation'
+import type { CodeFindingsLedgerEntry } from '../../schemas/implementation'
 import { listOpenCodeFindings } from './codeReview'
 import { writeImplementationRecord } from './records'
 import { finding, installReviewFixture, says, setup, taskDir } from './testing/reviewFixture'
 
 installReviewFixture()
 
-const entry = (findingId: string, over: Partial<CodeLedgerEntry> = {}): CodeLedgerEntry => ({
+const entry = (findingId: string, over: Partial<CodeFindingsLedgerEntry> = {}): CodeFindingsLedgerEntry => ({
   findingId,
   sourceId: 'review-01',
   kind: 'code_finding',
@@ -18,7 +18,7 @@ const entry = (findingId: string, over: Partial<CodeLedgerEntry> = {}): CodeLedg
 })
 const REBUTTAL = 'The caller already checks this value, see src/a.ts line 2.'
 
-describe('the code ledger', () => {
+describe('the code findings ledger', () => {
   async function rejected() {
     const t = await setup({ reviewers: { gemini: says([finding()]) } })
     const out = await t.review(t.baseTreeSha)
@@ -36,7 +36,7 @@ describe('the code ledger', () => {
       entry('invented')
     ])
     expect(out).toMatchObject({
-      ok: true, recordPath: 'T01/ledger-01.json', escalation: null,
+      ok: true, recordPath: 'T01/findings-ledger-01.json', escalation: null,
       record: { treeSha, buildId: 'build-01', entries: [{ sourceId: 'review-01', title: 'Wrong result' }] }
     })
     expect(out.ok && out.record.entries).toHaveLength(1)
@@ -44,12 +44,12 @@ describe('the code ledger', () => {
 
     t.reviewers.gemini = says()
     await t.review(treeSha)
-    expect(t.seen.at(-1)!.context['ledger.json']).toContain('It returns two.')
+    expect(t.seen.at(-1)!.context['findings-ledger.json']).toContain('It returns two.')
   })
 
   it('returns violations for a retry and writes nothing', async () => {
     const t = await rejected()
-    const rules = async (...entries: CodeLedgerEntry[]) => {
+    const rules = async (...entries: CodeFindingsLedgerEntry[]) => {
       const out = await t.verify(t.baseTreeSha, entries)
       expect(out).toMatchObject({ ok: false, reason: 'review-blocked', repairable: true })
       return out.ok ? [] : out.violations.map((v) => v.rule)
@@ -65,7 +65,7 @@ describe('the code ledger', () => {
       'rationale_too_short'
     ])
     expect(await rules(entry(t.id), entry(t.id))).toEqual(['duplicate_entry'])
-    expect(t.records().ledger).toEqual([])
+    expect(t.records()['findings-ledger']).toEqual([])
   })
 
   it('carries answers forward until a review reopens them', async () => {
@@ -95,7 +95,7 @@ describe('the code ledger', () => {
 
     await writeImplementationRecord(taskDir, 'escalation', {
       scopeId: 'T01', findingIds: [t.id], evidence: 'x', affectedHeadings: [], proposedPlanDelta: 'x',
-      masterSha256: t.ctx.masterSha256, source: { kind: 'ledger', recordPath: 'T01/ledger-01.json' }
+      masterSha256: t.ctx.masterSha256, source: { kind: 'findings-ledger', recordPath: 'T01/findings-ledger-01.json' }
     })
     await writeImplementationRecord(taskDir, 'decision', {
       kind: 'dismiss-escalation', by: 'me', escalationId: 'E01',

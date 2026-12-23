@@ -26,7 +26,7 @@ import { computeTaskSpecSha256 } from '../hashing'
 import { loadImplementationRecords } from '../records'
 import { GRAPH, sh, startRun, taskDir, tmp } from './landingFixture'
 
-export const REPORT = { summary: 'Built it', testsAdded: [], ledgerEntries: [] }
+export const REPORT = { summary: 'Built it', testsAdded: [], findingsLedgerEntries: [] }
 
 export const AUDIT_OK: DiffAuditResult = {
   ok: true,

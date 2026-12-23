@@ -19,7 +19,7 @@ export interface ApprovalChecklistItem {
 export interface ApprovalChecklistSummary {
   conflictClear: boolean
   headingsOk: boolean
-  ledgerOk: boolean
+  findingsLedgerOk: boolean
   passesOk: boolean
   staleAckNeeded: boolean
   canApprove: boolean
@@ -69,24 +69,24 @@ export function buildApprovalChecklist(
       : {})
   })
 
-  // 3. Adoption ledger check
-  const ledgerCheck = state.masterPlanState.ledgerCheck
-  const ledgerOk = Boolean(state.masterPlanState.exists && ledgerCheck?.ok)
-  const violationCount = ledgerCheck?.violations?.length ?? 0
+  // 3. Findings ledger check
+  const findingsLedgerCheck = state.masterPlanState.findingsLedgerCheck
+  const findingsLedgerOk = Boolean(state.masterPlanState.exists && findingsLedgerCheck?.ok)
+  const violationCount = findingsLedgerCheck?.violations?.length ?? 0
   const openCount = Math.max(
     0,
-    (ledgerCheck?.totalRequired ?? 0) - (ledgerCheck?.resolvedCount ?? 0)
+    (findingsLedgerCheck?.totalRequired ?? 0) - (findingsLedgerCheck?.resolvedCount ?? 0)
   )
   items.push({
-    id: 'ledger',
-    label: '100% adoption ledger verified',
-    passed: ledgerOk,
-    detail: ledgerOk
-      ? `${ledgerCheck?.resolvedCount ?? 0}/${ledgerCheck?.totalRequired ?? 0} required findings accounted for with 0 violations.`
+    id: 'findings-ledger',
+    label: '100% findings ledger verified',
+    passed: findingsLedgerOk,
+    detail: findingsLedgerOk
+      ? `${findingsLedgerCheck?.resolvedCount ?? 0}/${findingsLedgerCheck?.totalRequired ?? 0} required findings accounted for with 0 violations.`
       : openCount > 0
-        ? `${openCount} required finding(s) still open (${violationCount} ledger violation(s)).`
-        : `${violationCount || 1} ledger verification violation(s) must be resolved.`,
-    ...(!ledgerOk
+        ? `${openCount} required finding(s) still open (${violationCount} findings ledger violation(s)).`
+        : `${violationCount || 1} findings ledger verification violation(s) must be resolved.`,
+    ...(!findingsLedgerOk
       ? { fixLabel: 'Inspect findings', fixTarget: { kind: 'findings' as const } }
       : {})
   })
@@ -147,7 +147,7 @@ export function buildApprovalChecklist(
   return {
     conflictClear,
     headingsOk,
-    ledgerOk,
+    findingsLedgerOk,
     passesOk,
     staleAckNeeded,
     canApprove,

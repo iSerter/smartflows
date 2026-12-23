@@ -163,7 +163,7 @@ export async function setupRunner(
           audit: await req.audit(treeSha),
           report:
             status === 'completed'
-              ? { summary: 'Did it', testsAdded: [], ledgerEntries: [], ...step.report }
+              ? { summary: 'Did it', testsAdded: [], findingsLedgerEntries: [], ...step.report }
               : null,
           ...(status === 'completed' ? {} : { errorMessage: 'Builder ran out of time' })
         }

@@ -504,7 +504,7 @@ export function deriveNextAction(
       }
 
     case 'MASTER_NEEDS_REVISION': {
-      const violations = state.masterPlanState.ledgerCheck?.violations?.length ?? 0
+      const violations = state.masterPlanState.findingsLedgerCheck?.violations?.length ?? 0
       const unverifiedPasses = state.masterPlanState.passStatuses.filter((p) => !p.verified).length
       const openCount = violations > 0 ? violations : unverifiedPasses
       return {
@@ -519,7 +519,7 @@ export function deriveNextAction(
             : 'Revise master plan',
         reason:
           violations > 0
-            ? `${violations} ledger or heading verification issue(s) remain before approval.`
+            ? `${violations} findings ledger or heading verification issue(s) remain before approval.`
             : `${unverifiedPasses || 1} review pass(es) still need verification on the latest revision.`,
         tone: 'attention',
         secondaryChips
@@ -532,8 +532,8 @@ export function deriveNextAction(
         title: 'Master plan verified and ready to approve',
         ctaLabel: 'Approve & split',
         reason: hasStaleBrief
-          ? 'All headings, ledger checks, and review passes are verified. Acknowledge the updated brief to approve and split.'
-          : 'All required headings, adoption ledger checks, and review passes are verified.',
+          ? 'All headings, findings ledger checks, and review passes are verified. Acknowledge the updated brief to approve and split.'
+          : 'All required headings, findings ledger checks, and review passes are verified.',
         tone: 'success',
         secondaryChips
       }
@@ -541,7 +541,7 @@ export function deriveNextAction(
     case 'HUMAN_EDITED_DIFF_READY':
       return {
         action: 'review-edits-and-approve',
-        title: 'Your edits passed heading & ledger checks',
+        title: 'Your edits passed heading & findings ledger checks',
         ctaLabel: 'Review edits & approve',
         reason:
           'Review your diff since the last verified revision and approve directly without re-running every pass.',

@@ -15,7 +15,7 @@ describe('findings model', () => {
       { id: 'P01-R01-A01', sourceId: 'P01-R01', kind: 'must_adopt', title: 'Add drift banner' },
       { id: 'P02-R01-F02', sourceId: 'P02-R01', kind: 'finding', severity: 'MAJOR', title: 'Strict token hash' }
     ],
-    ledgerEntries: [
+    findingsLedgerEntries: [
       {
         findingId: 'P01-R01-F01',
         sourceId: 'P01-R01',
@@ -70,7 +70,7 @@ describe('findings model', () => {
   it('buckets code resolutions explicitly and counts unknown values as open', () => {
     const items = buildCombinedFindings({
       activeRequiredFindings: [],
-      ledgerEntries: ['fixed', 'rejected_false_positive', 'plan_invalidated', 'something_new'].map(
+      findingsLedgerEntries: ['fixed', 'rejected_false_positive', 'plan_invalidated', 'something_new'].map(
         (resolution, i) => ({
           findingId: `F${i}`,
           sourceId: 'review-01',
@@ -111,7 +111,7 @@ describe('findings model', () => {
           anchor: { kind: 'code_location', file: 'src/a.ts', startLine: 12, endLine: 20 }
         }
       ],
-      ledgerEntries: [
+      findingsLedgerEntries: [
         {
           findingId: 'F2',
           sourceId: 'review-01',
@@ -143,7 +143,7 @@ describe('buildCodeFindings', () => {
           evidence: 'Still broken.', suggestedFix: 'Fix it.', anchor: { file: 'src/gone.ts' }
         }
       ],
-      ledgerEntries: [
+      findingsLedgerEntries: [
         { ...answered, findingId: 'T01-F1' },
         { ...answered, findingId: 'T01-F2' }
       ],

@@ -57,7 +57,7 @@ export function MasterSheet({
       onOpenChange={onOpenChange}
       size="md"
       title={exists ? 'Revise Master Plan' : 'Synthesize Master Plan'}
-      description="Two-step verified synthesis with deterministic LedgerVerifier and ordered master review passes."
+      description="Two-step verified synthesis with deterministic FindingsLedgerVerifier and ordered master review passes."
       footer={
         <>
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>

@@ -115,7 +115,7 @@ export function validateRequiredPlanHeadings(markdown: string): HeadingValidatio
 }
 
 /**
- * Checks whether a `targetHeading` cited by a `LedgerEntry` matches an actual
+ * Checks whether a `targetHeading` cited by a `FindingsLedgerEntry` matches an actual
  * `#` / `##` / `###` heading in `02-master-plan.md`.
  */
 export function findMatchingMasterHeading(

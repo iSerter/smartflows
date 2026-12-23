@@ -17,7 +17,7 @@ describe('runWaveGate', () => {
           ? { files: { 'src/T01.ts': 'bug\n' } }
           : {
               files: { 'src/T01.ts': 'fixed\n' },
-              report: { ledgerEntries: [{ ...fixes('F-W0', 'src/T01.ts'), kind: 'integration_finding' }] }
+              report: { findingsLedgerEntries: [{ ...fixes('F-W0', 'src/T01.ts'), kind: 'integration_finding' }] }
             },
       verdicts: ['approve', 'MAJOR', 'approve']
     })

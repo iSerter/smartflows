@@ -24,7 +24,7 @@ function baseState(overrides: Partial<EvaluatedTaskStateDto> = {}): EvaluatedTas
       lastVerifiedSha256: null,
       diffSinceLastVerified: '',
       headingsCheck: { ok: false, missingHeadings: ['Verification Strategy'], parsedHeadings: [] },
-      ledgerCheck: { ok: false, totalRequired: 4, resolvedCount: 2, violations: ['F1 missing'] },
+      findingsLedgerCheck: { ok: false, totalRequired: 4, resolvedCount: 2, violations: ['F1 missing'] },
       passStatuses: [
         { passId: 'sufficiency', rubric: 'builtin:plan-sufficiency', verified: false, verifiedVia: 'unverified' }
       ],
@@ -57,7 +57,7 @@ describe('buildApprovalChecklist', () => {
     expect(res.canApprove).toBe(false)
     expect(res.conflictClear).toBe(false)
     expect(res.headingsOk).toBe(false)
-    expect(res.ledgerOk).toBe(false)
+    expect(res.findingsLedgerOk).toBe(false)
     expect(res.passesOk).toBe(false)
     expect(res.staleAckNeeded).toBe(true)
 
@@ -82,7 +82,7 @@ describe('buildApprovalChecklist', () => {
           lastVerifiedSha256: 'sha1',
           diffSinceLastVerified: '',
           headingsCheck: { ok: true, missingHeadings: [], parsedHeadings: [] },
-          ledgerCheck: { ok: true, totalRequired: 4, resolvedCount: 4, violations: [] },
+          findingsLedgerCheck: { ok: true, totalRequired: 4, resolvedCount: 4, violations: [] },
           passStatuses: [
             { passId: 'sufficiency', rubric: 'builtin:plan-sufficiency', verified: true, verifiedVia: 'exact_sha' }
           ],

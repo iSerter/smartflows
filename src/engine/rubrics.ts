@@ -4,7 +4,7 @@ import type { TaskGraphArtifact } from '../schemas/artifacts'
 import { DEFAULT_TARGET_TASKS, type TargetTasks } from '../schemas/taskSizing'
 import { REQUIRED_PLAN_HEADINGS, type ParsedHeading } from './headings'
 import { fenceUntrusted } from './implementation/prompts'
-import type { ActiveRequiredFinding } from './ledgerVerifier'
+import type { ActiveRequiredFinding } from './findingsLedgerVerifier'
 
 export const BUILTIN_RUBRICS: Record<string, { title: string; instructions: string }> = {
   'builtin:cross-review': {
@@ -17,10 +17,10 @@ export const BUILTIN_RUBRICS: Record<string, { title: string; instructions: stri
     ].join('\n')
   },
   'builtin:plan-sufficiency': {
-    title: 'Master Plan Sufficiency, Completeness & Ledger Spot-Check',
+    title: 'Master Plan Sufficiency, Completeness & Findings Ledger Spot-Check',
     instructions: [
       '1. Verify `02-master-plan.md` is concrete enough for deterministic task decomposition with zero hand-waving around data contracts, file paths, error handling, concurrency, or verification.',
-      '2. Perform an **Adoption Spot-Check**: sample `adopted` entries in `data/02-ledger.json` and verify that each item genuinely appears in substance under its cited `targetHeading` in `02-master-plan.md` (not merely listed in the ledger while omitted from the prose).',
+      '2. Perform an **Adoption Spot-Check**: sample `adopted` entries in `data/02-findings-ledger.json` and verify that each item genuinely appears in substance under its cited `targetHeading` in `02-master-plan.md` (not merely listed in the ledger while omitted from the prose).',
       '3. Set `approved: true` ONLY if zero `BLOCKER` or `MAJOR` issues remain; otherwise set `approved: false` and emit actionable `blockingIssues[]`.'
     ].join('\n')
   },
@@ -29,7 +29,7 @@ export const BUILTIN_RUBRICS: Record<string, { title: string; instructions: stri
     instructions: [
       '1. Audit environment variable handling, subscription-only compliance (zero raw AI API-key usage or OAuth token extraction), subprocess isolation, and read-only tool boundaries.',
       '2. Audit localhost/network endpoints for CSRF, DNS rebinding, token leakage, and untrusted prompt-injection exfiltration paths.',
-      '3. When reviewing a plan, perform an **Adoption Spot-Check** on security-related `adopted` ledger entries under their cited `targetHeading`s.',
+      '3. When reviewing a plan, perform an **Adoption Spot-Check** on security-related `adopted` findings ledger entries under their cited `targetHeading`s.',
       '4. When reviewing code, trace untrusted input through the changed lines to every subprocess, file path, query, template and network call, and check for committed secrets, missing authorization and unsafe new dependencies. Anchor each finding to a `code_location`.',
       '5. Set `approved: true` ONLY if zero `BLOCKER` or `MAJOR` security gaps exist.'
     ].join('\n')
@@ -173,7 +173,7 @@ export function buildSynthesisStepAPrompt(params: {
     `You are synthesizing the authoritative \`02-master-plan.md\` for task \`${params.slug}\` in read-only mode (Step A: Native Markdown).`,
     `Read \`${taskRel}/00-task-brief.md\`, \`${taskRel}/data/00-context.json\`, all active \`01-plan-proposal-*.md\` files, and all review records inside \`${taskRel}/\`.`,
     params.hasPriorMaster
-      ? `Read the current \`${taskRel}/02-master-plan.md\` and \`${taskRel}/data/02-ledger.json\` and preserve previously verified strengths while applying revisions.`
+      ? `Read the current \`${taskRel}/02-master-plan.md\` and \`${taskRel}/data/02-findings-ledger.json\` and preserve previously verified strengths while applying revisions.`
       : '',
     params.hasScopedNotes ? `Honor every human directive in \`${taskRel}/notes-for-run.md\`.` : '',
     params.revisionReason ? `\nRevision Focus:\n${params.revisionReason}\n` : '',
@@ -219,7 +219,7 @@ export function buildSynthesisStepBPrompt(params: {
       : '- (None — return `entries: []`)'
 
   return [
-    'Now produce Step B: the structured Adoption & Resolution Ledger (`02-ledger.json`) and Architectural Decisions (`02-decisions.json`) matching the exact `02-master-plan.md` just authored.',
+    'Now produce Step B: the structured Findings Ledger (`02-findings-ledger.json`) and Architectural Decisions (`02-decisions.json`) matching the exact `02-master-plan.md` just authored.',
     '',
     'Exact `#` / `##` / `###` headings parsed from `02-master-plan.md` (every `"adopted"` entry MUST set `targetHeading` to one of these exact strings, and `summaryOfChange` MUST be >= 20 characters):',
     headingLines || '- (none)',
@@ -234,7 +234,7 @@ export function buildSynthesisStepBPrompt(params: {
     ...(params.retryViolations && params.retryViolations.length > 0
       ? [
           '',
-          'CRITICAL LEDGER VERIFIER ERRORS FROM PREVIOUS ATTEMPT — FIX ALL OF THESE:',
+          'CRITICAL FINDINGS LEDGER VERIFIER ERRORS FROM PREVIOUS ATTEMPT — FIX ALL OF THESE:',
           ...params.retryViolations.map((v) => `- ${v}`)
         ]
       : []),
@@ -259,7 +259,7 @@ export function buildMasterReviewPrompt(params: {
   const taskRel = `${params.tasksDir}/${params.slug}`
   return [
     `You are executing Master Plan Review \`${params.reviewId}\`${params.passId ? ` (Pass \`${params.passId}\`)` : ''} in read-only mode.`,
-    `Inspect \`${taskRel}/00-task-brief.md\`, \`${taskRel}/02-master-plan.md\`, \`${taskRel}/data/02-ledger.json\`, \`${taskRel}/data/02-decisions.json\`, and \`${taskRel}/data/00-context.json\`.`,
+    `Inspect \`${taskRel}/00-task-brief.md\`, \`${taskRel}/02-master-plan.md\`, \`${taskRel}/data/02-findings-ledger.json\`, \`${taskRel}/data/02-decisions.json\`, and \`${taskRel}/data/00-context.json\`.`,
     params.hasScopedNotes ? `Also honor \`${taskRel}/notes-for-run.md\`.` : '',
     params.diffSincePass1
       ? [

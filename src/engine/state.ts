@@ -2,13 +2,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   ClarificationsArtifactSchema,
-  LedgerArtifactSchema,
+  FindingsLedgerArtifactSchema,
   MasterReviewArtifactSchema,
   NotesArtifactSchema,
   RuntimeStateSchema,
   ProposalReviewArtifactSchema,
   type InFlightRunRecord,
-  type LedgerArtifact,
+  type FindingsLedgerArtifact,
   type MasterReviewArtifact,
   type ProposalReviewArtifact,
   type TaskManifest
@@ -21,10 +21,10 @@ import {
 } from './headings'
 import {
   computeActiveRequiredFindings,
-  verifyLedger,
+  verifyFindingsLedger,
   type ActiveRequiredFinding,
-  type LedgerVerificationResult
-} from './ledgerVerifier'
+  type FindingsLedgerVerificationResult
+} from './findingsLedgerVerifier'
 import type { ImplementationStateWire, TaskLifecycleBadge } from '../schemas/wireTypes'
 import type { ImplementationState } from './implementation/contracts'
 import { computeUnifiedDiff, readJsonIfExists, sha256FileIfExists } from './utils'
@@ -63,7 +63,7 @@ export interface EvaluatedTaskState {
     lastVerifiedSha256: string | null
     diffSinceLastVerified: string
     headingsCheck: HeadingValidationResult | null
-    ledgerCheck: LedgerVerificationResult | null
+    findingsLedgerCheck: FindingsLedgerVerificationResult | null
     passStatuses: PassVerificationStatus[]
     allPassesVerifiedOnLatestAgentRevision: boolean
   }
@@ -138,7 +138,7 @@ export function evaluateTaskState(params: {
   )
   const inFlightRuns = runtime?.inFlight ?? []
 
-  // Load canonical review & ledger records
+  // Load canonical review & findings ledger records
   const proposalReviews: ProposalReviewArtifact[] = []
   for (const rec of manifest.proposalReviews) {
     const parsed = readJsonIfExists(path.join(taskDir, rec.jsonPath), ProposalReviewArtifactSchema)
@@ -151,9 +151,9 @@ export function evaluateTaskState(params: {
   }
 
   const notes = readJsonIfExists(path.join(taskDir, 'data', '00-notes.json'), NotesArtifactSchema)
-  const ledger: LedgerArtifact | null = manifest.masterPlan
-    ? readJsonIfExists(path.join(taskDir, manifest.masterPlan.ledgerPath), LedgerArtifactSchema)
-    : readJsonIfExists(path.join(taskDir, 'data', '02-ledger.json'), LedgerArtifactSchema)
+  const ledger: FindingsLedgerArtifact | null = manifest.masterPlan
+    ? readJsonIfExists(path.join(taskDir, manifest.masterPlan.findingsLedgerPath), FindingsLedgerArtifactSchema)
+    : readJsonIfExists(path.join(taskDir, 'data', '02-findings-ledger.json'), FindingsLedgerArtifactSchema)
 
   const { required: activeRequiredFindings } = computeActiveRequiredFindings({
     manifest,
@@ -161,7 +161,7 @@ export function evaluateTaskState(params: {
     masterReviews
   })
 
-  // Evaluate 02-master-plan.md on disk (live IDE edits + heading + ledger + pass provenance)
+  // Evaluate 02-master-plan.md on disk (live IDE edits + heading + findings ledger + pass provenance)
   const masterRel = manifest.masterPlan?.path ?? '02-master-plan.md'
   const masterAbs = path.join(taskDir, masterRel)
   const diskMasterSha256 = sha256FileIfExists(masterAbs)
@@ -177,8 +177,8 @@ export function evaluateTaskState(params: {
 
   const headingsCheck = masterText ? validateRequiredPlanHeadings(masterText) : null
   const parsedHeadings = headingsCheck?.parsedHeadings ?? (masterText ? parseMarkdownHeadings(masterText) : [])
-  const ledgerCheck = masterText
-    ? verifyLedger({
+  const findingsLedgerCheck = masterText
+    ? verifyFindingsLedger({
         entries: ledger?.entries ?? [],
         requiredFindings: activeRequiredFindings,
         parsedMasterHeadings: parsedHeadings,
@@ -199,7 +199,7 @@ export function evaluateTaskState(params: {
   const allPassesVerified =
     passStatuses.every((p) => p.verified) &&
     Boolean(headingsCheck?.ok) &&
-    Boolean(ledgerCheck?.ok)
+    Boolean(findingsLedgerCheck?.ok)
 
   const lastVerifiedSha256 = findLastFullyVerifiedSha({
     passes: config.planning.masterReviewPasses,
@@ -273,7 +273,7 @@ export function evaluateTaskState(params: {
         : 'SPLIT_COMPLETE'
   } else if (isApprovedOnCurrentDisk) {
     badge = 'APPROVED'
-  } else if (diskMasterSha256 && humanEditedOnDisk && headingsCheck?.ok && ledgerCheck?.ok) {
+  } else if (diskMasterSha256 && humanEditedOnDisk && headingsCheck?.ok && findingsLedgerCheck?.ok) {
     badge = 'HUMAN_EDITED_DIFF_READY'
   } else if (diskMasterSha256 && allPassesVerified) {
     badge = 'MASTER_VERIFIED'
@@ -290,7 +290,7 @@ export function evaluateTaskState(params: {
       !manifest.conflict &&
       diskMasterSha256 &&
       headingsCheck?.ok &&
-      ledgerCheck?.ok &&
+      findingsLedgerCheck?.ok &&
       (allPassesVerified || humanEditedOnDisk)
   )
 
@@ -377,7 +377,7 @@ export function evaluateTaskState(params: {
       lastVerifiedSha256,
       diffSinceLastVerified,
       headingsCheck,
-      ledgerCheck,
+      findingsLedgerCheck,
       passStatuses,
       allPassesVerifiedOnLatestAgentRevision: allPassesVerified
     },
@@ -429,13 +429,13 @@ function findLatestAgentMasterSha(manifest: TaskManifest): string | null {
  * - Pass P_j (j < k) is `provenance` verified if it was approved on an earlier
  *   revision `sha_j` in `masterPlan.history`, AND every subsequent revision after
  *   `sha_j` up to `targetAgentSha256` has a `revisionCause` triggered by a later
- *   pass `P_k` (k >= j + 1) whose blocking findings are 100% present in `02-ledger.json`.
+ *   pass `P_k` (k >= j + 1) whose blocking findings are 100% present in `02-findings-ledger.json`.
  */
 export function evaluatePassProvenance(params: {
   passes: ReviewPassConfig[]
   manifest: TaskManifest
   masterReviews: MasterReviewArtifact[]
-  ledger: LedgerArtifact | null
+  ledger: FindingsLedgerArtifact | null
   targetAgentSha256: string | null
 }): PassVerificationStatus[] {
   const { passes, manifest, masterReviews, ledger, targetAgentSha256 } = params
@@ -538,7 +538,7 @@ function findLastFullyVerifiedSha(params: {
   passes: ReviewPassConfig[]
   manifest: TaskManifest
   masterReviews: MasterReviewArtifact[]
-  ledger: LedgerArtifact | null
+  ledger: FindingsLedgerArtifact | null
 }): string | null {
   if (!params.manifest.masterPlan) return null
   if (params.passes.length === 0) {

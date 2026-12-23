@@ -1,6 +1,6 @@
 import type {
-  LedgerArtifact,
-  LedgerEntry,
+  FindingsLedgerArtifact,
+  FindingsLedgerEntry,
   MasterReviewArtifact,
   NotesArtifact,
   ProposalReviewArtifact,
@@ -165,14 +165,14 @@ export function computeActiveCodeFindings(params: {
   return { required: [...map.values()], reopenedFindingIds }
 }
 
-/** Paths a code ledger may cite, supplied by the caller so verification stays pure. */
-export interface CodeLedgerTarget {
+/** Paths a code findings ledger may cite, supplied by the caller so verification stays pure. */
+export interface CodeFindingsLedgerTarget {
   treePaths: ReadonlySet<string>
   /** Paths the reviewed diff deletes. */
   deletedPaths: ReadonlySet<string>
 }
 
-export interface LedgerVerificationViolation {
+export interface FindingsLedgerVerificationViolation {
   findingId: string
   rule:
     | 'missing_entry'
@@ -188,18 +188,18 @@ export interface LedgerVerificationViolation {
   message: string
 }
 
-export interface LedgerVerificationResult {
+export interface FindingsLedgerVerificationResult {
   ok: boolean
   totalRequired: number
   resolvedCount: number
-  violations: LedgerVerificationViolation[]
+  violations: FindingsLedgerVerificationViolation[]
 }
 
 /**
- * Target-agnostic `LedgerVerifier` (§3.3 item 2 & §5.2 seam #2).
+ * Target-agnostic `FindingsLedgerVerifier` (§3.3 item 2 & §5.2 seam #2).
  *
  * Plan rules (`targetKind === 'plan'`):
- * - 100% of `ActiveRequiredFindings` must appear in `ledger.entries`.
+ * - 100% of `ActiveRequiredFindings` must appear in `entries`.
  * - `resolution === 'adopted'` requires `targetHeading` matching a parsed `#`/`##`/`###`
  *   heading in `02-master-plan.md` AND `summaryOfChange` length >= 20 chars.
  * - `resolution === 'rejected'` requires `rationale` length >= 40 chars.
@@ -215,38 +215,38 @@ export interface LedgerVerificationResult {
  *   unless a human already dismissed that escalation.
  * - Every plan-only resolution is rejected.
  */
-export function verifyLedger(params: {
-  entries: LedgerEntry[]
+export function verifyFindingsLedger(params: {
+  entries: FindingsLedgerEntry[]
   requiredFindings: ActiveRequiredFinding[]
   parsedMasterHeadings: ParsedHeading[]
   notes?: NotesArtifact | null
   targetKind?: 'plan' | 'code'
-  codeTarget?: CodeLedgerTarget
-  /** Ledger file named in error text. */
-  ledgerLabel?: string
-}): LedgerVerificationResult {
+  codeTarget?: CodeFindingsLedgerTarget
+  /** Findings ledger file named in error text. */
+  findingsLedgerLabel?: string
+}): FindingsLedgerVerificationResult {
   const targetKind = params.targetKind ?? 'plan'
-  const ledgerLabel = params.ledgerLabel ?? '02-ledger.json'
-  const violations: LedgerVerificationViolation[] = []
+  const findingsLedgerLabel = params.findingsLedgerLabel ?? '02-findings-ledger.json'
+  const violations: FindingsLedgerVerificationViolation[] = []
   const validNoteIds = new Set((params.notes?.notes ?? []).map((n) => n.id))
 
   if (targetKind === 'code' && !params.codeTarget) {
     violations.push({
-      findingId: '(ledger)',
+      findingId: '(findings-ledger)',
       rule: 'missing_code_target',
-      message: `Cannot verify ${ledgerLabel}: no target tree was supplied to check citations against.`
+      message: `Cannot verify ${findingsLedgerLabel}: no target tree was supplied to check citations against.`
     })
   }
 
-  const validate = (entry: LedgerEntry, req?: ActiveRequiredFinding): void => {
+  const validate = (entry: FindingsLedgerEntry, req?: ActiveRequiredFinding): void => {
     if (targetKind === 'plan') {
       validatePlanEntry(entry, params.parsedMasterHeadings, validNoteIds, violations)
     } else {
-      validateCodeEntry(entry, req, params.codeTarget, ledgerLabel, violations)
+      validateCodeEntry(entry, req, params.codeTarget, findingsLedgerLabel, violations)
     }
   }
 
-  const entriesById = new Map<string, LedgerEntry>()
+  const entriesById = new Map<string, FindingsLedgerEntry>()
   for (const entry of params.entries) {
     if (entriesById.has(entry.findingId)) {
       violations.push({
@@ -254,8 +254,8 @@ export function verifyLedger(params: {
         rule: 'duplicate_entry',
         message:
           targetKind === 'code'
-            ? `Duplicate ledger entry for finding '${entry.findingId}' in ${ledgerLabel}.`
-            : `Duplicate ledger entry for finding '${entry.findingId}'.`
+            ? `Duplicate findings ledger entry for finding '${entry.findingId}' in ${findingsLedgerLabel}.`
+            : `Duplicate findings ledger entry for finding '${entry.findingId}'.`
       })
     }
     entriesById.set(entry.findingId, entry)
@@ -269,7 +269,7 @@ export function verifyLedger(params: {
       violations.push({
         findingId: req.id,
         rule: 'missing_entry',
-        message: `Required ${req.kind} '${req.id}' (${req.sourceId}: "${req.title}") is missing from ${ledgerLabel}.`
+        message: `Required ${req.kind} '${req.id}' (${req.sourceId}: "${req.title}") is missing from ${findingsLedgerLabel}.`
       })
       continue
     }
@@ -281,7 +281,7 @@ export function verifyLedger(params: {
     }
   }
 
-  // Also validate any additional carried-forward entries present in the ledger
+  // Also validate any additional carried-forward entries present in the findings ledger
   // so no entry cites a deleted heading or missing note.
   const requiredIds = new Set(params.requiredFindings.map((r) => r.id))
   for (const entry of params.entries) {
@@ -298,10 +298,10 @@ export function verifyLedger(params: {
 }
 
 function validatePlanEntry(
-  entry: LedgerEntry,
+  entry: FindingsLedgerEntry,
   parsedMasterHeadings: ParsedHeading[],
   validNoteIds: Set<string>,
-  violations: LedgerVerificationViolation[]
+  violations: FindingsLedgerVerificationViolation[]
 ): void {
   switch (entry.resolution) {
     case 'adopted': {
@@ -361,7 +361,7 @@ function validatePlanEntry(
       violations.push({
         findingId: entry.findingId,
         rule: 'invalid_code_resolution',
-        message: `Plan ledger entry '${entry.findingId}' cannot use Phase 3 code resolution '${entry.resolution}'.`
+        message: `Plan findings ledger entry '${entry.findingId}' cannot use Phase 3 code resolution '${entry.resolution}'.`
       })
     }
   }
@@ -375,14 +375,14 @@ function normalizeCitedPath(raw: string): string | null {
 }
 
 function validateCodeEntry(
-  entry: LedgerEntry,
+  entry: FindingsLedgerEntry,
   required: ActiveRequiredFinding | undefined,
-  codeTarget: CodeLedgerTarget | undefined,
-  ledgerLabel: string,
-  violations: LedgerVerificationViolation[]
+  codeTarget: CodeFindingsLedgerTarget | undefined,
+  findingsLedgerLabel: string,
+  violations: FindingsLedgerVerificationViolation[]
 ): void {
-  const add = (rule: LedgerVerificationViolation['rule'], message: string): void => {
-    violations.push({ findingId: entry.findingId, rule, message: `${ledgerLabel}: ${message}` })
+  const add = (rule: FindingsLedgerVerificationViolation['rule'], message: string): void => {
+    violations.push({ findingId: entry.findingId, rule, message: `${findingsLedgerLabel}: ${message}` })
   }
 
   switch (entry.resolution) {
@@ -446,22 +446,22 @@ function validateCodeEntry(
     default:
       add(
         'invalid_code_resolution',
-        `Code ledger entry '${entry.findingId}' cannot use plan resolution '${entry.resolution}'.`
+        `Code findings ledger entry '${entry.findingId}' cannot use plan resolution '${entry.resolution}'.`
       )
   }
 }
 
 /**
- * Merges newly produced ledger entries with carried-forward prior entries whose
+ * Merges newly produced findings ledger entries with carried-forward prior entries whose
  * `targetHeading` still exists and have not been reopened.
  */
-export function mergeCarriedForwardLedgerEntries(params: {
-  priorLedger: LedgerArtifact | null
-  newEntries: LedgerEntry[]
+export function mergeCarriedForwardFindingsLedgerEntries(params: {
+  priorLedger: FindingsLedgerArtifact | null
+  newEntries: FindingsLedgerEntry[]
   reopenedFindingIds: Map<string, string>
   parsedMasterHeadings: ParsedHeading[]
-}): LedgerEntry[] {
-  const byId = new Map<string, LedgerEntry>()
+}): FindingsLedgerEntry[] {
+  const byId = new Map<string, FindingsLedgerEntry>()
 
   if (params.priorLedger) {
     for (const oldEntry of params.priorLedger.entries) {

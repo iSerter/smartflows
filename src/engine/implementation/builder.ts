@@ -17,7 +17,7 @@ import type { AgentConfig, EffectiveSmartFlowsConfig } from '../../schemas/confi
 import {
   BuilderReportSchema,
   type BuilderReport,
-  type CodeLedgerEntry
+  type CodeFindingsLedgerEntry
 } from '../../schemas/implementation'
 import { BUILDER_REPORT_OUTPUT_JSON_SCHEMA } from '../../schemas/jsonSchemas'
 import { AgentUnavailableError, resolveCallableAgentId } from '../pairing'
@@ -249,13 +249,13 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
     const failures = failureHistory(req, records)
     if (failures) files.failures = failures
     // Each record covers one build's findings. The newest answer to a finding counts.
-    const ledger = new Map<string, CodeLedgerEntry>()
+    const ledger = new Map<string, CodeFindingsLedgerEntry>()
     if (req.cause !== 'initial') {
-      for (const { scopeId, entries } of sinceFreshStart(records, req.item.scopeId).ledger) {
+      for (const { scopeId, entries } of sinceFreshStart(records, req.item.scopeId)['findings-ledger']) {
         if (scopeId === req.item.scopeId) for (const e of entries) ledger.set(e.findingId, e)
       }
     }
-    if (ledger.size > 0) files.ledger = JSON.stringify([...ledger.values()], null, 2)
+    if (ledger.size > 0) files.findingsLedger = JSON.stringify([...ledger.values()], null, 2)
     return files
   }
 

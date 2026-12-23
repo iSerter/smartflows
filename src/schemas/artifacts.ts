@@ -127,27 +127,27 @@ export const ProposalReviewArtifactSchema = z.object({
 })
 export type ProposalReviewArtifact = z.infer<typeof ProposalReviewArtifactSchema>
 
-// ── 02-ledger.json (Target-agnostic Phase 1 + Phase 3 seam #2) ─────────
+// ── 02-findings-ledger.json (Target-agnostic Phase 1 + Phase 3 seam #2) ─────────
 
-export const PlanLedgerResolutionSchema = z.enum([
+export const PlanFindingsLedgerResolutionSchema = z.enum([
   'adopted',
   'rejected',
   'superseded_by_human_note'
 ])
 
-export const CodeLedgerResolutionSchema = z.enum([
+export const CodeFindingsLedgerResolutionSchema = z.enum([
   'fixed',
   'rejected_false_positive',
   'plan_invalidated'
 ])
 
-export const LedgerResolutionSchema = z.union([
-  PlanLedgerResolutionSchema,
-  CodeLedgerResolutionSchema
+export const FindingsLedgerResolutionSchema = z.union([
+  PlanFindingsLedgerResolutionSchema,
+  CodeFindingsLedgerResolutionSchema
 ])
-export type LedgerResolution = z.infer<typeof LedgerResolutionSchema>
+export type FindingsLedgerResolution = z.infer<typeof FindingsLedgerResolutionSchema>
 
-export const LedgerEntrySchema = z.object({
+export const FindingsLedgerEntrySchema = z.object({
   findingId: z.string().min(1),
   sourceId: z.string().min(1), // e.g. P01-R01 or M-R01
   kind: z.enum([
@@ -158,7 +158,7 @@ export const LedgerEntrySchema = z.object({
     'integration_finding'
   ]),
   title: z.string().min(1),
-  resolution: LedgerResolutionSchema,
+  resolution: FindingsLedgerResolutionSchema,
   targetHeading: z.string().optional(),
   summaryOfChange: z.string().optional(),
   rationale: z.string().optional(),
@@ -166,15 +166,15 @@ export const LedgerEntrySchema = z.object({
   citedFile: z.string().optional(),
   citedTest: z.string().optional()
 })
-export type LedgerEntry = z.infer<typeof LedgerEntrySchema>
+export type FindingsLedgerEntry = z.infer<typeof FindingsLedgerEntrySchema>
 
-export const LedgerArtifactSchema = z.object({
+export const FindingsLedgerArtifactSchema = z.object({
   version: z.literal(1).default(1),
   updatedAt: z.string(),
   targetMasterSha256: z.string().min(1),
-  entries: z.array(LedgerEntrySchema)
+  entries: z.array(FindingsLedgerEntrySchema)
 })
-export type LedgerArtifact = z.infer<typeof LedgerArtifactSchema>
+export type FindingsLedgerArtifact = z.infer<typeof FindingsLedgerArtifactSchema>
 
 // ── 02-decisions.json ──────────────────────────────────────────────────
 
@@ -343,7 +343,7 @@ export const MasterPlanManifestRecordSchema = z.object({
   lastAuthor: z.enum(['agent', 'human']),
   agentId: z.string().optional(),
   revisionCause: RevisionCauseSchema.optional(),
-  ledgerPath: z.string().min(1),
+  findingsLedgerPath: z.string().min(1),
   decisionsPath: z.string().min(1),
   history: z.array(MasterHistoryEntrySchema).default([])
 })
@@ -384,7 +384,7 @@ export const ConflictRecordSchema = z.object({
   expectedSha256: z.string().min(1),
   humanSha256: z.string().min(1),
   candidatePath: z.string().min(1),
-  candidateLedgerPath: z.string().optional(),
+  candidateFindingsLedgerPath: z.string().optional(),
   candidateDecisionsPath: z.string().optional(),
   detectedAt: z.string()
 })

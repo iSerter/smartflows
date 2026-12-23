@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { TaskNode } from '../../schemas/artifacts'
 import { SLUG as slug, installLandingFixture, put, repo, sh, tmp } from './testing/landingFixture'
 import {
+  finding,
   hashPrimaryCheckout,
   node,
   planMarkdown,
@@ -108,6 +109,21 @@ describe('acceptance', () => {
     for (const id of ['T01', 'T02', 'T03', 'T04']) {
       expect(fs.readFileSync(path.join(clone, `src/${id}.ts`), 'utf-8')).toBe(`${id}\n`)
     }
+  })
+})
+
+describe('record files', () => {
+  it('stores answered findings as findings-ledger-NN.json and finds them again', async () => {
+    const t = await setupEngine({
+      tasks: [node('T01', 0)],
+      review: ({ scopeId, attempt }) => (scopeId === 'T01' && attempt === 1 ? [finding('F-1', 'src/T01.ts')] : [])
+    })
+    expect(await t.engine.runImplement({ slug })).toMatchObject({ outcome: 'ready-to-merge' })
+    const files = fs.readdirSync(path.join(t.taskDir, 'data/04-implementation/T01'))
+    expect(files.filter((f) => f.includes('ledger'))).toEqual(['findings-ledger-01.json'])
+    expect(t.records()['findings-ledger']).toMatchObject([
+      { id: 'findings-ledger-01', scopeId: 'T01', entries: [{ resolution: 'fixed' }] }
+    ])
   })
 })
 

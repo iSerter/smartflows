@@ -104,14 +104,14 @@ export function buildDocCatalog(detail: FullTaskDetail): DocCatalog {
     coreTabs.push(dagItem)
   }
 
-  if (detail.documents.ledgerMarkdown) {
+  if (detail.documents.findingsLedgerMarkdown) {
     items.push({
-      key: 'ledger',
+      key: 'findings-ledger',
       group: 'core',
-      shortLabel: 'Ledger',
-      label: 'Adoption Ledger',
-      subtitle: '02-ledger.md',
-      content: detail.documents.ledgerMarkdown
+      shortLabel: 'Findings Ledger',
+      label: 'Findings Ledger',
+      subtitle: '02-findings-ledger.md',
+      content: detail.documents.findingsLedgerMarkdown
     })
   }
 

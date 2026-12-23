@@ -33,7 +33,7 @@ const ID_PREFIX: Record<ImplementationRecordKind, string> = {
   build: 'build-',
   check: 'check-',
   review: 'review-',
-  ledger: 'ledger-',
+  'findings-ledger': 'findings-ledger-',
   landing: 'landing-',
   gate: 'gate-',
   escalation: 'E',
@@ -77,7 +77,7 @@ export function createEmptyRecords(): ImplementationRecords {
     build: [],
     check: [],
     review: [],
-    ledger: [],
+    'findings-ledger': [],
     landing: [],
     gate: [],
     escalation: [],
@@ -192,10 +192,10 @@ export function loadImplementationRecords(taskDir: string): ImplementationRecord
 }
 
 /**
- * Without the reviews and ledgers of builds that a later `initial` build replaced. They
+ * Without the reviews and findings ledgers of builds that a later `initial` build replaced. They
  * judged code that was thrown away, so nobody has to answer them any more.
  */
-export function sinceFreshStart<T extends Pick<ImplementationRecords, 'build' | 'review' | 'ledger'>>(
+export function sinceFreshStart<T extends Pick<ImplementationRecords, 'build' | 'review' | 'findings-ledger'>>(
   records: T,
   scopeId: string
 ): T {
@@ -207,7 +207,7 @@ export function sinceFreshStart<T extends Pick<ImplementationRecords, 'build' | 
   return {
     ...records,
     review: records.review.filter(counts),
-    ledger: records.ledger.filter(counts)
+    'findings-ledger': records['findings-ledger'].filter(counts)
   }
 }
 
@@ -343,7 +343,7 @@ export async function writeImplementationRecordUnsafe<K extends ImplementationRe
  * runs under `task.lock`, so it must be quick and must not take the lock itself.
  */
 export async function writeImplementationRecordWithId<
-  K extends 'build' | 'check' | 'review' | 'ledger' | 'landing' | 'gate'
+  K extends 'build' | 'check' | 'review' | 'findings-ledger' | 'landing' | 'gate'
 >(
   taskDir: string,
   kind: K,

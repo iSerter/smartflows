@@ -41,7 +41,7 @@ export interface GuestScript {
   commit?: (spec: SandboxSpec) => number
 }
 
-function answerFindings(prompt: string, scopeId: string): BuilderReport['ledgerEntries'] {
+function answerFindings(prompt: string, scopeId: string): BuilderReport['findingsLedgerEntries'] {
   const json = /Open findings[^\n]*\n+`+json\n([\s\S]*?)\n`{3,}/.exec(prompt)?.[1]
   const open = JSON.parse(json ?? '[]') as Array<{
     id: string
@@ -109,7 +109,7 @@ export function createGuestDriver(script: GuestScript, log: string[]): FakeSandb
       const structuredOutput = {
         summary: `Built ${scopeId}`,
         testsAdded: [],
-        ledgerEntries: answerFindings(prompt, scopeId),
+        findingsLedgerEntries: answerFindings(prompt, scopeId),
         ...(report ?? {})
       }
       return { frames: [fakeAgentResult({ structuredOutput })] }

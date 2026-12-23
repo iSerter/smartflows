@@ -15,8 +15,8 @@ import { z, type ZodType } from 'zod'
 import {
   ClarificationsArtifactSchema,
   DecisionsArtifactSchema,
-  LedgerArtifactSchema,
-  LedgerEntrySchema,
+  FindingsLedgerArtifactSchema,
+  FindingsLedgerEntrySchema,
   MasterReviewArtifactSchema,
   NotesArtifactSchema,
   ProposalReviewArtifactSchema,
@@ -25,7 +25,7 @@ import {
   type ClarificationsArtifact,
   type DecisionsArtifact,
   type HumanNote,
-  type LedgerArtifact,
+  type FindingsLedgerArtifact,
   type MasterReviewArtifact,
   type NotesArtifact,
   type RevisionCause,
@@ -87,9 +87,9 @@ import { parseMarkdownHeadings, validateRequiredPlanHeadings } from './headings'
 import { buildDeterministicContext } from './inventory'
 import {
   computeActiveRequiredFindings,
-  mergeCarriedForwardLedgerEntries,
-  verifyLedger
-} from './ledgerVerifier'
+  mergeCarriedForwardFindingsLedgerEntries,
+  verifyFindingsLedger
+} from './findingsLedgerVerifier'
 import {
   commitMasterPlanWithCas,
   loadManifest,
@@ -641,7 +641,7 @@ export class SmartFlowsEngine {
     }
 
     if (masterSha) {
-      const ledgerRel = 'data/02-ledger.json'
+      const ledgerRel = 'data/02-findings-ledger.json'
       const decisionsRel = 'data/02-decisions.json'
       const histRel = 'data/02-master-plan-history/v01.md'
       writeTextAtomic(path.join(taskDir, histRel), fs.readFileSync(masterAbs, 'utf-8'))
@@ -669,7 +669,7 @@ export class SmartFlowsEngine {
         revision: 1,
         updatedAt: now,
         lastAuthor: 'human',
-        ledgerPath: ledgerRel,
+        findingsLedgerPath: ledgerRel,
         decisionsPath: decisionsRel,
         history: [
           {
@@ -887,7 +887,7 @@ export class SmartFlowsEngine {
         revision: nextRev,
         updatedAt: now,
         lastAuthor: 'human',
-        ledgerPath: manifest.masterPlan?.ledgerPath ?? 'data/02-ledger.json',
+        findingsLedgerPath: manifest.masterPlan?.findingsLedgerPath ?? 'data/02-findings-ledger.json',
         decisionsPath: manifest.masterPlan?.decisionsPath ?? 'data/02-decisions.json',
         history: [
           ...(manifest.masterPlan?.history ?? []),
@@ -1283,7 +1283,7 @@ export class SmartFlowsEngine {
         if (manifest.masterPlan && fs.existsSync(path.join(taskDir, manifest.masterPlan.path))) {
           authorizedPaths.push(
             manifest.masterPlan.path,
-            manifest.masterPlan.ledgerPath,
+            manifest.masterPlan.findingsLedgerPath,
             manifest.masterPlan.decisionsPath
           )
         }
@@ -1949,9 +1949,9 @@ export class SmartFlowsEngine {
       '00-task-brief.md',
       'data/00-context.json',
       '02-master-plan.md',
-      'data/02-ledger.json',
+      'data/02-findings-ledger.json',
       'data/02-decisions.json',
-      '02-ledger.md',
+      '02-findings-ledger.md',
       '02-decision-summary.md'
     ]
     if (fs.existsSync(path.join(taskDir, '00-clarifications.md'))) {
@@ -2056,7 +2056,7 @@ export class SmartFlowsEngine {
 
   /**
    * `smartflows master <slug>` — Two-Step Read-Only Synthesis (Step A Native Markdown +
-   * Step B JSON Ledger/Decisions verified by `LedgerVerifier`), CAS edit protection,
+   * Step B JSON Findings Ledger/Decisions verified by `FindingsLedgerVerifier`), CAS edit protection,
    * and forward-only ordered `masterReviewPasses[]` execution without ping-pong loops!
    */
   async runMaster(params: {
@@ -2119,7 +2119,7 @@ export class SmartFlowsEngine {
       inputs: expectedTargetSha256
         ? [{ path: '02-master-plan.md', sha256: expectedTargetSha256 }]
         : [],
-      outputs: ['02-master-plan.md', 'data/02-ledger.json', 'data/02-decisions.json'],
+      outputs: ['02-master-plan.md', 'data/02-findings-ledger.json', 'data/02-decisions.json'],
       force: params.force
     })
 
@@ -2171,8 +2171,8 @@ export class SmartFlowsEngine {
           // Check if this pass is already verified (exact SHA or provenance)
           const curManifest = loadManifest(taskDir)
           const curLedger = readJsonIfExists(
-            path.join(taskDir, 'data', '02-ledger.json'),
-            LedgerArtifactSchema
+            path.join(taskDir, 'data', '02-findings-ledger.json'),
+            FindingsLedgerArtifactSchema
           )
           const curMasterRevs = curManifest.masterReviews
             .map((r) => readJsonIfExists(path.join(taskDir, r.jsonPath), MasterReviewArtifactSchema))
@@ -2355,8 +2355,8 @@ export class SmartFlowsEngine {
       .map((r) => readJsonIfExists(path.join(taskDir, r.jsonPath), MasterReviewArtifactSchema))
       .filter((r): r is MasterReviewArtifact => r !== null)
     const priorLedger = readJsonIfExists(
-      path.join(taskDir, 'data', '02-ledger.json'),
-      LedgerArtifactSchema
+      path.join(taskDir, 'data', '02-findings-ledger.json'),
+      FindingsLedgerArtifactSchema
     )
 
     const { required: activeFindings, reopenedFindingIds } = computeActiveRequiredFindings({
@@ -2380,7 +2380,7 @@ export class SmartFlowsEngine {
     }
     const hasPriorMaster = fs.existsSync(path.join(taskDir, '02-master-plan.md'))
     if (hasPriorMaster) {
-      authorizedPaths.push('02-master-plan.md', 'data/02-ledger.json', 'data/02-decisions.json')
+      authorizedPaths.push('02-master-plan.md', 'data/02-findings-ledger.json', 'data/02-decisions.json')
     }
 
     const snapshot = await this.createPlanningSnapshot({
@@ -2459,14 +2459,14 @@ export class SmartFlowsEngine {
         )
       }
 
-      // ── Step B: Structured 02-ledger.json & 02-decisions.json + LedgerVerifier ──
+      // ── Step B: Structured 02-findings-ledger.json & 02-decisions.json + FindingsLedgerVerifier ──
       const parsedHeadings = parseMarkdownHeadings(masterMarkdown)
       const validNoteIds = allNotes.map((n) => n.id)
       const StepBPayloadSchema = DecisionsArtifactSchema.pick({
         executiveSummary: true,
         decisions: true
       }).extend({
-        entries: LedgerArtifactSchema.shape.entries
+        entries: FindingsLedgerArtifactSchema.shape.entries
       })
 
       const promptB = buildSynthesisStepBPrompt({
@@ -2496,33 +2496,33 @@ export class SmartFlowsEngine {
       }
 
       let payloadB = StepBPayloadSchema.parse(stepB.result.structuredOutput)
-      let mergedEntries = mergeCarriedForwardLedgerEntries({
+      let mergedEntries = mergeCarriedForwardFindingsLedgerEntries({
         priorLedger,
-        newEntries: payloadB.entries.map((e) => LedgerEntrySchema.parse(e)),
+        newEntries: payloadB.entries.map((e) => FindingsLedgerEntrySchema.parse(e)),
         reopenedFindingIds,
         parsedMasterHeadings: parsedHeadings
       })
 
-      let ledgerCheck = verifyLedger({
+      let findingsLedgerCheck = verifyFindingsLedger({
         entries: mergedEntries,
         requiredFindings: activeFindings,
         parsedMasterHeadings: parsedHeadings,
         notes
       })
 
-      // Auto-retry Step B once if LedgerVerifier detects missing findings or mismatched targetHeadings
-      if (!ledgerCheck.ok) {
+      // Auto-retry Step B once if FindingsLedgerVerifier detects missing findings or mismatched targetHeadings
+      if (!findingsLedgerCheck.ok) {
         const retryPromptB = buildSynthesisStepBPrompt({
           masterPlanMarkdown: masterMarkdown,
           parsedHeadings,
           activeFindings,
           validNoteIds,
-          retryViolations: ledgerCheck.violations.map((v) => v.message)
+          retryViolations: findingsLedgerCheck.violations.map((v) => v.message)
         })
         const stepBRetry = await this.invokeCliAgent({
           taskSlug: slug,
           taskDir,
-          command: 'master:step-b-ledger-retry',
+          command: 'master:step-b-findings-ledger-retry',
           agentId: params.synthesizerId,
           cwd: snapshot.snapshotDir,
           prompt: retryPromptB,
@@ -2533,13 +2533,13 @@ export class SmartFlowsEngine {
         })
         if (!stepBRetry.result.error) {
           payloadB = StepBPayloadSchema.parse(stepBRetry.result.structuredOutput)
-          mergedEntries = mergeCarriedForwardLedgerEntries({
+          mergedEntries = mergeCarriedForwardFindingsLedgerEntries({
             priorLedger,
-            newEntries: payloadB.entries.map((e) => LedgerEntrySchema.parse(e)),
+            newEntries: payloadB.entries.map((e) => FindingsLedgerEntrySchema.parse(e)),
             reopenedFindingIds,
             parsedMasterHeadings: parsedHeadings
           })
-          ledgerCheck = verifyLedger({
+          findingsLedgerCheck = verifyFindingsLedger({
             entries: mergedEntries,
             requiredFindings: activeFindings,
             parsedMasterHeadings: parsedHeadings,
@@ -2549,15 +2549,15 @@ export class SmartFlowsEngine {
         }
       }
 
-      if (!ledgerCheck.ok) {
+      if (!findingsLedgerCheck.ok) {
         throw new Error(
-          `LedgerVerifier rejected 02-ledger.json (${ledgerCheck.violations.length} violation(s)): ${ledgerCheck.violations.map((v) => v.message).join(' | ')}`
+          `FindingsLedgerVerifier rejected 02-findings-ledger.json (${findingsLedgerCheck.violations.length} violation(s)): ${findingsLedgerCheck.violations.map((v) => v.message).join(' | ')}`
         )
       }
 
       const now = new Date().toISOString()
       const masterSha = sha256Text(masterMarkdown)
-      const ledgerArtifact: LedgerArtifact = {
+      const ledgerArtifact: FindingsLedgerArtifact = {
         version: 1,
         updatedAt: now,
         targetMasterSha256: masterSha,
@@ -2590,7 +2590,7 @@ export class SmartFlowsEngine {
   /**
    * `smartflows approve <slug>` — Diff-based human approval (§3.3 item 5).
    * Allows approving direct human IDE edits against `diffSinceLastVerified` without
-   * forcing N full pass re-runs, provided zero-token heading & `LedgerVerifier` pass.
+   * forcing N full pass re-runs, provided zero-token heading & `FindingsLedgerVerifier` pass.
    */
   async runApprove(params: {
     slug: string
@@ -2637,9 +2637,9 @@ export class SmartFlowsEngine {
           `02-master-plan.md is missing required ## headings: ${currentState.masterPlanState.headingsCheck?.missingHeadings.join(', ')}`
         )
       }
-      if (!currentState.masterPlanState.ledgerCheck?.ok) {
+      if (!currentState.masterPlanState.findingsLedgerCheck?.ok) {
         throw new Error(
-          `02-ledger.json failed LedgerVerifier: ${currentState.masterPlanState.ledgerCheck?.violations.map((v) => v.message).join(' | ')}`
+          `02-findings-ledger.json failed FindingsLedgerVerifier: ${currentState.masterPlanState.findingsLedgerCheck?.violations.map((v) => v.message).join(' | ')}`
         )
       }
       if (
@@ -2785,7 +2785,7 @@ export class SmartFlowsEngine {
         '02-master-plan.md',
         'data/02-decisions.json',
         '02-decision-summary.md',
-        'data/02-ledger.json'
+        'data/02-findings-ledger.json'
       ],
       workRootDir: this.workRootDir
     }).catch(async (err) => {
@@ -2941,7 +2941,7 @@ export class SmartFlowsEngine {
 
   /**
    * `smartflows archive-proposal <slug> <PXX>` — Marks an abandoned proposal
-   * `status: 'inactive'` (or restores `'active'`) so its findings leave the active ledger gate.
+   * `status: 'inactive'` (or restores `'active'`) so its findings leave the active findings ledger gate.
    */
   async setProposalStatus(
     slug: string,
@@ -3083,8 +3083,8 @@ export class SmartFlowsEngine {
 
     if (params.strategy === 'accept-candidate') {
       const candMd = fs.readFileSync(path.join(taskDir, conflict.candidatePath), 'utf-8')
-      const candLedger = conflict.candidateLedgerPath
-        ? readJsonIfExists(path.join(taskDir, conflict.candidateLedgerPath), LedgerArtifactSchema)
+      const candLedger = conflict.candidateFindingsLedgerPath
+        ? readJsonIfExists(path.join(taskDir, conflict.candidateFindingsLedgerPath), FindingsLedgerArtifactSchema)
         : null
       const candDecisions = conflict.candidateDecisionsPath
         ? readJsonIfExists(

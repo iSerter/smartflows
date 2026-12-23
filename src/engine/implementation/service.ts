@@ -13,7 +13,7 @@ import {
 } from '../../schemas/artifacts'
 import { SandboxBackendSchema, type EffectiveSmartFlowsConfig, type SandboxBackend } from '../../schemas/config'
 import type {
-  CodeLedgerEntry,
+  CodeFindingsLedgerEntry,
   DecisionRecord,
   ImplementationRecordKind,
   ImplementationRecordOf,
@@ -71,7 +71,7 @@ import { createTaskRunner } from './taskRunner'
 
 const MAX_RECORD_SUMMARIES = 200
 const MAX_SUMMARY_CHARS = 300
-const MAX_LEDGER_ENTRIES = 500
+const MAX_FINDINGS_LEDGER_ENTRIES = 500
 /** Enough for parallel test runners, and a limit for a fork bomb. */
 const MAX_GUEST_PROCESSES = 1024
 const DEFAULT_DIFF_BYTES = 512 * 1024
@@ -99,7 +99,7 @@ type StateEnv = Pick<ImplementationEnv, 'slug' | 'taskDir' | 'config' | 'repoRoo
 // ── State ──────────────────────────────────────────────────────────────
 
 const RECORD_KINDS: ImplementationRecordKind[] = [
-  'run', 'run-end', 'build', 'check', 'review', 'ledger', 'landing', 'gate', 'escalation', 'decision'
+  'run', 'run-end', 'build', 'check', 'review', 'findings-ledger', 'landing', 'gate', 'escalation', 'decision'
 ]
 
 function hasRecords(records: ImplementationRecords): boolean {
@@ -663,7 +663,7 @@ export interface ImplementationDetail {
   /** Oldest first, limited to the newest 200. */
   records: ImplementationRecordSummary[]
   /** Newest answer to each finding. */
-  ledgerEntries: Array<CodeLedgerEntry & { scopeId: string }>
+  findingsLedgerEntries: Array<CodeFindingsLedgerEntry & { scopeId: string }>
   /** Blocking review findings that nobody has answered yet. */
   openFindings: Array<ReturnType<typeof listOpenCodeFindings>[number] & { scopeId: string }>
   /** Findings that point at a file or line the reviewed code does not have. */
@@ -679,7 +679,7 @@ const SUMMARIES: { [K in ImplementationRecordKind]: (r: ImplementationRecordOf<K
   check: (r) =>
     `${r.kind} ${verdict(r.passed)}, ${r.results.filter((x) => x.status === 'passed').length} of ${r.results.length} commands`,
   review: (r) => `${r.passId} by ${r.reviewerAgentId}, ${r.approved ? 'approved' : 'changes requested'}: ${r.summary}`,
-  ledger: (r) => `${r.entries.length} answered finding(s) for ${r.buildId}`,
+  'findings-ledger': (r) => `${r.entries.length} answered finding(s) for ${r.buildId}`,
   landing: (r) => `${r.buildId} landed as ${r.commitSha.slice(0, 12)}${r.rebased ? ' after a rebase' : ''}`,
   gate: (r) => `${r.final ? 'final gate' : 'wave gate'} ${verdict(r.passed)} at ${r.tipSha.slice(0, 12)}`,
   escalation: (r) => r.evidence,
@@ -705,7 +705,7 @@ export function describeRecords(
 ): ImplementationDetail {
   if (!current || !hasRecords(current.records)) {
     return {
-      state: null, records: [], ledgerEntries: [], openFindings: [],
+      state: null, records: [], findingsLedgerEntries: [], openFindings: [],
       unresolvedAnchorFindingIds: [], openEscalations: []
     }
   }
@@ -714,23 +714,23 @@ export function describeRecords(
     records[kind].map((r) => ({ at: r.createdAt, summary: summarize(kind, r as never) }))
   )
   summaries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-  const answers = new Map<string, CodeLedgerEntry & { scopeId: string }>()
-  for (const { scopeId, entries } of records.ledger) {
+  const answers = new Map<string, CodeFindingsLedgerEntry & { scopeId: string }>()
+  for (const { scopeId, entries } of records['findings-ledger']) {
     for (const entry of entries) {
       const key = `${scopeId}/${entry.sourceId}/${entry.findingId}`
       answers.delete(key)
       answers.set(key, { ...entry, scopeId })
     }
   }
-  const ledgerEntries = [...answers.values()].slice(-MAX_LEDGER_ENTRIES)
+  const findingsLedgerEntries = [...answers.values()].slice(-MAX_FINDINGS_LEDGER_ENTRIES)
   const openFindings = [...new Set(records.review.map((r) => r.scopeId))]
     .flatMap((scopeId) => listOpenCodeFindings(records, scopeId).map((f) => ({ ...f, scopeId })))
-    .slice(-MAX_LEDGER_ENTRIES)
-  const shown = new Set([...ledgerEntries.map((e) => e.findingId), ...openFindings.map((f) => f.id)])
+    .slice(-MAX_FINDINGS_LEDGER_ENTRIES)
+  const shown = new Set([...findingsLedgerEntries.map((e) => e.findingId), ...openFindings.map((f) => f.id)])
   return {
     state,
     records: summaries.slice(-MAX_RECORD_SUMMARIES).map((s) => s.summary),
-    ledgerEntries,
+    findingsLedgerEntries,
     openFindings,
     unresolvedAnchorFindingIds: records.review
       .flatMap((r) => r.unresolvedAnchorFindingIds)

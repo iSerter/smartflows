@@ -38,7 +38,7 @@ import {
   ClarificationsArtifactSchema,
   ContextArtifactSchema,
   DecisionsArtifactSchema,
-  LedgerArtifactSchema,
+  FindingsLedgerArtifactSchema,
   MasterReviewArtifactSchema,
   NotesArtifactSchema,
   ProposalReviewArtifactSchema,
@@ -522,7 +522,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       const briefMarkdown = readTextOpt(manifest.brief.path) ?? ''
       const masterPlanMarkdown = readTextOpt('02-master-plan.md')
       const decisionSummaryMarkdown = readTextOpt('02-decision-summary.md')
-      const ledgerMarkdown = readTextOpt('02-ledger.md')
+      const findingsLedgerMarkdown = readTextOpt('02-findings-ledger.md')
 
       const proposals = manifest.proposals.map((s) => ({
         ...s,
@@ -546,7 +546,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         markdown: readTextOpt(h.historyPath) ?? ''
       }))
 
-      const ledger = readJsonIfExists(path.join(taskDir, 'data', '02-ledger.json'), LedgerArtifactSchema)
+      const findingsLedger = readJsonIfExists(path.join(taskDir, 'data', '02-findings-ledger.json'), FindingsLedgerArtifactSchema)
       const decisions = readJsonIfExists(
         path.join(taskDir, 'data', '02-decisions.json'),
         DecisionsArtifactSchema
@@ -584,7 +584,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
           briefMarkdown,
           masterPlanMarkdown,
           decisionSummaryMarkdown,
-          ledgerMarkdown,
+          findingsLedgerMarkdown,
           conflictCandidateMarkdown,
           proposals,
           proposalReviews,
@@ -593,7 +593,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
           splitTasks
         },
         records: {
-          ledger,
+          findingsLedger,
           decisions,
           notes,
           clarifications,

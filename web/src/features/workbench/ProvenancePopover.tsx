@@ -72,14 +72,14 @@ export function ProvenanceDetails({ detail }: { detail: FullTaskDetail }) {
               />
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-fg-secondary">Adoption ledger</span>
+              <span className="text-fg-secondary">Findings ledger</span>
               <StatusPill
                 label={
-                  mp.ledgerCheck?.ok
-                    ? `${mp.ledgerCheck.resolvedCount}/${mp.ledgerCheck.totalRequired} verified`
-                    : `${mp.ledgerCheck?.violations?.length ?? 0} violation(s)`
+                  mp.findingsLedgerCheck?.ok
+                    ? `${mp.findingsLedgerCheck.resolvedCount}/${mp.findingsLedgerCheck.totalRequired} verified`
+                    : `${mp.findingsLedgerCheck?.violations?.length ?? 0} violation(s)`
                 }
-                tone={mp.ledgerCheck?.ok ? 'success' : 'attention'}
+                tone={mp.findingsLedgerCheck?.ok ? 'success' : 'attention'}
               />
             </div>
             {mp.passStatuses.length > 0 && (

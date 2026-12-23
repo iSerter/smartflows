@@ -38,7 +38,7 @@ function makeDetail(): FullTaskDetail {
         lastVerifiedSha256: 'sha1',
         diffSinceLastVerified: '',
         headingsCheck: null,
-        ledgerCheck: null,
+        findingsLedgerCheck: null,
         passStatuses: [],
         allPassesVerifiedOnLatestAgentRevision: false
       },
@@ -51,7 +51,7 @@ function makeDetail(): FullTaskDetail {
       briefMarkdown: '# Brief',
       masterPlanMarkdown: '# Master v2',
       decisionSummaryMarkdown: '# Summary',
-      ledgerMarkdown: '# Ledger',
+      findingsLedgerMarkdown: '# Findings Ledger',
       conflictCandidateMarkdown: '# Candidate',
       proposals: [
         { id: 'P01', path: '01-p01.md', agentId: 'claude-opus', family: 'anthropic', status: 'active', markdown: 's1' },
@@ -71,7 +71,7 @@ function makeDetail(): FullTaskDetail {
       splitTasks: [{ path: 'tasks/01-shared.md', markdown: '# T01' }]
     },
     records: {
-      ledger: null,
+      findingsLedger: null,
       decisions: null,
       notes: null,
       clarifications: null,

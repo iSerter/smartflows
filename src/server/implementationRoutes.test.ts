@@ -91,7 +91,7 @@ describe('implement and check', () => {
       build: ({ attempt, write }) => write('src/T01.ts', `T01 ${attempt}\n`)
     })
     expect((await t.get()).json).toMatchObject({
-      ok: true, state: null, records: [], ledgerEntries: [], openEscalations: []
+      ok: true, state: null, records: [], findingsLedgerEntries: [], openEscalations: []
     })
     const { status, json } = await t.act('implement', { wait: true })
     expect(status).toBe(200)
@@ -100,7 +100,7 @@ describe('implement and check', () => {
     })
     const detail = await t.get()
     expect(detail.json).toMatchObject({
-      ok: true, state: { readyToMerge: true }, ledgerEntries: [{ scopeId: 'T01', resolution: 'fixed' }], openEscalations: []
+      ok: true, state: { readyToMerge: true }, findingsLedgerEntries: [{ scopeId: 'T01', resolution: 'fixed' }], openEscalations: []
     })
     expect(detail.json.records[0]).toMatchObject({ kind: 'run', id: 'run-01', path: 'runs/run-01.json' })
 

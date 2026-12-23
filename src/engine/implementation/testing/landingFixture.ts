@@ -93,7 +93,7 @@ export function writeApprovedTask(): Pick<RunContext, 'graphSha256' | 'masterSha
       revision: 1,
       updatedAt: now,
       lastAuthor: 'agent',
-      ledgerPath: 'l',
+      findingsLedgerPath: 'l',
       decisionsPath: 'd'
     },
     approval: { status: 'APPROVED', approvedBy: 'h', approvedAt: now, approvedSha256: masterSha256 },

@@ -96,7 +96,7 @@ export function writeSplitTask(taskDir: string, tasks: TaskNode[], plan = planMa
       revision: 1,
       updatedAt: now,
       lastAuthor: 'agent',
-      ledgerPath: 'data/02-ledger.json',
+      findingsLedgerPath: 'data/02-findings-ledger.json',
       decisionsPath: 'data/02-decisions.json'
     },
     approval: { status: 'APPROVED', approvedBy: 'human:test', approvedAt: now, approvedSha256: masterSha256 },

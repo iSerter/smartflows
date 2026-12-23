@@ -108,7 +108,7 @@ export function buildCombinedFindings(params: {
     title: string
     anchor?: FindingAnchorInput
   }>
-  ledgerEntries: Array<{
+  findingsLedgerEntries: Array<{
     findingId: string
     sourceId: string
     kind: string
@@ -124,10 +124,10 @@ export function buildCombinedFindings(params: {
     citedTest?: string
   }>
 }): CombinedFindingItem[] {
-  const { activeRequiredFindings, ledgerEntries } = params
-  const entryAnchor = (e?: (typeof ledgerEntries)[number] | null): CodeAnchor | undefined =>
+  const { activeRequiredFindings, findingsLedgerEntries } = params
+  const entryAnchor = (e?: (typeof findingsLedgerEntries)[number] | null): CodeAnchor | undefined =>
     toCodeAnchor(e?.anchor) ?? toCodeAnchor({ file: e?.citedFile || e?.citedTest })
-  const ledgerById = new Map(ledgerEntries.map((e) => [e.findingId, e]))
+  const ledgerById = new Map(findingsLedgerEntries.map((e) => [e.findingId, e]))
   const requiredIds = new Set(activeRequiredFindings.map((rf) => rf.id))
 
   const fromRequired: CombinedFindingItem[] = activeRequiredFindings.map((rf) => {
@@ -149,7 +149,7 @@ export function buildCombinedFindings(params: {
     }
   })
 
-  const carried: CombinedFindingItem[] = ledgerEntries
+  const carried: CombinedFindingItem[] = findingsLedgerEntries
     .filter((e) => !requiredIds.has(e.findingId))
     .map((e) => {
       const codeAnchor = entryAnchor(e)
@@ -175,7 +175,7 @@ export function buildCombinedFindings(params: {
 export function buildCodeFindings(
   detail: Pick<
     ImplementationDetailDto,
-    'openFindings' | 'ledgerEntries' | 'unresolvedAnchorFindingIds'
+    'openFindings' | 'findingsLedgerEntries' | 'unresolvedAnchorFindingIds'
   >
 ): CombinedFindingItem[] {
   const unresolved = new Set(detail.unresolvedAnchorFindingIds)
@@ -196,10 +196,10 @@ export function buildCodeFindings(
   const openIds = new Set(open.map((f) => f.id))
   const answered = buildCombinedFindings({
     activeRequiredFindings: [],
-    ledgerEntries: detail.ledgerEntries.filter((e) => !openIds.has(e.findingId))
+    findingsLedgerEntries: detail.findingsLedgerEntries.filter((e) => !openIds.has(e.findingId))
   })
   const scopes = new Map([
-    ...detail.ledgerEntries.map((e) => [e.findingId, e.scopeId] as const),
+    ...detail.findingsLedgerEntries.map((e) => [e.findingId, e.scopeId] as const),
     ...detail.openFindings.map((f) => [f.id, f.scopeId] as const)
   ])
   return [...open, ...answered].map((item) => ({
