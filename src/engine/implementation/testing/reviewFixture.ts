@@ -182,7 +182,7 @@ export async function setup(options: SetupOptions = {}) {
     fallbacks: {},
     planning: {
       ...defaults.planning,
-      suggestions: { ...defaults.planning.suggestions, agents: ['claude', 'gemini'] }
+      proposals: { ...defaults.planning.proposals, agents: ['claude', 'gemini'] }
     },
     implementation: {
       ...defaults.implementation,

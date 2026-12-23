@@ -15,7 +15,7 @@ describe('hash router parseRoute / formatRoute', () => {
         projectId: 'proj-1',
         slug: '02-web-ui-revamp',
         doc: 'master',
-        cmp: 'sug:S01',
+        cmp: 'prop:P01',
         mode: 'compare',
         diff: 'split',
         h: 'Proposed Architecture & Data Flow',

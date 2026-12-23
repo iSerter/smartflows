@@ -76,9 +76,9 @@ describe('SmartFlowsEngine parent-project worktree facade', () => {
     const fakeClaude = new FakeProvider([
       // Clarify returns 0 questions
       { output: { questions: [] } },
-      // Suggestion S01
+      // Proposal P01
       { output: VALID_PLAN_MD },
-      // Cross-review of S02
+      // Cross-review of P02
       {
         output: {
           summary: 'Looks good',
@@ -90,9 +90,9 @@ describe('SmartFlowsEngine parent-project worktree facade', () => {
       }
     ])
     const fakeAgy = new FakeProvider([
-      // Suggestion S02
+      // Proposal P02
       { output: VALID_PLAN_MD },
-      // Cross-review of S01
+      // Cross-review of P01
       {
         output: {
           summary: 'Looks good',
@@ -163,15 +163,15 @@ describe('SmartFlowsEngine parent-project worktree facade', () => {
     expect(loc.kind).toBe('worktree')
     expect(loc.engine.getConfig().preset).toBe('quick-build')
 
-    // Restore plan-standard so clarify+suggestions run, then snapshot primary right before runPlanBatch
+    // Restore plan-standard so clarify+proposals run, then snapshot primary right before runPlanBatch
     saveProjectConfig(primary, { version: 1, preset: 'plan-standard' })
     const primaryBeforeRun = snapshotPrimaryState(primary)
 
     // Run plan batch through parent facade
     const batch = await engine.runPlanBatch({ slug: 'gh-9-facade', includeWorkingTree: true })
     expect(batch.pausedAtClarify).toBe(false)
-    expect(batch.suggestionsCreated).toHaveLength(2)
-    expect(fs.existsSync(path.join(entry.worktreeDir, 'tasks', 'gh-9-facade', '01-plan-suggestion-01.md'))).toBe(true)
+    expect(batch.proposalsCreated).toHaveLength(2)
+    expect(fs.existsSync(path.join(entry.worktreeDir, 'tasks', 'gh-9-facade', '01-plan-proposal-01.md'))).toBe(true)
 
     // Events emitted with parent projectId
     expect(events.length).toBeGreaterThan(0)

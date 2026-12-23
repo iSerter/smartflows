@@ -4,7 +4,7 @@ import {
   type CliProviderId,
   type DetectionResult
 } from '@iserter/cli-agents'
-import type { SuggestionManifestRecord } from '../schemas/artifacts'
+import type { ProposalManifestRecord } from '../schemas/artifacts'
 import type {
   AgentConfig,
   EffectiveSmartFlowsConfig,
@@ -12,7 +12,7 @@ import type {
 } from '../schemas/config'
 
 export interface CrossReviewAssignment {
-  targetSuggestionId: string
+  targetProposalId: string
   authorAgentId: string
   authorFamily: CliModelFamily
   reviewerAgentId: string
@@ -129,25 +129,25 @@ export function resolveCallableAgentId(params: {
 
 /**
  * Enforces §3.1 step 3 cross-review pairing rules in code:
- * - Primary reviewer pool is the active planning team (`suggestions` authors +
- *   `config.planning.suggestions.agents`), so a 2-agent `plan-standard` run
+ * - Primary reviewer pool is the active planning team (`proposals` authors +
+ *   `config.planning.proposals.agents`), so a 2-agent `plan-standard` run
  *   (`claude-opus` + `agy-gemini`) strictly pairs those 2 agents with each other
  *   and NEVER unexpectedly spawns a 3rd unrequested catalog agent (`opencode` / `codex`).
  * - Remaining catalog agents in `config.agents` serve purely as an overflow pool
- *   when the primary team lacks enough distinct-family peers (e.g. a 1-agent `suggest --auto-review`).
+ *   when the primary team lacks enough distinct-family peers (e.g. a 1-agent `propose --auto-review`).
  * - Never self-reviews; prefers distinct `family` first; tags `sameFamilyWarning: true`
  *   only when falling back to same-family different-harness peers.
  */
 export function assignCrossReviewers(params: {
-  suggestions: SuggestionManifestRecord[]
+  proposals: ProposalManifestRecord[]
   candidatePoolIds?: string[]
-  reviewsPerSuggestion: number | 'all-peers'
+  reviewsPerProposal: number | 'all-peers'
   policy: 'different-family' | 'all-peers'
   config: EffectiveSmartFlowsConfig
   detections: Partial<Record<CliProviderId, DetectionResult>>
 }): CrossReviewAssignment[] {
-  const { suggestions, config, detections } = params
-  if (params.reviewsPerSuggestion === 0) return []
+  const { proposals, config, detections } = params
+  if (params.reviewsPerProposal === 0) return []
 
   const isCallableId = (id: string): boolean =>
     Boolean(config.agents[id] && isAgentCallable(config.agents[id]!, detections).ok)
@@ -156,7 +156,7 @@ export function assignCrossReviewers(params: {
   const primaryPool = (
     params.candidatePoolIds && params.candidatePoolIds.length > 0
       ? params.candidatePoolIds
-      : [...new Set([...suggestions.map((s) => s.agentId), ...config.planning.suggestions.agents])]
+      : [...new Set([...proposals.map((s) => s.agentId), ...config.planning.proposals.agents])]
   ).filter(isCallableId)
 
   const primarySet = new Set(primaryPool)
@@ -171,9 +171,9 @@ export function assignCrossReviewers(params: {
   const assignments: CrossReviewAssignment[] = []
   let roundRobinOffset = 0
 
-  for (const sug of suggestions) {
-    const authorId = sug.agentId
-    const authorFamily = sug.family
+  for (const proposal of proposals) {
+    const authorId = proposal.agentId
+    const authorFamily = proposal.family
 
     const filterValidPeers = (pool: string[]): string[] =>
       pool.filter((candId) => {
@@ -181,7 +181,7 @@ export function assignCrossReviewers(params: {
         const cand = config.agents[candId]!
         if (
           cand.provider === config.agents[authorId]?.provider &&
-          (cand.model === sug.reportedModel || cand.model === sug.configuredModel)
+          (cand.model === proposal.reportedModel || cand.model === proposal.configuredModel)
         ) {
           return false
         }
@@ -203,7 +203,7 @@ export function assignCrossReviewers(params: {
 
     const sameFamilyDifferentHarnessPeers = [
       ...primaryPeers,
-      ...(params.reviewsPerSuggestion === 'all-peers' ? [] : overflowPeers)
+      ...(params.reviewsPerProposal === 'all-peers' ? [] : overflowPeers)
     ].filter(
       (id) =>
         config.agents[id]!.family === authorFamily &&
@@ -211,10 +211,10 @@ export function assignCrossReviewers(params: {
     )
 
     const allowSameFamily =
-      params.reviewsPerSuggestion === 'all-peers' || params.policy === 'all-peers'
+      params.reviewsPerProposal === 'all-peers' || params.policy === 'all-peers'
 
     const distinctCandidates =
-      params.reviewsPerSuggestion === 'all-peers'
+      params.reviewsPerProposal === 'all-peers'
         ? rotatedPrimaryDistinct
         : [...rotatedPrimaryDistinct, ...overflowDistinct]
 
@@ -226,14 +226,14 @@ export function assignCrossReviewers(params: {
     ]
 
     const targetCount =
-      params.reviewsPerSuggestion === 'all-peers'
+      params.reviewsPerProposal === 'all-peers'
         ? orderedCandidates.length
-        : Math.min(params.reviewsPerSuggestion, orderedCandidates.length)
+        : Math.min(params.reviewsPerProposal, orderedCandidates.length)
 
     for (let i = 0; i < targetCount; i++) {
       const picked = orderedCandidates[i]!
       assignments.push({
-        targetSuggestionId: sug.id,
+        targetProposalId: proposal.id,
         authorAgentId: authorId,
         authorFamily,
         reviewerAgentId: picked.id,
@@ -268,7 +268,7 @@ export interface PassReviewerParams {
 
 /**
  * Selects reviewers for one pass over any authored work, preferring active
- * `planning.suggestions.agents` peers before inactive catalog agents. Cross-family
+ * `planning.proposals.agents` peers before inactive catalog agents. Cross-family
  * agents win; another CLI of the author's family is used only when none is callable.
  * Never returns an author. Throws `NoReviewerAvailableError` when nobody is left.
  */
@@ -323,7 +323,7 @@ function pickPassReviewerIds(params: PassReviewerParams): string[] {
 
   // Order active planners ahead of extra catalog agents
   const orderedIds = [
-    ...new Set([...config.planning.suggestions.agents, ...Object.keys(config.agents)])
+    ...new Set([...config.planning.proposals.agents, ...Object.keys(config.agents)])
   ]
   const allCallable = orderedIds.filter(
     (id) => !authorIds.has(id) && config.agents[id] && isAgentCallable(config.agents[id]!, detections).ok
@@ -336,7 +336,7 @@ function pickPassReviewerIds(params: PassReviewerParams): string[] {
   )
 
   if (pass.reviewers === 'all-peers') {
-    const activeSet = new Set(config.planning.suggestions.agents)
+    const activeSet = new Set(config.planning.proposals.agents)
     const activePeers = [...crossFamily, ...sameFamilyOtherCli].filter((id) => activeSet.has(id))
     const peers = activePeers.length > 0 ? activePeers : [...crossFamily, ...sameFamilyOtherCli]
     if (peers.length === 0) {

@@ -6,11 +6,11 @@ import {
   MasterReviewArtifactSchema,
   NotesArtifactSchema,
   RuntimeStateSchema,
-  SuggestionReviewArtifactSchema,
+  ProposalReviewArtifactSchema,
   type InFlightRunRecord,
   type LedgerArtifact,
   type MasterReviewArtifact,
-  type SuggestionReviewArtifact,
+  type ProposalReviewArtifact,
   type TaskManifest
 } from '../schemas/artifacts'
 import type { EffectiveSmartFlowsConfig, ReviewPassConfig } from '../schemas/config'
@@ -48,9 +48,9 @@ export interface EvaluatedTaskState {
   briefChangedSinceManifest: boolean
   staleArtifactIds: string[]
   hasStaleArtifacts: boolean
-  activeSuggestionCount: number
-  inactiveSuggestionCount: number
-  suggestionReviewCount: number
+  activeProposalCount: number
+  inactiveProposalCount: number
+  proposalReviewCount: number
   unansweredClarificationsCount: number
   inFlightRuns: InFlightRunRecord[]
   conflict: TaskManifest['conflict'] | null
@@ -101,14 +101,14 @@ export function evaluateTaskState(params: {
   const currentBriefSha256 = sha256FileIfExists(briefAbs)
   const effectiveBriefSha = currentBriefSha256 ?? manifest.brief.sha256
 
-  // Collect stale-brief flags across active suggestions, reviews, and master plan (§3.4.2)
+  // Collect stale-brief flags across active proposals, reviews, and master plan (§3.4.2)
   const staleArtifactIds: string[] = []
-  for (const s of manifest.suggestions) {
+  for (const s of manifest.proposals) {
     if (s.status === 'active' && s.briefSha256 !== effectiveBriefSha) {
       staleArtifactIds.push(s.id)
     }
   }
-  for (const sr of manifest.suggestionReviews) {
+  for (const sr of manifest.proposalReviews) {
     if (sr.briefSha256 !== effectiveBriefSha) {
       staleArtifactIds.push(sr.id)
     }
@@ -139,10 +139,10 @@ export function evaluateTaskState(params: {
   const inFlightRuns = runtime?.inFlight ?? []
 
   // Load canonical review & ledger records
-  const suggestionReviews: SuggestionReviewArtifact[] = []
-  for (const rec of manifest.suggestionReviews) {
-    const parsed = readJsonIfExists(path.join(taskDir, rec.jsonPath), SuggestionReviewArtifactSchema)
-    if (parsed) suggestionReviews.push(parsed)
+  const proposalReviews: ProposalReviewArtifact[] = []
+  for (const rec of manifest.proposalReviews) {
+    const parsed = readJsonIfExists(path.join(taskDir, rec.jsonPath), ProposalReviewArtifactSchema)
+    if (parsed) proposalReviews.push(parsed)
   }
   const masterReviews: MasterReviewArtifact[] = []
   for (const rec of manifest.masterReviews) {
@@ -157,7 +157,7 @@ export function evaluateTaskState(params: {
 
   const { required: activeRequiredFindings } = computeActiveRequiredFindings({
     manifest,
-    suggestionReviews,
+    proposalReviews,
     masterReviews
   })
 
@@ -225,8 +225,8 @@ export function evaluateTaskState(params: {
     }
   }
 
-  const activeSuggestions = manifest.suggestions.filter((s) => s.status === 'active')
-  const inactiveSuggestions = manifest.suggestions.filter((s) => s.status === 'inactive')
+  const activeProposals = manifest.proposals.filter((s) => s.status === 'active')
+  const inactiveProposals = manifest.proposals.filter((s) => s.status === 'inactive')
 
   const isApprovedOnCurrentDisk = Boolean(
     manifest.approval &&
@@ -279,7 +279,7 @@ export function evaluateTaskState(params: {
     badge = 'MASTER_VERIFIED'
   } else if (diskMasterSha256) {
     badge = 'MASTER_NEEDS_REVISION'
-  } else if (activeSuggestions.length > 0) {
+  } else if (activeProposals.length > 0) {
     badge = 'WORKBENCH_READY'
   } else {
     badge = 'NEW'
@@ -335,7 +335,7 @@ export function evaluateTaskState(params: {
       action: 'pause',
       reason: `Plan invalidated by ${raised}; revise the master plan or dismiss the escalation.`
     }
-  } else if (activeSuggestions.length === 0) {
+  } else if (activeProposals.length === 0) {
     nextRunStep = { action: 'plan_batch' }
   } else if (
     implementation &&
@@ -362,9 +362,9 @@ export function evaluateTaskState(params: {
     ),
     staleArtifactIds,
     hasStaleArtifacts: staleArtifactIds.length > 0,
-    activeSuggestionCount: activeSuggestions.length,
-    inactiveSuggestionCount: inactiveSuggestions.length,
-    suggestionReviewCount: manifest.suggestionReviews.length,
+    activeProposalCount: activeProposals.length,
+    inactiveProposalCount: inactiveProposals.length,
+    proposalReviewCount: manifest.proposalReviews.length,
     unansweredClarificationsCount,
     inFlightRuns,
     conflict: manifest.conflict ?? null,

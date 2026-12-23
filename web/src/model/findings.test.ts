@@ -11,14 +11,14 @@ import {
 describe('findings model', () => {
   const combined = buildCombinedFindings({
     activeRequiredFindings: [
-      { id: 'S01-R01-F01', sourceId: 'S01-R01', kind: 'finding', severity: 'BLOCKER', title: 'Fix CAS race' },
-      { id: 'S01-R01-A01', sourceId: 'S01-R01', kind: 'must_adopt', title: 'Add drift banner' },
-      { id: 'S02-R01-F02', sourceId: 'S02-R01', kind: 'finding', severity: 'MAJOR', title: 'Strict token hash' }
+      { id: 'P01-R01-F01', sourceId: 'P01-R01', kind: 'finding', severity: 'BLOCKER', title: 'Fix CAS race' },
+      { id: 'P01-R01-A01', sourceId: 'P01-R01', kind: 'must_adopt', title: 'Add drift banner' },
+      { id: 'P02-R01-F02', sourceId: 'P02-R01', kind: 'finding', severity: 'MAJOR', title: 'Strict token hash' }
     ],
     ledgerEntries: [
       {
-        findingId: 'S01-R01-F01',
-        sourceId: 'S01-R01',
+        findingId: 'P01-R01-F01',
+        sourceId: 'P01-R01',
         kind: 'finding',
         title: 'Fix CAS race',
         resolution: 'adopted',
@@ -26,8 +26,8 @@ describe('findings model', () => {
         summaryOfChange: 'Captured base SHA at edit start'
       },
       {
-        findingId: 'S01-R01-A01',
-        sourceId: 'S01-R01',
+        findingId: 'P01-R01-A01',
+        sourceId: 'P01-R01',
         kind: 'must_adopt',
         title: 'Add drift banner',
         resolution: 'superseded_by_human_note',
@@ -36,7 +36,7 @@ describe('findings model', () => {
       },
       {
         findingId: 'OLD-F01',
-        sourceId: 'S00-R01',
+        sourceId: 'P00-R01',
         kind: 'finding',
         title: 'Carried item',
         resolution: 'rejected',
@@ -47,7 +47,7 @@ describe('findings model', () => {
 
   it('merges required and carried findings with resolution tones', () => {
     expect(combined).toHaveLength(4)
-    expect(combined.find((i) => i.id === 'S02-R01-F02')?.resolution).toBe('open')
+    expect(combined.find((i) => i.id === 'P02-R01-F02')?.resolution).toBe('open')
     expect(combined.find((i) => i.id === 'OLD-F01')?.severity).toBe('CARRIED')
   })
 

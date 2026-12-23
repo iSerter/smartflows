@@ -289,7 +289,7 @@ describe('implementation records', () => {
         updatedAt: 'x',
         targetMasterSha256: 'abc',
         entries: [
-          { findingId: 'S01-R01-F01', sourceId: 'S01-R01', kind: 'finding', title: 't', resolution: 'adopted' }
+          { findingId: 'P01-R01-F01', sourceId: 'P01-R01', kind: 'finding', title: 't', resolution: 'adopted' }
         ]
       }).entries
     ).toHaveLength(1)

@@ -19,7 +19,7 @@ import {
   LedgerEntrySchema,
   MasterReviewArtifactSchema,
   NotesArtifactSchema,
-  SuggestionReviewArtifactSchema,
+  ProposalReviewArtifactSchema,
   TaskGraphArtifactSchema,
   TaskNodeSchema,
   type ClarificationsArtifact,
@@ -29,8 +29,8 @@ import {
   type MasterReviewArtifact,
   type NotesArtifact,
   type RevisionCause,
-  type SuggestionManifestRecord,
-  type SuggestionReviewArtifact,
+  type ProposalManifestRecord,
+  type ProposalReviewArtifact,
   type TaskGraphArtifact,
   type TaskManifest
 } from '../schemas/artifacts'
@@ -45,7 +45,7 @@ import {
   AMEND_SPLIT_OUTPUT_JSON_SCHEMA,
   CLARIFY_OUTPUT_JSON_SCHEMA,
   MASTER_REVIEW_OUTPUT_JSON_SCHEMA,
-  SUGGESTION_REVIEW_OUTPUT_JSON_SCHEMA,
+  PROPOSAL_REVIEW_OUTPUT_JSON_SCHEMA,
   SYNTHESIS_STEP_B_OUTPUT_JSON_SCHEMA,
   TASK_GRAPH_OUTPUT_JSON_SCHEMA
 } from '../schemas/jsonSchemas'
@@ -109,15 +109,15 @@ import {
   renderMasterReviewMarkdown,
   renderNotesMarkdown,
   renderSplitTaskFiles,
-  renderSuggestionReviewMarkdown
+  renderProposalReviewMarkdown
 } from './renderers'
 import {
   buildAmendSplitPrompt,
   buildClarifyPrompt,
   buildMasterReviewPrompt,
-  buildPlanSuggestionPrompt,
+  buildPlanProposalPrompt,
   buildSplitTaskGraphPrompt,
-  buildSuggestionReviewPrompt,
+  buildProposalReviewPrompt,
   buildSynthesisStepAPrompt,
   buildSynthesisStepBPrompt,
   loadRubricText
@@ -135,10 +135,10 @@ import {
   computeRepoId,
   computeUnifiedDiff,
   formatNoteId,
-  formatSuggestionId,
+  formatProposalId,
   getSmartFlowsHomeDir,
   pad2,
-  parseSuggestionNumber,
+  parseProposalNumber,
   readJsonFile,
   readJsonIfExists,
   sanitizeSlug,
@@ -635,8 +635,8 @@ export class SmartFlowsEngine {
       updatedAt: now,
       preset: config.preset,
       brief: { path: '00-task-brief.md', sha256: briefSha },
-      suggestions: [],
-      suggestionReviews: [],
+      proposals: [],
+      proposalReviews: [],
       masterReviews: []
     }
 
@@ -762,8 +762,8 @@ export class SmartFlowsEngine {
         path: '00-task-brief.md',
         sha256: briefSha
       },
-      suggestions: [],
-      suggestionReviews: [],
+      proposals: [],
+      proposalReviews: [],
       masterReviews: []
     }
 
@@ -911,7 +911,7 @@ export class SmartFlowsEngine {
   /**
    * `smartflows plan <slug>` — Deterministic inventory (`00-context.json` + `ffmpeg` frames)
    * -> conditional Clarify Gate (`pausedAtClarify: true` if questions > 0)
-   * -> parallel blind Plan Suggestions -> configured Cross-Reviews -> pause at Workbench.
+   * -> parallel blind Plan Proposals -> configured Cross-Reviews -> pause at Workbench.
    */
   async runPlanBatch(params: {
     slug: string
@@ -923,7 +923,7 @@ export class SmartFlowsEngine {
   }): Promise<{
     pausedAtClarify: boolean
     clarifications?: ClarificationsArtifact
-    suggestionsCreated: string[]
+    proposalsCreated: string[]
     reviewsCreated: string[]
     state: EvaluatedTaskState
   }> {
@@ -995,30 +995,30 @@ export class SmartFlowsEngine {
         return {
           pausedAtClarify: true,
           clarifications: clarifyArtifact,
-          suggestionsCreated: [],
+          proposalsCreated: [],
           reviewsCreated: [],
           state
         }
       }
     }
 
-    // 3. Blind Initial Plan Suggestions
-    const sugOutcome = await this.runSuggest({
+    // 3. Blind Initial Plan Proposals
+    const proposeOutcome = await this.runPropose({
       slug,
-      agents: params.agents ?? config.planning.suggestions.agents,
-      blind: config.planning.suggestions.blind,
+      agents: params.agents ?? config.planning.proposals.agents,
+      blind: config.planning.proposals.blind,
       includeWorkingTree,
       noteIds: scopedNoteId ? [scopedNoteId] : undefined,
       autoReview: false
     })
 
-    // 4. Configured Cross-Reviews across the newly created suggestions
+    // 4. Configured Cross-Reviews across the newly created proposals
     const reviewsPerPlan =
-      params.reviewsPerPlan ?? config.planning.crossReview.reviewsPerSuggestion
-    const reviewsCreated = await this.runCrossReviewsForSuggestions({
+      params.reviewsPerPlan ?? config.planning.crossReview.reviewsPerProposal
+    const reviewsCreated = await this.runCrossReviewsForProposals({
       slug,
-      suggestionIds: sugOutcome.createdSuggestionIds,
-      reviewsPerSuggestion: reviewsPerPlan,
+      proposalIds: proposeOutcome.createdProposalIds,
+      reviewsPerProposal: reviewsPerPlan,
       policy: config.planning.crossReview.policy,
       rubric: config.planning.crossReview.rubric,
       includeWorkingTree,
@@ -1029,7 +1029,7 @@ export class SmartFlowsEngine {
       repoRoot: this.repoRoot,
       tasksDir: config.tasksDir,
       slug,
-      message: `smartflows(${slug}): initial plan suggestions and cross-reviews`,
+      message: `smartflows(${slug}): initial plan proposals and cross-reviews`,
       config
     })
 
@@ -1037,7 +1037,7 @@ export class SmartFlowsEngine {
     this.emitTaskUpdated(slug, state.badge, 'Plan batch completed; Workbench ready')
     return {
       pausedAtClarify: false,
-      suggestionsCreated: sugOutcome.createdSuggestionIds,
+      proposalsCreated: proposeOutcome.createdProposalIds,
       reviewsCreated,
       state
     }
@@ -1190,12 +1190,12 @@ export class SmartFlowsEngine {
   }
 
   /**
-   * `smartflows suggest <slug>` — Spawns 1..N planning agents in `mode: 'read-only'`
+   * `smartflows propose <slug>` — Spawns 1..N planning agents in `mode: 'read-only'`
    * inside scrubbed external snapshots, validates all 7 required `##` headings
    * (with 1 automatic heading-repair retry), buffers in `.smartflows/staging/`,
-   * and atomically materializes `01-plan-suggestion-XX.md` only after all finish!
+   * and atomically materializes `01-plan-proposal-XX.md` only after all finish!
    */
-  async runSuggest(params: {
+  async runPropose(params: {
     slug: string
     agents?: string[]
     blind?: boolean
@@ -1203,13 +1203,13 @@ export class SmartFlowsEngine {
     noteIds?: string[]
     autoReview?: boolean
     includeWorkingTree?: boolean
-  }): Promise<{ createdSuggestionIds: string[]; createdReviewIds: string[] }> {
+  }): Promise<{ createdProposalIds: string[]; createdReviewIds: string[] }> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
       const loc = this.resolveTaskLocation(slug, config)
       if (loc.kind === 'worktree') {
-        return loc.engine.runSuggest({ ...params, includeWorkingTree: false })
+        return loc.engine.runPropose({ ...params, includeWorkingTree: false })
       }
     }
     const taskDir = this.getTaskDir(slug, config)
@@ -1235,7 +1235,7 @@ export class SmartFlowsEngine {
     }
 
     const detections = await this.registry.detectAll()
-    const requestedAgents = params.agents ?? config.planning.suggestions.agents
+    const requestedAgents = params.agents ?? config.planning.proposals.agents
     const resolvedAgents = requestedAgents.map((id) =>
       resolveCallableAgentId({ requestedAgentId: id, config, detections })
     )
@@ -1250,15 +1250,15 @@ export class SmartFlowsEngine {
       inputNoteIds.push(note.id)
     }
 
-    // Allocate sequential suggestion IDs (`S01..SNN`) inside short `task.lock`
+    // Allocate sequential proposal IDs (`P01..PNN`) inside short `task.lock`
     const allocated = await withTaskLock(taskDir, () => {
       const manifest = loadManifest(taskDir)
       const briefSha = sha256File(path.join(taskDir, manifest.brief.path))
       manifest.brief.sha256 = briefSha
       saveManifestUnsafe(taskDir, manifest)
 
-      const maxNum = manifest.suggestions.reduce(
-        (acc, s) => Math.max(acc, parseSuggestionNumber(s.id)),
+      const maxNum = manifest.proposals.reduce(
+        (acc, s) => Math.max(acc, parseProposalNumber(s.id)),
         0
       )
       const allNotes =
@@ -1272,11 +1272,11 @@ export class SmartFlowsEngine {
       }
       const basedOnIds: string[] = []
       if (!blind) {
-        for (const s of manifest.suggestions.filter((x) => x.status === 'active')) {
+        for (const s of manifest.proposals.filter((x) => x.status === 'active')) {
           authorizedPaths.push(s.path)
           basedOnIds.push(s.id)
         }
-        for (const sr of manifest.suggestionReviews) {
+        for (const sr of manifest.proposalReviews) {
           authorizedPaths.push(sr.markdownPath, sr.jsonPath)
           basedOnIds.push(sr.id)
         }
@@ -1303,15 +1303,15 @@ export class SmartFlowsEngine {
         effectiveNoteIds,
         slots: resolvedAgents.map((ra, idx) => {
           const num = maxNum + idx + 1
-          const suggestionId = formatSuggestionId(num)
+          const proposalId = formatProposalId(num)
           return {
-            suggestionId,
-            relPath: `01-plan-suggestion-${pad2(num)}.md`,
+            proposalId,
+            relPath: `01-plan-proposal-${pad2(num)}.md`,
             stagingPath: path.join(
               taskDir,
               '.smartflows',
               'staging',
-              `01-plan-suggestion-${pad2(num)}.md`
+              `01-plan-proposal-${pad2(num)}.md`
             ),
             agentId: ra.agentId,
             agentCfg: ra.agent
@@ -1322,7 +1322,7 @@ export class SmartFlowsEngine {
 
     const lease = await registerInFlightCommand({
       taskDir,
-      command: 'suggest',
+      command: 'propose',
       agents: allocated.slots.map((s) => s.agentId),
       inputs: [{ path: '00-task-brief.md', sha256: allocated.briefSha }],
       outputs: allocated.slots.map((s) => s.relPath)
@@ -1354,10 +1354,10 @@ export class SmartFlowsEngine {
               path.join(snapshot.snapshotTaskDir, 'notes-for-run.md')
             )
 
-            const prompt1 = buildPlanSuggestionPrompt({
+            const prompt1 = buildPlanProposalPrompt({
               slug,
               tasksDir: config.tasksDir,
-              suggestionId: slot.suggestionId,
+              proposalId: slot.proposalId,
               blind,
               hasScopedNotes,
               hasClarifications
@@ -1366,7 +1366,7 @@ export class SmartFlowsEngine {
             let call = await this.invokeCliAgent({
               taskSlug: slug,
               taskDir,
-              command: `suggest:${slot.suggestionId}`,
+              command: `propose:${slot.proposalId}`,
               agentId: slot.agentId,
               cwd: snapshot.snapshotDir,
               prompt: prompt1,
@@ -1377,7 +1377,7 @@ export class SmartFlowsEngine {
 
             if (call.result.error || !call.result.text?.trim()) {
               throw new Error(
-                `Planner '${slot.agentId}' (${slot.suggestionId}) failed: ${call.result.error?.message ?? 'Empty markdown response'}`
+                `Planner '${slot.agentId}' (${slot.proposalId}) failed: ${call.result.error?.message ?? 'Empty markdown response'}`
               )
             }
 
@@ -1387,10 +1387,10 @@ export class SmartFlowsEngine {
 
             // Retry once if required `##` headings are missing (§3.1 step 2 / §3.3 item 3)
             if (!headingCheck.ok) {
-              const retryPrompt = buildPlanSuggestionPrompt({
+              const retryPrompt = buildPlanProposalPrompt({
                 slug,
                 tasksDir: config.tasksDir,
-                suggestionId: slot.suggestionId,
+                proposalId: slot.proposalId,
                 blind,
                 hasScopedNotes,
                 hasClarifications,
@@ -1399,7 +1399,7 @@ export class SmartFlowsEngine {
               const call2 = await this.invokeCliAgent({
                 taskSlug: slug,
                 taskDir,
-                command: `suggest:${slot.suggestionId}:heading-retry`,
+                command: `propose:${slot.proposalId}:heading-retry`,
                 agentId: slot.agentId,
                 cwd: snapshot.snapshotDir,
                 prompt: retryPrompt,
@@ -1419,7 +1419,7 @@ export class SmartFlowsEngine {
 
             if (!headingCheck.ok) {
               throw new Error(
-                `Suggestion ${slot.suggestionId} from '${slot.agentId}' is missing required ## headings after retry: ${headingCheck.missingHeadings.join(', ')}`
+                `Proposal ${slot.proposalId} from '${slot.agentId}' is missing required ## headings after retry: ${headingCheck.missingHeadings.join(', ')}`
               )
             }
 
@@ -1445,7 +1445,7 @@ export class SmartFlowsEngine {
         })
       )
 
-      // Atomically materialize all staged suggestions into `tasks/<slug>/` + `manifest.json`
+      // Atomically materialize all staged proposals into `tasks/<slug>/` + `manifest.json`
       await withTaskLock(taskDir, () => {
         const manifest = loadManifest(taskDir)
         const now = new Date().toISOString()
@@ -1454,8 +1454,8 @@ export class SmartFlowsEngine {
           const finalAbs = path.join(taskDir, item.slot.relPath)
           fs.renameSync(item.slot.stagingPath, finalAbs)
 
-          const rec: SuggestionManifestRecord = {
-            id: item.slot.suggestionId,
+          const rec: ProposalManifestRecord = {
+            id: item.slot.proposalId,
             path: item.slot.relPath,
             sha256: item.sha256,
             briefSha256: allocated.briefSha,
@@ -1472,7 +1472,7 @@ export class SmartFlowsEngine {
             inputNoteIds: allocated.effectiveNoteIds,
             basedOnIds: allocated.basedOnIds
           }
-          manifest.suggestions.push(rec)
+          manifest.proposals.push(rec)
         }
 
         saveManifestUnsafe(taskDir, manifest)
@@ -1484,13 +1484,13 @@ export class SmartFlowsEngine {
         tokensOut: totalOut || undefined
       })
 
-      const createdSuggestionIds = stagedResults.map((r) => r.slot.suggestionId)
+      const createdProposalIds = stagedResults.map((r) => r.slot.proposalId)
       let createdReviewIds: string[] = []
       if (params.autoReview) {
-        createdReviewIds = await this.runCrossReviewsForSuggestions({
+        createdReviewIds = await this.runCrossReviewsForProposals({
           slug,
-          suggestionIds: createdSuggestionIds,
-          reviewsPerSuggestion: config.planning.crossReview.reviewsPerSuggestion,
+          proposalIds: createdProposalIds,
+          reviewsPerProposal: config.planning.crossReview.reviewsPerProposal,
           policy: config.planning.crossReview.policy,
           rubric: config.planning.crossReview.rubric,
           includeWorkingTree,
@@ -1498,8 +1498,8 @@ export class SmartFlowsEngine {
         })
       }
 
-      this.emitTaskUpdated(slug, 'WORKBENCH_READY', `Created ${createdSuggestionIds.join(', ')}`)
-      return { createdSuggestionIds, createdReviewIds }
+      this.emitTaskUpdated(slug, 'WORKBENCH_READY', `Created ${createdProposalIds.join(', ')}`)
+      return { createdProposalIds, createdReviewIds }
     } catch (err: any) {
       await lease.complete({
         status: 'failed',
@@ -1511,29 +1511,29 @@ export class SmartFlowsEngine {
     }
   }
 
-  private async runCrossReviewsForSuggestions(params: {
+  private async runCrossReviewsForProposals(params: {
     slug: string
-    suggestionIds: string[]
-    reviewsPerSuggestion: number | 'all-peers'
+    proposalIds: string[]
+    reviewsPerProposal: number | 'all-peers'
     policy: 'different-family' | 'all-peers'
     rubric: string
     includeWorkingTree: boolean
     noteIds?: string[]
   }): Promise<string[]> {
-    if (params.reviewsPerSuggestion === 0 || params.suggestionIds.length === 0) {
+    if (params.reviewsPerProposal === 0 || params.proposalIds.length === 0) {
       return []
     }
     const config = this.getConfig()
     const taskDir = this.getTaskDir(params.slug, config)
     const manifest = loadManifest(taskDir)
-    const targetRecords = manifest.suggestions.filter(
-      (s) => params.suggestionIds.includes(s.id) && s.status === 'active'
+    const targetRecords = manifest.proposals.filter(
+      (s) => params.proposalIds.includes(s.id) && s.status === 'active'
     )
     const detections = await this.registry.detectAll()
 
     const assignments = assignCrossReviewers({
-      suggestions: targetRecords,
-      reviewsPerSuggestion: params.reviewsPerSuggestion,
+      proposals: targetRecords,
+      reviewsPerProposal: params.reviewsPerProposal,
       policy: params.policy,
       config,
       detections
@@ -1545,14 +1545,14 @@ export class SmartFlowsEngine {
       assignments.map((asgn) =>
         this.runReview({
           slug: params.slug,
-          target: asgn.targetSuggestionId,
+          target: asgn.targetProposalId,
           agents: [asgn.reviewerAgentId],
           rubric: params.rubric,
           noteIds: params.noteIds,
           includeWorkingTree: params.includeWorkingTree,
           sameFamilyWarningOverride: asgn.sameFamilyWarning,
-          siblingSuggestionIds: targetRecords
-            .filter((s) => s.id !== asgn.targetSuggestionId)
+          siblingProposalIds: targetRecords
+            .filter((s) => s.id !== asgn.targetProposalId)
             .map((s) => s.id)
         })
       )
@@ -1562,12 +1562,12 @@ export class SmartFlowsEngine {
   }
 
   /**
-   * `smartflows review <slug> --target <S01..SNN | master>` — Runs 1..N read-only
+   * `smartflows review <slug> --target <P01..PNN | master>` — Runs 1..N read-only
    * reviewers with any `--rubric` (`builtin:*` or `prompts/*.md`) and renders `.md`.
    */
   async runReview(params: {
     slug: string
-    target: string // 'master' or 'S01'..'SNN'
+    target: string // 'master' or 'P01'..'PNN'
     agents?: string[]
     rubric?: string
     notes?: string
@@ -1576,11 +1576,11 @@ export class SmartFlowsEngine {
     diffSincePass1Sha256?: string
     includeWorkingTree?: boolean
     sameFamilyWarningOverride?: boolean
-    siblingSuggestionIds?: string[]
+    siblingProposalIds?: string[]
   }): Promise<{
     createdReviewIds: string[]
     masterReviews?: MasterReviewArtifact[]
-    suggestionReviews?: SuggestionReviewArtifact[]
+    proposalReviews?: ProposalReviewArtifact[]
   }> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
@@ -1615,11 +1615,11 @@ export class SmartFlowsEngine {
 
     if (!isMaster) {
       const targetId = params.target.toUpperCase()
-      const sugNum = parseSuggestionNumber(targetId)
+      const proposalNum = parseProposalNumber(targetId)
       const manifestBefore = loadManifest(taskDir)
-      const targetRec = manifestBefore.suggestions.find((s) => s.id === targetId)
+      const targetRec = manifestBefore.proposals.find((s) => s.id === targetId)
       if (!targetRec) {
-        throw new Error(`Target suggestion '${targetId}' does not exist in task '${slug}'.`)
+        throw new Error(`Target proposal '${targetId}' does not exist in task '${slug}'.`)
       }
 
       // Pick default cross-family reviewer if `--agents` was omitted
@@ -1637,21 +1637,21 @@ export class SmartFlowsEngine {
         )
       } else {
         const paired = assignCrossReviewers({
-          suggestions: [targetRec],
-          reviewsPerSuggestion: 1,
+          proposals: [targetRec],
+          reviewsPerProposal: 1,
           policy: 'different-family',
           config,
           detections
         })
         if (paired.length === 0) {
-          throw new Error(`No callable peer reviewer available for suggestion '${targetId}'.`)
+          throw new Error(`No callable peer reviewer available for proposal '${targetId}'.`)
         }
         reviewerIds = paired.map((p) => p.reviewerAgentId)
       }
 
       const lease = await registerInFlightCommand({
         taskDir,
-        command: 'review-suggestion',
+        command: 'review-proposal',
         targetId,
         agents: reviewerIds
       })
@@ -1662,18 +1662,18 @@ export class SmartFlowsEngine {
             ?.notes ?? []
         const briefSha = sha256File(path.join(taskDir, manifestBefore.brief.path))
         const targetSha = sha256File(path.join(taskDir, targetRec.path))
-        const siblingRecs = manifestBefore.suggestions.filter(
+        const siblingRecs = manifestBefore.proposals.filter(
           (s) =>
             s.id !== targetId &&
             s.status === 'active' &&
-            (!params.siblingSuggestionIds || params.siblingSuggestionIds.includes(s.id))
+            (!params.siblingProposalIds || params.siblingProposalIds.includes(s.id))
         )
 
         // Allocate sequential review IDs inside short `task.lock`
         const reviewSlots = await withTaskLock(taskDir, () => {
           const cur = loadManifest(taskDir)
-          const existingForTarget = cur.suggestionReviews.filter(
-            (r) => r.targetSuggestionId === targetId
+          const existingForTarget = cur.proposalReviews.filter(
+            (r) => r.targetProposalId === targetId
           ).length
           return reviewerIds.map((agentId, idx) => {
             const revNum = existingForTarget + idx + 1
@@ -1681,13 +1681,13 @@ export class SmartFlowsEngine {
             return {
               id,
               agentId,
-              jsonRel: `data/01-plan-suggestion-${pad2(sugNum)}-review-${pad2(revNum)}.json`,
-              mdRel: `01-plan-suggestion-${pad2(sugNum)}-review-${pad2(revNum)}.md`
+              jsonRel: `data/01-plan-proposal-${pad2(proposalNum)}-review-${pad2(revNum)}.json`,
+              mdRel: `01-plan-proposal-${pad2(proposalNum)}-review-${pad2(revNum)}.md`
             }
           })
         })
 
-        const ReviewPayloadSchema = SuggestionReviewArtifactSchema.pick({
+        const ReviewPayloadSchema = ProposalReviewArtifactSchema.pick({
           summary: true,
           findings: true,
           factChecks: true,
@@ -1695,7 +1695,7 @@ export class SmartFlowsEngine {
           designForks: true
         })
 
-        const suggestionReviews: SuggestionReviewArtifact[] = await Promise.all(
+        const proposalReviews: ProposalReviewArtifact[] = await Promise.all(
           reviewSlots.map(async (slot) => {
             const authorizedPaths = [
               '00-task-brief.md',
@@ -1719,11 +1719,11 @@ export class SmartFlowsEngine {
             })
 
             try {
-              const prompt = buildSuggestionReviewPrompt({
+              const prompt = buildProposalReviewPrompt({
                 slug,
                 tasksDir: config.tasksDir,
                 reviewId: slot.id,
-                targetSuggestionId: targetId,
+                targetProposalId: targetId,
                 targetRelPath: targetRec.path,
                 siblingRelPaths: siblingRecs.map((s) => s.path),
                 rubricText,
@@ -1737,7 +1737,7 @@ export class SmartFlowsEngine {
                 agentId: slot.agentId,
                 cwd: snapshot.snapshotDir,
                 prompt,
-                jsonSchema: SUGGESTION_REVIEW_OUTPUT_JSON_SCHEMA,
+                jsonSchema: PROPOSAL_REVIEW_OUTPUT_JSON_SCHEMA,
                 zodSchema: ReviewPayloadSchema,
                 avoidAgentIds: new Set([targetRec.agentId]),
                 avoidFamily: targetRec.family,
@@ -1756,13 +1756,13 @@ export class SmartFlowsEngine {
                   ? (params.sameFamilyWarningOverride ?? revFamily === targetRec.family)
                   : revFamily === targetRec.family
 
-              return SuggestionReviewArtifactSchema.parse({
+              return ProposalReviewArtifactSchema.parse({
                 version: 1,
                 id: slot.id,
                 createdAt: new Date().toISOString(),
-                targetSuggestionId: targetId,
+                targetProposalId: targetId,
                 targetSha256: targetSha,
-                siblingSuggestionIds: siblingRecs.map((s) => s.id),
+                siblingProposalIds: siblingRecs.map((s) => s.id),
                 briefSha256: briefSha,
                 reviewerAgentId: actualAgentId,
                 configuredModel: agentCfg.model,
@@ -1782,20 +1782,20 @@ export class SmartFlowsEngine {
 
         await withTaskLock(taskDir, () => {
           const manifest = loadManifest(taskDir)
-          for (let i = 0; i < suggestionReviews.length; i++) {
-            const rev = suggestionReviews[i]!
+          for (let i = 0; i < proposalReviews.length; i++) {
+            const rev = proposalReviews[i]!
             const slot = reviewSlots[i]!
             const jsonSha = writeJsonAtomic(path.join(taskDir, slot.jsonRel), rev)
             writeTextAtomic(
               path.join(taskDir, slot.mdRel),
-              renderSuggestionReviewMarkdown(rev)
+              renderProposalReviewMarkdown(rev)
             )
-            manifest.suggestionReviews.push({
+            manifest.proposalReviews.push({
               id: rev.id,
               jsonPath: slot.jsonRel,
               markdownPath: slot.mdRel,
               sha256: jsonSha,
-              targetSuggestionId: targetId,
+              targetProposalId: targetId,
               targetSha256: rev.targetSha256,
               briefSha256: rev.briefSha256,
               createdAt: rev.createdAt,
@@ -1809,9 +1809,9 @@ export class SmartFlowsEngine {
         })
 
         await lease.complete({ status: 'completed' })
-        const createdReviewIds = suggestionReviews.map((r) => r.id)
+        const createdReviewIds = proposalReviews.map((r) => r.id)
         this.emitTaskUpdated(slug, 'WORKBENCH_READY', `Completed review(s) ${createdReviewIds.join(', ')}`)
-        return { createdReviewIds, suggestionReviews }
+        return { createdReviewIds, proposalReviews }
       } catch (err: any) {
         await lease.complete({ status: 'failed', errorMessage: err?.message })
         throw err
@@ -2348,9 +2348,9 @@ export class SmartFlowsEngine {
         ? params.inputNoteIds
         : allNotes.filter((n) => n.scope === 'global').map((n) => n.id)
 
-    const suggestionReviews = manifest.suggestionReviews
-      .map((r) => readJsonIfExists(path.join(taskDir, r.jsonPath), SuggestionReviewArtifactSchema))
-      .filter((r): r is SuggestionReviewArtifact => r !== null)
+    const proposalReviews = manifest.proposalReviews
+      .map((r) => readJsonIfExists(path.join(taskDir, r.jsonPath), ProposalReviewArtifactSchema))
+      .filter((r): r is ProposalReviewArtifact => r !== null)
     const masterReviews = manifest.masterReviews
       .map((r) => readJsonIfExists(path.join(taskDir, r.jsonPath), MasterReviewArtifactSchema))
       .filter((r): r is MasterReviewArtifact => r !== null)
@@ -2361,7 +2361,7 @@ export class SmartFlowsEngine {
 
     const { required: activeFindings, reopenedFindingIds } = computeActiveRequiredFindings({
       manifest,
-      suggestionReviews,
+      proposalReviews,
       masterReviews
     })
 
@@ -2369,10 +2369,10 @@ export class SmartFlowsEngine {
     if (fs.existsSync(path.join(taskDir, '00-clarifications.md'))) {
       authorizedPaths.push('00-clarifications.md')
     }
-    for (const s of manifest.suggestions.filter((x) => x.status === 'active')) {
+    for (const s of manifest.proposals.filter((x) => x.status === 'active')) {
       authorizedPaths.push(s.path)
     }
-    for (const sr of manifest.suggestionReviews) {
+    for (const sr of manifest.proposalReviews) {
       authorizedPaths.push(sr.markdownPath, sr.jsonPath)
     }
     for (const mr of manifest.masterReviews) {
@@ -2940,12 +2940,12 @@ export class SmartFlowsEngine {
   }
 
   /**
-   * `smartflows archive-suggestion <slug> <SXX>` — Marks an abandoned suggestion
+   * `smartflows archive-proposal <slug> <PXX>` — Marks an abandoned proposal
    * `status: 'inactive'` (or restores `'active'`) so its findings leave the active ledger gate.
    */
-  async setSuggestionStatus(
+  async setProposalStatus(
     slug: string,
-    suggestionId: string,
+    proposalId: string,
     status: 'active' | 'inactive' = 'inactive'
   ): Promise<EvaluatedTaskState> {
     const config = this.getConfig()
@@ -2953,17 +2953,17 @@ export class SmartFlowsEngine {
     if (!this.isWorktreeDelegate) {
       const loc = this.resolveTaskLocation(cleanSlug, config)
       if (loc.kind === 'worktree') {
-        return loc.engine.setSuggestionStatus(cleanSlug, suggestionId, status)
+        return loc.engine.setProposalStatus(cleanSlug, proposalId, status)
       }
     }
     const taskDir = this.getTaskDir(cleanSlug, config)
-    const targetId = suggestionId.toUpperCase()
+    const targetId = proposalId.toUpperCase()
 
     await withTaskLock(taskDir, () => {
       const manifest = loadManifest(taskDir)
-      const rec = manifest.suggestions.find((s) => s.id === targetId)
+      const rec = manifest.proposals.find((s) => s.id === targetId)
       if (!rec) {
-        throw new Error(`Suggestion '${targetId}' not found in task '${cleanSlug}'`)
+        throw new Error(`Proposal '${targetId}' not found in task '${cleanSlug}'`)
       }
       rec.status = status
       saveManifestUnsafe(taskDir, manifest)

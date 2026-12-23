@@ -211,7 +211,7 @@ describe('doctor sandbox section', () => {
           fallbacks: { maker: [] },
           planning: {
             clarify: { enabled: false, agent: 'planner' },
-            suggestions: { agents: ['planner'] },
+            proposals: { agents: ['planner'] },
             synthesis: { agent: 'planner', decomposerAgent: 'planner' }
           },
           implementation: { enabled, builder: { agent: 'maker' } }
@@ -511,7 +511,7 @@ describe('previewBatchCost for implementation', () => {
       byProvider: { 'claude-code': 3, antigravity: 2 },
       notes: []
     })
-    const totals = (['suggest', 'review', 'master', 'split'] as const).map((action) => {
+    const totals = (['propose', 'review', 'master', 'split'] as const).map((action) => {
       const { minRuns, maxRuns, totalPlannedRuns } = previewBatchCost({ action, config })
       return [minRuns, maxRuns, totalPlannedRuns]
     })
@@ -550,6 +550,14 @@ describe('config errors', () => {
     expect(errorOf({ agents: { codex: agent } })).toBe(
       "Invalid configuration: agents.codex: Unrecognized key(s) in object: 'modle'"
     )
+  })
+
+  it('rejects outdated keys by name', () => {
+    expect(errorOf({ planning: { suggestions: { agents: ['codex'] } } })).toContain("planning: Unrecognized key(s) in object: 'suggestions'")
+    expect(errorOf({ suggestions: {} })).toContain("Unrecognized key(s) in object: 'suggestions'")
+    const review = errorOf({ planning: { crossReview: { reviewsPerSuggestion: 1 } } })
+    expect(review).toContain("planning.crossReview: Unrecognized key(s) in object: 'reviewsPerSuggestion'")
+    expect(review).toContain('planning.crossReview.reviewsPerProposal: ')
   })
 
   it('loads the config of this repository', () => {

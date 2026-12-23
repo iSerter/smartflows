@@ -5,7 +5,7 @@ import type {
   LedgerArtifact,
   MasterReviewArtifact,
   NotesArtifact,
-  SuggestionReviewArtifact,
+  ProposalReviewArtifact,
   TaskGraphArtifact,
   TaskManifest
 } from '../schemas/artifacts'
@@ -35,7 +35,7 @@ export function renderNotesMarkdown(notes: NotesArtifact): string {
 /**
  * Renders `notes-for-run.md` containing ONLY the human notes explicitly scoped
  * to a blind or targeted invocation (§3.2 item 3 — prevents leaking notes that
- * reference earlier sibling suggestions into `--blind` runs).
+ * reference earlier sibling proposals into `--blind` runs).
  */
 export function renderScopedNotesForRunMarkdown(
   allNotes: HumanNote[],
@@ -85,15 +85,15 @@ export function renderClarificationsMarkdown(clar: ClarificationsArtifact): stri
   return lines.join('\n')
 }
 
-export function renderSuggestionReviewMarkdown(rev: SuggestionReviewArtifact): string {
+export function renderProposalReviewMarkdown(rev: ProposalReviewArtifact): string {
   const lines: string[] = [
-    `# Cross-Review \`${rev.id}\` of Plan Suggestion \`${rev.targetSuggestionId}\``,
+    `# Cross-Review \`${rev.id}\` of Plan Proposal \`${rev.targetProposalId}\``,
     '',
     `- **Reviewer:** \`${rev.reviewerAgentId}\` (\`${rev.reportedModel ?? rev.configuredModel}\`, family: \`${rev.family}\`, source: \`${rev.modelSource}\`)`,
     `- **Rubric:** \`${rev.rubric}\``,
     `- **Target SHA-256:** \`${rev.targetSha256.slice(0, 12)}\``,
-    ...(rev.siblingSuggestionIds.length > 0
-      ? [`- **Sibling Plans Compared:** ${rev.siblingSuggestionIds.map((s) => `\`${s}\``).join(', ')}`]
+    ...(rev.siblingProposalIds.length > 0
+      ? [`- **Sibling Plans Compared:** ${rev.siblingProposalIds.map((s) => `\`${s}\``).join(', ')}`]
       : []),
     ...(rev.sameFamilyWarning
       ? ['- **Warning:** `sameFamilyWarning: true` (assigned as same-family different-harness peer under `all-peers`).']
@@ -131,7 +131,7 @@ export function renderSuggestionReviewMarkdown(rev: SuggestionReviewArtifact): s
   } else {
     for (const idea of rev.mustAdoptIdeas) {
       lines.push(
-        `- **\`${idea.id}\` (${idea.sourceSuggestionId}) — ${idea.title}:** ${idea.rationale}`
+        `- **\`${idea.id}\` (${idea.sourceProposalId}) — ${idea.title}:** ${idea.rationale}`
       )
     }
     lines.push('')
@@ -157,7 +157,7 @@ export function renderSuggestionReviewMarkdown(rev: SuggestionReviewArtifact): s
     for (const fork of rev.designForks) {
       lines.push(`### ${fork.topic}`)
       for (const pos of fork.competingPositions) {
-        lines.push(`- **\`${pos.suggestionId}\`:** ${pos.approach}`)
+        lines.push(`- **\`${pos.proposalId}\`:** ${pos.approach}`)
       }
       lines.push(`- **Recommendation:** ${fork.recommendation}`, '')
     }
@@ -239,7 +239,7 @@ export function renderDecisionSummaryMarkdown(
     '',
     `- **Updated At:** ${decisions.updatedAt}`,
     `- **Master Plan:** \`02-master-plan.md\` (\`${decisions.targetMasterSha256.slice(0, 12)}\`)`,
-    `- **Lineage:** ${manifest.suggestions.filter((s) => s.status === 'active').length} active suggestion(s), ${manifest.suggestionReviews.length} cross-review(s), ${manifest.masterReviews.length} master review(s)`,
+    `- **Lineage:** ${manifest.proposals.filter((s) => s.status === 'active').length} active proposal(s), ${manifest.proposalReviews.length} cross-review(s), ${manifest.masterReviews.length} master review(s)`,
     `- **Ledger Accounting:** ${adoptedCount} adopted · ${rejectedCount} rejected · ${noteCount} superseded by human note`,
     '',
     '## Executive Digest',

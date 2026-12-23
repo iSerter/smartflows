@@ -115,7 +115,7 @@ export function ReaderCanvas({
         <div className="flex items-center gap-2 border-b border-attention-border/40 bg-attention-bg px-4 py-2 text-xs text-attention-fg">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span>
-            <strong>Blindness audit notice:</strong> {doc.suggestionId} referenced files outside its isolated snapshot. See Inspector › Info for paths.
+            <strong>Blindness audit notice:</strong> {doc.proposalId} referenced files outside its isolated snapshot. See Inspector › Info for paths.
           </span>
         </div>
       )}
@@ -123,9 +123,9 @@ export function ReaderCanvas({
   )
 
   const renderArchiveBtn = (doc: DocCatalogItem) =>
-    doc.suggestionId ? (
+    doc.proposalId ? (
       <Button variant="ghost" size="xs" onClick={() => onToggleArchive(doc)}>
-        {doc.suggestionStatus === 'inactive' ? (
+        {doc.proposalStatus === 'inactive' ? (
           <>
             <ArchiveRestore className="h-3.5 w-3.5" />
             <span>Restore active</span>
@@ -201,7 +201,7 @@ export function ReaderCanvas({
   // Single-pane Read Mode
   return (
     <div className="flex h-full flex-col overflow-hidden bg-surface">
-      {(primaryDoc.suggestionId || compactViewport && mode === 'compare') && (
+      {(primaryDoc.proposalId || compactViewport && mode === 'compare') && (
         <div className="flex items-center justify-between border-b border-hairline px-4 py-2 text-xs">
           <span className="font-medium text-fg-secondary">
             {primaryDoc.label}

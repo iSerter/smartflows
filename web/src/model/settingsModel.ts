@@ -145,9 +145,9 @@ export interface RawConfigObject {
   fallbacks?: Record<string, string[]>
   planning?: {
     clarify?: { enabled: boolean; agent: string }
-    suggestions?: { agents: string[]; blind?: boolean }
+    proposals?: { agents: string[]; blind?: boolean }
     crossReview?: {
-      reviewsPerSuggestion: number | 'all-peers'
+      reviewsPerProposal: number | 'all-peers'
       policy?: 'different-family' | 'all-peers'
       rubric?: string
     }
@@ -249,7 +249,7 @@ export function resetRawSlot(
     | 'safety'
     | 'github'
     | 'planning.clarify'
-    | 'planning.suggestions'
+    | 'planning.proposals'
     | 'planning.crossReview'
     | 'planning.synthesis'
     | 'planning.masterReviewPasses'
@@ -297,7 +297,7 @@ export function computePreviewEffective(
     fallbacks: raw.fallbacks ? structuredClone(raw.fallbacks) : preset.fallbacks ?? {},
     planning: {
       clarify: raw.planning?.clarify ?? preset.planning?.clarify,
-      suggestions: raw.planning?.suggestions ?? preset.planning?.suggestions,
+      proposals: raw.planning?.proposals ?? preset.planning?.proposals,
       crossReview: raw.planning?.crossReview ?? preset.planning?.crossReview,
       // The server fills this field from the schema default, never from the preset.
       synthesis: raw.planning?.synthesis
@@ -451,8 +451,8 @@ export function findAgentReferences(agentId: string, effectiveConfig: any): stri
   if (planning?.clarify?.enabled && planning.clarify.agent === agentId) {
     refs.push('planning.clarify.agent')
   }
-  if (Array.isArray(planning?.suggestions?.agents) && planning.suggestions.agents.includes(agentId)) {
-    refs.push('planning.suggestions.agents')
+  if (Array.isArray(planning?.proposals?.agents) && planning.proposals.agents.includes(agentId)) {
+    refs.push('planning.proposals.agents')
   }
   if (planning?.synthesis?.agent === agentId) {
     refs.push('planning.synthesis.agent')

@@ -33,9 +33,9 @@ export interface EvaluatedTaskStateDto {
   briefChangedSinceManifest: boolean
   staleArtifactIds: string[]
   hasStaleArtifacts: boolean
-  activeSuggestionCount: number
-  inactiveSuggestionCount: number
-  suggestionReviewCount: number
+  activeProposalCount: number
+  inactiveProposalCount: number
+  proposalReviewCount: number
   unansweredClarificationsCount: number
   inFlightRuns: any[]
   conflict: {
@@ -99,8 +99,8 @@ export interface FullTaskDetail {
     decisionSummaryMarkdown: string | null
     ledgerMarkdown: string | null
     conflictCandidateMarkdown: string | null
-    suggestions: Array<any & { markdown: string }>
-    suggestionReviews: Array<any & { markdown: string; data: any }>
+    proposals: Array<any & { markdown: string }>
+    proposalReviews: Array<any & { markdown: string; data: any }>
     masterReviews: Array<any & { markdown: string; data: any }>
     masterHistory: Array<any & { markdown: string }>
     splitTasks: Array<{ path: string; markdown: string }>
@@ -117,7 +117,7 @@ export interface FullTaskDetail {
 
 export type PreviewAction =
   | 'plan'
-  | 'suggest'
+  | 'propose'
   | 'review'
   | 'master'
   | 'split'

@@ -6,7 +6,7 @@ export function useActionPreview(params: {
   enabled: boolean
   slug: string
   projectId: string
-  action: 'plan' | 'suggest' | 'review' | 'master' | 'split'
+  action: 'plan' | 'propose' | 'review' | 'master' | 'split'
   agents?: string[]
   reviewsPerPlan?: number | 'all-peers'
   autoReview?: boolean

@@ -336,8 +336,8 @@ export function HomeView({
 
                       <div className="flex items-center justify-between gap-3 pt-1">
                         <span className="text-[13px] text-fg-muted">
-                          {item.state.activeSuggestionCount} plans ·{' '}
-                          {item.state.suggestionReviewCount} reviews
+                          {item.state.activeProposalCount} plans ·{' '}
+                          {item.state.proposalReviewCount} reviews
                         </span>
                         <div className="flex items-center gap-1.5">
                           {renderTaskOverflowMenu(item)}
@@ -392,8 +392,8 @@ export function HomeView({
                         )}
                       </div>
                       <div className="text-[13px] text-fg-muted">
-                        {item.manifest.preset} · {item.state.activeSuggestionCount} plans ·{' '}
-                        {item.state.suggestionReviewCount} reviews
+                        {item.manifest.preset} · {item.state.activeProposalCount} plans ·{' '}
+                        {item.state.proposalReviewCount} reviews
                         {item.state.masterPlanState.exists
                           ? ` · Master v${item.manifest.masterPlan?.revision ?? 1}`
                           : ''}

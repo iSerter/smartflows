@@ -192,17 +192,17 @@ describe('GateSyncer', () => {
     expect(noop).toEqual({ synced: false, skipped: 'unchanged' })
     expect(fake.calls.length).toBe(callsBeforeNoop)
 
-    // Second gate: answer clarifications + add a suggestion so badge becomes WORKBENCH_READY
+    // Second gate: answer clarifications + add a proposal so badge becomes WORKBENCH_READY
     await engine.answerClarifications({ slug: 'gh-10-sync', answers: { Q1: 'A' } })
-    const s01Path = path.join(taskDir, '01-plan-suggestion-01.md')
-    writeTextAtomic(s01Path, '# S01\n')
+    const p01Path = path.join(taskDir, '01-plan-proposal-01.md')
+    writeTextAtomic(p01Path, '# P01\n')
     const m = JSON.parse(fs.readFileSync(path.join(taskDir, 'data', 'manifest.json'), 'utf-8'))
-    m.suggestions.push({
-      id: 'S01',
+    m.proposals.push({
+      id: 'P01',
       agentId: 'claude-opus',
       configuredModel: 'opus',
       family: 'anthropic',
-      path: '01-plan-suggestion-01.md',
+      path: '01-plan-proposal-01.md',
       sha256: '1111',
       briefSha256: m.brief.sha256,
       blind: true,
@@ -219,14 +219,14 @@ describe('GateSyncer', () => {
     expect(fake.getComments('acme/app', 10)).toHaveLength(3)
 
     // Same badge (WORKBENCH_READY) with a new review -> pushes & PATCHes with NO new ping
-    m.suggestionReviews.push({
-      id: 'S01-R01',
-      targetSuggestionId: 'S01',
+    m.proposalReviews.push({
+      id: 'P01-R01',
+      targetProposalId: 'P01',
       reviewerAgentId: 'agy-gemini',
       family: 'google',
       rubric: 'builtin:cross-review',
-      jsonPath: 'data/01-plan-suggestion-01-review-01.json',
-      markdownPath: '01-plan-suggestion-01-review-01.md',
+      jsonPath: 'data/01-plan-proposal-01-review-01.json',
+      markdownPath: '01-plan-proposal-01-review-01.md',
       sha256: '2222',
       targetSha256: '1111',
       briefSha256: m.brief.sha256,
@@ -412,13 +412,14 @@ describe('computeSyncFingerprint', () => {
   })
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }))
 
+  // The IDs are plain text here. They stay as they were when the hashes below were pinned.
   const manifest = {
-    suggestions: [
+    proposals: [
       { id: 'S02', sha256: 'b' },
       { id: 'S01', status: 'active', sha256: 'a' },
       { id: 'S03', status: 'inactive' }
     ],
-    suggestionReviews: [{ id: 'S01-R01', sha256: 'c' }],
+    proposalReviews: [{ id: 'S01-R01', sha256: 'c' }],
     masterReviews: [{ id: 'M01', sha256: 'd' }]
   }
   const started = {
@@ -684,7 +685,7 @@ describe('GateSyncer.syncMilestone', () => {
     const inFlight = { synced: false, skipped: 'in-flight' }
     expect(await t.syncer.syncNow(SLUG)).toEqual(inFlight)
     expect(await t.syncer.syncMilestone(event({ leaseRunId: 'another' }))).toEqual(inFlight)
-    const other = await registerInFlightCommand({ taskDir: t.taskDir, command: 'suggest' })
+    const other = await registerInFlightCommand({ taskDir: t.taskDir, command: 'propose' })
     expect(await t.syncer.syncMilestone(event({}))).toEqual(inFlight)
     // A lease ID alone is not enough: only `implement` reports milestones.
     expect(await t.syncer.syncMilestone(event({ leaseRunId: other.runId }))).toEqual(inFlight)

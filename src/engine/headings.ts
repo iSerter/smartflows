@@ -87,7 +87,7 @@ export interface HeadingValidationResult {
 }
 
 /**
- * Verifies that a Plan Suggestion or Master Plan contains all 7 required `##`
+ * Verifies that a Plan Proposal or Master Plan contains all 7 required `##`
  * headings (allowing optional numeric prefixes such as `## 1. Problem & Constraints`).
  */
 export function validateRequiredPlanHeadings(markdown: string): HeadingValidationResult {

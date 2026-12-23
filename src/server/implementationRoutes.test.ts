@@ -188,7 +188,7 @@ describe('implement and check', () => {
     expect(await t.preview({ action: 'implement', outdated: 'T01' })).toEqual({
       status: 400, json: { ok: false, error }
     })
-    expect((await t.preview({ action: 'build' })).status).toBe(400)
+    expect((await t.preview({ action: 'suggest' })).status).toBe(400)
     // The browser sends its slug along.
     expect((await t.preview({ slug, action: 'implement', taskId: 'T01' })).status).toBe(200)
     expect(t.log).toEqual([])

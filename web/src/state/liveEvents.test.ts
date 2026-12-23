@@ -55,7 +55,7 @@ describe('LiveEventsStore', () => {
       projectId: 'p1',
       agentRunId: 'run-1',
       taskSlug: '01-task',
-      command: 'suggest',
+      command: 'propose',
       agentId: 'claude-opus',
       provider: 'claude-code',
       model: 'opus',

@@ -71,7 +71,7 @@ describe('settingsModel', () => {
       fallbacks: { 'agy-gemini': ['claude-opus'] },
       planning: {
         clarify: { enabled: true, agent: 'claude-opus' },
-        suggestions: { agents: ['claude-opus', 'agy-gemini'] },
+        proposals: { agents: ['claude-opus', 'agy-gemini'] },
         synthesis: { agent: 'claude-opus', decomposerAgent: 'claude-opus' },
         masterReviewPasses: [{ id: 'sec', reviewers: ['claude-opus'] }]
       }
@@ -79,7 +79,7 @@ describe('settingsModel', () => {
     const refs = findAgentReferences('claude-opus', effective)
     expect(refs).toEqual([
       'planning.clarify.agent',
-      'planning.suggestions.agents',
+      'planning.proposals.agents',
       'planning.synthesis.agent',
       'planning.synthesis.decomposerAgent',
       'planning.masterReviewPasses[sec].reviewers',

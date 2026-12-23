@@ -112,10 +112,10 @@ beforeEach(() => {
     updatedAt: 'now',
     preset: 'plan-standard',
     brief: { path: '00-task-brief.md', sha256: sha256File(path.join(taskDir, '00-task-brief.md')) },
-    suggestions: [
+    proposals: [
       {
-        id: 'S01',
-        path: '01-plan-suggestion-01.md',
+        id: 'P01',
+        path: '01-plan-proposal-01.md',
         sha256: 'a',
         briefSha256: 'b',
         createdAt: 'now',
@@ -176,7 +176,7 @@ describe('badge precedence', () => {
   })
 
   it('puts IMPLEMENTING above RUNNING, CONFLICT, clarifications and escalations', () => {
-    lease('implement', 'suggest')
+    lease('implement', 'propose')
     expect(badge(RUNNING)).toBe('IMPLEMENTING')
     askQuestion()
     expect(badge(RUNNING)).toBe('IMPLEMENTING')
@@ -185,7 +185,7 @@ describe('badge precedence', () => {
   })
 
   it('shows RUNNING for other commands, including a check on its own', () => {
-    for (const command of ['check', 'suggest', 'master'] as const) {
+    for (const command of ['check', 'propose', 'master'] as const) {
       lease(command)
       for (const i of [NOT_STARTED, escalated(), READY, paused('stopped')]) {
         expect(badge(i)).toBe('RUNNING')

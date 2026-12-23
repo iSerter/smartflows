@@ -112,7 +112,7 @@ export function SafetyTab({
             <div>
               <div className="font-medium text-fg">Ignore intermediate drafts (lean PRs)</div>
               <div className="text-[11px] text-fg-muted">
-                Gitignore intermediate suggestion/review drafts inside <code>tasks/&lt;slug&gt;</code>.
+                Gitignore intermediate proposal/review drafts inside <code>tasks/&lt;slug&gt;</code>.
               </div>
             </div>
             <Switch

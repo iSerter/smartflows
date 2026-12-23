@@ -32,7 +32,7 @@ export function InfoTab({
   const [busyRemove, setBusyRemove] = useState(false)
   const [removeError, setRemoveError] = useState<string | null>(null)
 
-  const violated = detail.documents.suggestions.filter((s) => s.blindnessViolated)
+  const violated = detail.documents.proposals.filter((s) => s.blindnessViolated)
   const origin = detail.origin
   const effectiveProjectId = projectId ?? detail.projectId
   const effectiveSlug = slug ?? detail.state.slug

@@ -140,8 +140,8 @@ const blockUnlessForce = (label: string): ConflictCell => ({
 const synthesisRow = (label: 'plan' | 'master'): Record<CommandKind, ConflictCell> => ({
   plan: blockStart(label),
   clarify: blockStart(label),
-  suggest: blockUnlessForce(label),
-  'review-suggestion': blockUnlessForce(label),
+  propose: blockUnlessForce(label),
+  'review-proposal': blockUnlessForce(label),
   'review-master': blockStart(label),
   master: blockStart(label),
   approve: blockStart(label),
@@ -159,8 +159,8 @@ const COMMAND_CONFLICT_MATRIX: Record<CommandKind, Record<CommandKind, ConflictC
   clarify: {
     plan: ALLOW,
     clarify: ALLOW,
-    suggest: ALLOW,
-    'review-suggestion': ALLOW,
+    propose: ALLOW,
+    'review-proposal': ALLOW,
     'review-master': ALLOW,
     master: ALLOW,
     approve: ALLOW,
@@ -168,26 +168,26 @@ const COMMAND_CONFLICT_MATRIX: Record<CommandKind, Record<CommandKind, ConflictC
     implement: blockStart('clarify'),
     check: ALLOW
   },
-  suggest: {
+  propose: {
     plan: ALLOW,
     clarify: ALLOW,
-    suggest: ALLOW,
-    'review-suggestion': ALLOW,
+    propose: ALLOW,
+    'review-proposal': ALLOW,
     'review-master': ALLOW,
     master: warn(
       (_running, runId) =>
-        `In-flight 'master' run (${runId}) is already running; this new suggestion will not be included in that synthesis.`
+        `In-flight 'master' run (${runId}) is already running; this new proposal will not be included in that synthesis.`
     ),
     approve: ALLOW,
     split: ALLOW,
     implement: ALLOW,
     check: ALLOW
   },
-  'review-suggestion': {
+  'review-proposal': {
     plan: ALLOW,
     clarify: ALLOW,
-    suggest: ALLOW,
-    'review-suggestion': ALLOW,
+    propose: ALLOW,
+    'review-proposal': ALLOW,
     'review-master': ALLOW,
     master: warn(
       (_running, runId) =>
@@ -201,8 +201,8 @@ const COMMAND_CONFLICT_MATRIX: Record<CommandKind, Record<CommandKind, ConflictC
   'review-master': {
     plan: ALLOW,
     clarify: ALLOW,
-    suggest: ALLOW,
-    'review-suggestion': ALLOW,
+    propose: ALLOW,
+    'review-proposal': ALLOW,
     'review-master': ALLOW,
     master: blockStart('review --target master'),
     approve: ALLOW,
@@ -214,11 +214,11 @@ const COMMAND_CONFLICT_MATRIX: Record<CommandKind, Record<CommandKind, ConflictC
   approve: {
     plan: ALLOW,
     clarify: ALLOW,
-    suggest: warn(
-      (_running, runId) => `Note: parallel suggestion run (${runId}) is currently in flight.`
+    propose: warn(
+      (_running, runId) => `Note: parallel proposal run (${runId}) is currently in flight.`
     ),
-    'review-suggestion': warn(
-      (_running, runId) => `Warning: suggestion review (${runId}) is still in flight.`
+    'review-proposal': warn(
+      (_running, runId) => `Warning: proposal review (${runId}) is still in flight.`
     ),
     'review-master': blockVerb('approve'),
     master: blockVerb('approve'),
@@ -230,8 +230,8 @@ const COMMAND_CONFLICT_MATRIX: Record<CommandKind, Record<CommandKind, ConflictC
   split: {
     plan: ALLOW,
     clarify: ALLOW,
-    suggest: ALLOW,
-    'review-suggestion': ALLOW,
+    propose: ALLOW,
+    'review-proposal': ALLOW,
     'review-master': blockVerb('split'),
     master: blockVerb('split'),
     approve: ALLOW,
@@ -242,8 +242,8 @@ const COMMAND_CONFLICT_MATRIX: Record<CommandKind, Record<CommandKind, ConflictC
   implement: {
     plan: blockStart('implement'),
     clarify: blockStart('implement'),
-    suggest: ALLOW,
-    'review-suggestion': ALLOW,
+    propose: ALLOW,
+    'review-proposal': ALLOW,
     'review-master': ALLOW,
     master: blockStart('implement'),
     approve: blockStart('implement'),
@@ -254,8 +254,8 @@ const COMMAND_CONFLICT_MATRIX: Record<CommandKind, Record<CommandKind, ConflictC
   check: {
     plan: ALLOW,
     clarify: ALLOW,
-    suggest: ALLOW,
-    'review-suggestion': ALLOW,
+    propose: ALLOW,
+    'review-proposal': ALLOW,
     'review-master': ALLOW,
     master: ALLOW,
     approve: ALLOW,

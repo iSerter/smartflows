@@ -78,7 +78,7 @@ import { ApproveSheet } from './sheets/ApproveSheet'
 import { ConflictSheet, type ConflictStrategy } from './sheets/ConflictSheet'
 import { MasterSheet } from './sheets/MasterSheet'
 import { ReviewSheet } from './sheets/ReviewSheet'
-import { SuggestSheet } from './sheets/SuggestSheet'
+import { ProposeSheet } from './sheets/ProposeSheet'
 
 type TaskRoute = Extract<Route, { kind: 'task' }>
 
@@ -108,7 +108,7 @@ export function TaskWorkspace({
   onDirtyChange: (dirty: boolean) => void
 }) {
   const [activeSheet, setActiveSheet] = useState<
-    null | 'suggest' | 'review' | 'master' | 'approve' | 'conflict'
+    null | 'propose' | 'review' | 'master' | 'approve' | 'conflict'
   >(null)
   const [busyAction, setBusyAction] = useState(false)
   const [buildScope, setBuildScope] = useState<ImplementScope | null>(null)
@@ -362,23 +362,23 @@ export function TaskWorkspace({
 
   const handleToggleArchive = useCallback(
     (item: DocCatalogItem) => {
-      if (!item.suggestionId) return
-      const wasInactive = item.suggestionStatus === 'inactive'
-      const action = wasInactive ? 'restore-suggestion' : 'archive-suggestion'
-      const undoAction = wasInactive ? 'archive-suggestion' : 'restore-suggestion'
+      if (!item.proposalId) return
+      const wasInactive = item.proposalStatus === 'inactive'
+      const action = wasInactive ? 'restore-proposal' : 'archive-proposal'
+      const undoAction = wasInactive ? 'archive-proposal' : 'restore-proposal'
       void (async () => {
         try {
           await triggerTaskAction({
             slug: route.slug,
             projectId: route.projectId,
             action,
-            payload: { suggestionId: item.suggestionId }
+            payload: { proposalId: item.proposalId }
           })
           await onReloadDetail()
           pushToast({
             title: wasInactive
-              ? `Restored ${item.suggestionId}`
-              : `Archived ${item.suggestionId}`,
+              ? `Restored ${item.proposalId}`
+              : `Archived ${item.proposalId}`,
             tone: 'neutral',
             actionLabel: 'Undo',
             onAction: () => {
@@ -386,7 +386,7 @@ export function TaskWorkspace({
                 slug: route.slug,
                 projectId: route.projectId,
                 action: undoAction,
-                payload: { suggestionId: item.suggestionId }
+                payload: { proposalId: item.proposalId }
               }).then(() => onReloadDetail())
             }
           })
@@ -783,14 +783,14 @@ export function TaskWorkspace({
 
           {/* Secondary Action Bar (unbounded actions always 1 click away) */}
           <div className="flex flex-wrap items-center gap-2">
-            <Tooltip content="Request additional plan suggestion(s)">
+            <Tooltip content="Request additional plan proposal(s)">
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => setActiveSheet('suggest')}
+                onClick={() => setActiveSheet('propose')}
               >
                 <FilePlus2 className="h-4 w-4" />
-                <span>+ Suggestion</span>
+                <span>+ Proposal</span>
               </Button>
             </Tooltip>
 
@@ -1043,14 +1043,14 @@ export function TaskWorkspace({
       )}
 
       {/* Action & Gate Sheets */}
-      <SuggestSheet
-        open={activeSheet === 'suggest'}
+      <ProposeSheet
+        open={activeSheet === 'propose'}
         onOpenChange={(o) => !o && setActiveSheet(null)}
         slug={route.slug}
         projectId={route.projectId}
         config={detail.config}
         busy={busyAction}
-        onLaunch={(payload) => runAction('suggest', payload, 'Suggestion batch started')}
+        onLaunch={(payload) => runAction('propose', payload, 'Proposal batch started')}
       />
 
       <ReviewSheet

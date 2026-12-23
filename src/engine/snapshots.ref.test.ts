@@ -71,7 +71,7 @@ beforeEach(() => {
   write('hooks/pre-commit', 'base hook\n')
   write('src/a.ts', 'old\n')
   write('tasks/x/00-task-brief.md', 'committed brief\n')
-  write('tasks/x/01-plan-suggestion-01.md', 'sibling plan\n')
+  write('tasks/x/01-plan-proposal-01.md', 'sibling plan\n')
   sh('add', '-A')
   sh('commit', '-qm', 'base')
   base = sh('rev-parse', 'HEAD')

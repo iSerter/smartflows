@@ -97,18 +97,18 @@ function PickerList({
           </div>
         </button>
 
-        {item.suggestionId && onToggleArchive && (
+        {item.proposalId && onToggleArchive && (
           <button
             type="button"
             title={
-              item.suggestionStatus === 'inactive'
-                ? 'Restore suggestion to active'
-                : 'Archive suggestion'
+              item.proposalStatus === 'inactive'
+                ? 'Restore proposal to active'
+                : 'Archive proposal'
             }
             aria-label={
-              item.suggestionStatus === 'inactive'
-                ? `Restore ${item.suggestionId}`
-                : `Archive ${item.suggestionId}`
+              item.proposalStatus === 'inactive'
+                ? `Restore ${item.proposalId}`
+                : `Archive ${item.proposalId}`
             }
             onClick={(e) => {
               e.stopPropagation()
@@ -116,7 +116,7 @@ function PickerList({
             }}
             className="rounded-md p-1 text-fg-muted hover:bg-surface hover:text-fg cursor-pointer"
           >
-            {item.suggestionStatus === 'inactive' ? (
+            {item.proposalStatus === 'inactive' ? (
               <ArchiveRestore className="h-3.5 w-3.5" />
             ) : (
               <Archive className="h-3.5 w-3.5" />

@@ -44,7 +44,7 @@ export type Finding = z.infer<typeof FindingSchema>
 
 export const MustAdoptIdeaSchema = z.object({
   id: z.string().min(1),
-  sourceSuggestionId: z.string().min(1),
+  sourceProposalId: z.string().min(1),
   title: z.string().min(1),
   rationale: z.string().min(1),
   targetHeadingHint: z.string().optional()
@@ -62,7 +62,7 @@ export const DesignForkSchema = z.object({
   topic: z.string().min(1),
   competingPositions: z.array(
     z.object({
-      suggestionId: z.string().min(1),
+      proposalId: z.string().min(1),
       approach: z.string().min(1)
     })
   ),

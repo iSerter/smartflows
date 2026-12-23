@@ -18,9 +18,9 @@ function makeDetail(): FullTaskDetail {
       briefChangedSinceManifest: false,
       staleArtifactIds: [],
       hasStaleArtifacts: false,
-      activeSuggestionCount: 2,
-      inactiveSuggestionCount: 1,
-      suggestionReviewCount: 1,
+      activeProposalCount: 2,
+      inactiveProposalCount: 1,
+      proposalReviewCount: 1,
       unansweredClarificationsCount: 0,
       inFlightRuns: [],
       conflict: {
@@ -53,13 +53,13 @@ function makeDetail(): FullTaskDetail {
       decisionSummaryMarkdown: '# Summary',
       ledgerMarkdown: '# Ledger',
       conflictCandidateMarkdown: '# Candidate',
-      suggestions: [
-        { id: 'S01', path: '01-s01.md', agentId: 'claude-opus', family: 'anthropic', status: 'active', markdown: 's1' },
-        { id: 'S02', path: '01-s02.md', agentId: 'agy-gemini', family: 'google', status: 'active', markdown: 's2', blindnessViolated: true },
-        { id: 'S03', path: '01-s03.md', agentId: 'codex', family: 'openai', status: 'inactive', markdown: 's3' }
+      proposals: [
+        { id: 'P01', path: '01-p01.md', agentId: 'claude-opus', family: 'anthropic', status: 'active', markdown: 's1' },
+        { id: 'P02', path: '01-p02.md', agentId: 'agy-gemini', family: 'google', status: 'active', markdown: 's2', blindnessViolated: true },
+        { id: 'P03', path: '01-p03.md', agentId: 'codex', family: 'openai', status: 'inactive', markdown: 's3' }
       ],
-      suggestionReviews: [
-        { id: 'S01-R01', targetSuggestionId: 'S01', reviewerAgentId: 'agy-gemini', family: 'google', rubric: 'builtin:cross-review', markdown: 'r1', data: null }
+      proposalReviews: [
+        { id: 'P01-R01', targetProposalId: 'P01', reviewerAgentId: 'agy-gemini', family: 'google', rubric: 'builtin:cross-review', markdown: 'r1', data: null }
       ],
       masterReviews: [
         { id: 'M-R01', passId: 'sufficiency', rubric: 'builtin:plan-sufficiency', reviewerAgentId: 'agy-gemini', family: 'google', approved: true, markdown: 'mr1', data: null }
@@ -85,8 +85,8 @@ describe('buildDocCatalog', () => {
   it('organizes core tabs, active/archived plans, master history, candidate, and quick-compare presets', () => {
     const cat = buildDocCatalog(makeDetail())
     expect(cat.coreTabs.map((t) => t.key)).toEqual(['master', 'summary', 'brief', 'dag'])
-    expect(cat.activePlans.map((p) => p.key)).toEqual(['sug:S01', 'sug:S02'])
-    expect(cat.archivedPlans.map((p) => p.key)).toEqual(['sug:S03'])
+    expect(cat.activePlans.map((p) => p.key)).toEqual(['prop:P01', 'prop:P02'])
+    expect(cat.archivedPlans.map((p) => p.key)).toEqual(['prop:P03'])
     expect(cat.historyItems.map((h) => h.key)).toEqual(['master@v1', 'master@v2'])
     expect(cat.conflictItem?.key).toBe('candidate')
     expect(cat.defaultPrimaryKey).toBe('master')
@@ -94,7 +94,7 @@ describe('buildDocCatalog', () => {
 
     const presetIds = cat.quickCompares.map((q) => q.id)
     expect(presetIds).toContain('master-vs-candidate')
-    expect(presetIds).toContain('s01-vs-s02')
+    expect(presetIds).toContain('p01-vs-p02')
     expect(presetIds).toContain('master-vs-summary')
     expect(presetIds).toContain('current-vs-verified')
     expect(presetIds).toContain('latest-vs-prev')

@@ -312,7 +312,7 @@ export async function runCli(argv = process.argv): Promise<void> {
   // ── smartflows plan <slug> ──────────────────────────────────────────
   program
     .command('plan <slug>')
-    .description('Run inventory -> conditional Clarify Gate -> blind suggestions -> cross-reviews')
+    .description('Run inventory -> conditional Clarify Gate -> blind proposals -> cross-reviews')
     .option('--agents <list>', 'Comma-separated planner agent IDs')
     .option('--reviews-per-plan <n>', 'Number of cross-reviews per plan or "all-peers"')
     .option('--no-include-working-tree', 'Use committed HEAD only without dirty local edits')
@@ -374,7 +374,7 @@ export async function runCli(argv = process.argv): Promise<void> {
         return
       }
       console.log(
-        `Workbench ready for '${slug}': suggestions=[${res.suggestionsCreated.join(', ')}], reviews=[${res.reviewsCreated.join(', ')}]`
+        `Workbench ready for '${slug}': proposals=[${res.proposalsCreated.join(', ')}], reviews=[${res.reviewsCreated.join(', ')}]`
       )
     })
 
@@ -401,14 +401,14 @@ export async function runCli(argv = process.argv): Promise<void> {
       console.log(`Recorded ${updated.questions.length} clarification answer(s) for '${slug}'.`)
     })
 
-  // ── smartflows suggest <slug> ───────────────────────────────────────
+  // ── smartflows propose <slug> ───────────────────────────────────────
   program
-    .command('suggest <slug>')
-    .description('Request 1..N additional Plan Suggestions (informed or --blind)')
+    .command('propose <slug>')
+    .description('Request 1..N additional Plan Proposals (informed or --blind)')
     .option('--agents <list>', 'Comma-separated planner agent IDs')
     .option('--notes <text>', 'Revisions / extra-notes directive')
-    .option('--blind', 'Run blind without seeing prior suggestions/reviews', false)
-    .option('--auto-review', 'Automatically trigger cross-reviews on new suggestions', false)
+    .option('--blind', 'Run blind without seeing prior proposals/reviews', false)
+    .option('--auto-review', 'Automatically trigger cross-reviews on new proposals', false)
     .option('--no-include-working-tree', 'Exclude uncommitted working tree changes')
     .option('--detach', 'Run in background', false)
     .option('-y, --yes', 'Confirm large batches automatically', false)
@@ -419,7 +419,7 @@ export async function runCli(argv = process.argv): Promise<void> {
       const agents = parseAgentList(opts.agents)
 
       await confirmBatchIfRequired(
-        previewBatchCost({ action: 'suggest', config, agents, autoReview: opts.autoReview }),
+        previewBatchCost({ action: 'propose', config, agents, autoReview: opts.autoReview }),
         opts.yes
       )
 
@@ -428,7 +428,7 @@ export async function runCli(argv = process.argv): Promise<void> {
           config,
           repoRoot,
           slug,
-          action: 'suggest',
+          action: 'propose',
           payload: {
             agents,
             blind: opts.blind,
@@ -444,7 +444,7 @@ export async function runCli(argv = process.argv): Promise<void> {
       }
 
       const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
-      const res = await engine.runSuggest({
+      const res = await engine.runPropose({
         slug,
         agents,
         blind: opts.blind,
@@ -453,15 +453,15 @@ export async function runCli(argv = process.argv): Promise<void> {
         includeWorkingTree: opts.includeWorkingTree
       })
       console.log(
-        `Created suggestion(s): ${res.createdSuggestionIds.join(', ')}${res.createdReviewIds.length > 0 ? ` · reviews: ${res.createdReviewIds.join(', ')}` : ''}`
+        `Created proposal(s): ${res.createdProposalIds.join(', ')}${res.createdReviewIds.length > 0 ? ` · reviews: ${res.createdReviewIds.join(', ')}` : ''}`
       )
     })
 
   // ── smartflows review <slug> ────────────────────────────────────────
   program
     .command('review <slug>')
-    .description('Run 1..N read-only reviews targeting a suggestion (S01..SNN) or master')
-    .requiredOption('--target <id>', 'Target suggestion ID (e.g. S01) or "master"')
+    .description('Run 1..N read-only reviews targeting a proposal (P01..PNN) or master')
+    .requiredOption('--target <id>', 'Target proposal ID (e.g. P01) or "master"')
     .option('--rubric <spec>', 'Named rubric (builtin:cross-review, builtin:plan-sufficiency, builtin:security, or prompts/*.md)')
     .option('--agents <list>', 'Comma-separated reviewer agent IDs')
     .option('--notes <text>', 'Optional focus notes for reviewers')
@@ -521,7 +521,7 @@ export async function runCli(argv = process.argv): Promise<void> {
     .option('--passes <ids>', 'Comma-separated subset of pass IDs to run')
     .option('--only-passes', 'Re-run passes on current 02-master-plan.md without re-synthesizing first', false)
     .option('--from-escalation', 'Revise the plan from the open implementation escalations', false)
-    .option('--force', 'Proceed even if parallel suggest/review runs are in flight', false)
+    .option('--force', 'Proceed even if parallel propose/review runs are in flight', false)
     .option('--no-include-working-tree', 'Exclude uncommitted working tree changes')
     .option('--detach', 'Run in background', false)
     .option('-y, --yes', 'Confirm large batches automatically', false)
@@ -675,21 +675,21 @@ export async function runCli(argv = process.argv): Promise<void> {
       printTaskSizing(res.taskGraph, slug, process.stdout)
     })
 
-  // ── smartflows archive-suggestion <slug> <suggestionId> ─────────────
+  // ── smartflows archive-proposal <slug> <proposalId> ─────────────
   program
-    .command('archive-suggestion <slug> <suggestionId>')
-    .description('Mark a suggestion inactive (or --restore to active)')
-    .option('--restore', 'Restore suggestion to active status', false)
-    .action(async (slug: string, suggestionId: string, opts) => {
+    .command('archive-proposal <slug> <proposalId>')
+    .description('Mark a proposal inactive (or --restore to active)')
+    .option('--restore', 'Restore proposal to active status', false)
+    .action(async (slug: string, proposalId: string, opts) => {
       const repoRoot = path.resolve(program.opts().repo)
       const engine = new SmartFlowsEngine({ repoRoot })
-      const state = await engine.setSuggestionStatus(
+      const state = await engine.setProposalStatus(
         slug,
-        suggestionId,
+        proposalId,
         opts.restore ? 'active' : 'inactive'
       )
       console.log(
-        `Suggestion ${suggestionId.toUpperCase()} is now ${opts.restore ? 'active' : 'inactive'} (task badge: ${state.badge}).`
+        `Proposal ${proposalId.toUpperCase()} is now ${opts.restore ? 'active' : 'inactive'} (task badge: ${state.badge}).`
       )
     })
 
@@ -830,7 +830,7 @@ export async function runCli(argv = process.argv): Promise<void> {
         }
         console.log(`Task: ${state.slug} [${state.badge}]`)
         console.log(
-          `Suggestions: ${state.activeSuggestionCount} active (${state.inactiveSuggestionCount} inactive) · Reviews: ${state.suggestionReviewCount}`
+          `Proposals: ${state.activeProposalCount} active (${state.inactiveProposalCount} inactive) · Reviews: ${state.proposalReviewCount}`
         )
         console.log(
           `Active Required Findings: ${state.activeRequiredFindings.length} · In-Flight Runs: ${state.inFlightRuns.length}`
@@ -878,7 +878,7 @@ export async function runCli(argv = process.argv): Promise<void> {
       }
       for (const { state } of items) {
         console.log(
-          `${state.slug.padEnd(26)} [${state.badge}] — suggestions=${state.activeSuggestionCount}, inFlight=${state.inFlightRuns.length}${state.implementation?.started ? `, landed=${state.implementation.landedTaskIds.length}/${state.implementation.tasks.length}` : ''}`
+          `${state.slug.padEnd(26)} [${state.badge}] — proposals=${state.activeProposalCount}, inFlight=${state.inFlightRuns.length}${state.implementation?.started ? `, landed=${state.implementation.landedTaskIds.length}/${state.implementation.tasks.length}` : ''}`
         )
       }
     })

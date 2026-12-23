@@ -28,15 +28,15 @@ const synthesis = (rounds: number) => ({
   targetTasks: { min: 3, max: 10 }
 })
 const standardReview = {
-  reviewsPerSuggestion: 1,
+  reviewsPerProposal: 1,
   policy: 'different-family',
   rubric: 'builtin:cross-review'
 }
 const deepPlanning = {
   clarify: { enabled: true, agent: 'claude-opus' },
-  suggestions: { agents: ['claude-opus', 'agy-gemini', 'opencode'], blind: true },
+  proposals: { agents: ['claude-opus', 'agy-gemini', 'opencode'], blind: true },
   crossReview: {
-    reviewsPerSuggestion: 'all-peers',
+    reviewsPerProposal: 'all-peers',
     policy: 'all-peers',
     rubric: 'builtin:cross-review'
   },
@@ -49,7 +49,7 @@ describe('implementation config', () => {
     const planning = (preset: string) => resolveEffectiveConfig({ version: 1, preset }).planning
     expect(planning('plan-standard')).toEqual({
       clarify: { enabled: true, agent: 'claude-opus' },
-      suggestions: { agents: ['claude-opus', 'agy-gemini'], blind: true },
+      proposals: { agents: ['claude-opus', 'agy-gemini'], blind: true },
       crossReview: standardReview,
       synthesis: synthesis(2),
       masterReviewPasses: [sufficiency]
@@ -58,7 +58,7 @@ describe('implementation config', () => {
     expect(planning('full-factory')).toEqual(deepPlanning)
     expect(planning('quick-build')).toEqual({
       clarify: { enabled: false, agent: 'claude-opus' },
-      suggestions: { agents: ['claude-opus', 'agy-gemini'], blind: true },
+      proposals: { agents: ['claude-opus', 'agy-gemini'], blind: true },
       crossReview: standardReview,
       synthesis: synthesis(1),
       masterReviewPasses: [sufficiency]

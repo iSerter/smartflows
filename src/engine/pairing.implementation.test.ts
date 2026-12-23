@@ -27,7 +27,7 @@ function configWith(ids: Id[], fallbacks: Record<string, string[]> = {}): Effect
       ids.map((id) => [id, { ...FAKE_AGENTS[id], effort: 'medium', requireSubscriptionAuth: true }])
     ),
     fallbacks,
-    planning: { ...base.planning, suggestions: { agents: [ids[0]!], blind: true } }
+    planning: { ...base.planning, proposals: { agents: [ids[0]!], blind: true } }
   }
 }
 

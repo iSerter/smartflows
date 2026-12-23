@@ -91,7 +91,7 @@ function makePlanRegistry(opts?: { clarifyFirst?: boolean; repeatCount?: number 
       })
     }
     claudeSteps.push({
-      match: { promptIncludes: 'authoring Plan Suggestion' },
+      match: { promptIncludes: 'authoring Plan Proposal' },
       output: VALID_PLAN_MD
     })
     claudeSteps.push({
@@ -105,7 +105,7 @@ function makePlanRegistry(opts?: { clarifyFirst?: boolean; repeatCount?: number 
       }
     })
     agySteps.push({
-      match: { promptIncludes: 'authoring Plan Suggestion' },
+      match: { promptIncludes: 'authoring Plan Proposal' },
       output: VALID_PLAN_MD
     })
     agySteps.push({
@@ -370,7 +370,7 @@ describe('GitHub Automation End-to-End (M4A + M4B 14-scenario verification matri
         },
         body: JSON.stringify({
           projectId: parentId,
-          target: 'S01',
+          target: 'P01',
           agents: ['agy-gemini'],
           wait: true
         })

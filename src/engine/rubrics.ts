@@ -12,8 +12,8 @@ export const BUILTIN_RUBRICS: Record<string, { title: string; instructions: stri
     instructions: [
       '1. Fact-check concrete claims against the actual repository files (`data/00-context.json` and codebase): verify cited file paths, symbols, package scripts, and CLI flags.',
       '2. Identify missing edge cases, concurrency races, security/sandbox escapes, or unspoken assumptions (`BLOCKER`, `MAJOR`, `MODERATE`, `MINOR`).',
-      '3. Extract high-leverage `mustAdoptIdeas[]` from the target suggestion (or sibling plans) that any final Master Plan must preserve.',
-      '4. Compare the target suggestion against sibling completed suggestions in the batch and document incompatible `designForks[]` with a justified recommendation.'
+      '3. Extract high-leverage `mustAdoptIdeas[]` from the target proposal (or sibling plans) that any final Master Plan must preserve.',
+      '4. Compare the target proposal against sibling completed proposals in the batch and document incompatible `designForks[]` with a justified recommendation.'
     ].join('\n')
   },
   'builtin:plan-sufficiency': {
@@ -83,10 +83,10 @@ export function buildClarifyPrompt(slug: string, tasksDir: string): string {
   ].join('\n')
 }
 
-export function buildPlanSuggestionPrompt(params: {
+export function buildPlanProposalPrompt(params: {
   slug: string
   tasksDir: string
-  suggestionId: string
+  proposalId: string
   blind: boolean
   hasScopedNotes: boolean
   hasClarifications: boolean
@@ -96,12 +96,12 @@ export function buildPlanSuggestionPrompt(params: {
   const requiredList = REQUIRED_PLAN_HEADINGS.map((h) => `- \`## ${h}\``).join('\n')
 
   const lines = [
-    `You are authoring Plan Suggestion \`${params.suggestionId}\` for task \`${params.slug}\` in read-only mode.`,
+    `You are authoring Plan Proposal \`${params.proposalId}\` for task \`${params.slug}\` in read-only mode.`,
     `Read \`${taskRel}/00-task-brief.md\` and \`${taskRel}/data/00-context.json\`${params.hasClarifications ? `, \`${taskRel}/00-clarifications.md\`` : ''}${params.hasScopedNotes ? `, and \`${taskRel}/notes-for-run.md\`` : ''}.`,
     `If media frames are listed in \`00-context.json\` under \`${taskRel}/.smartflows/assets/\`, inspect them directly.`,
     params.blind
       ? 'You are running in BLIND isolation: inspect the repository inside your current working directory only; do NOT attempt to access paths outside this workspace.'
-      : `Also inspect the existing active suggestions and reviews inside \`${taskRel}/\` to build upon their strongest ideas and address open findings.`,
+      : `Also inspect the existing active proposals and reviews inside \`${taskRel}/\` to build upon their strongest ideas and address open findings.`,
     '',
     'Return ONLY the complete native Markdown document for the plan (do NOT wrap the document in JSON or an outer markdown code fence).',
     'Your Markdown plan MUST include all 7 of these `##` section headings (numbered prefixes like `## 1. Problem & Constraints` are allowed):',
@@ -118,11 +118,11 @@ export function buildPlanSuggestionPrompt(params: {
   return lines.join('\n')
 }
 
-export function buildSuggestionReviewPrompt(params: {
+export function buildProposalReviewPrompt(params: {
   slug: string
   tasksDir: string
   reviewId: string
-  targetSuggestionId: string
+  targetProposalId: string
   targetRelPath: string
   siblingRelPaths: string[]
   rubricText: string
@@ -130,18 +130,18 @@ export function buildSuggestionReviewPrompt(params: {
 }): string {
   const taskRel = `${params.tasksDir}/${params.slug}`
   return [
-    `You are conducting Cross-Review \`${params.reviewId}\` targeting Plan Suggestion \`${params.targetSuggestionId}\` (\`${taskRel}/${params.targetRelPath}\`).`,
-    `Read \`${taskRel}/00-task-brief.md\`, \`${taskRel}/data/00-context.json\`, and the target suggestion \`${taskRel}/${params.targetRelPath}\`.`,
+    `You are conducting Cross-Review \`${params.reviewId}\` targeting Plan Proposal \`${params.targetProposalId}\` (\`${taskRel}/${params.targetRelPath}\`).`,
+    `Read \`${taskRel}/00-task-brief.md\`, \`${taskRel}/data/00-context.json\`, and the target proposal \`${taskRel}/${params.targetRelPath}\`.`,
     params.siblingRelPaths.length > 0
-      ? `Also read sibling completed suggestions (${params.siblingRelPaths.map((p) => `\`${taskRel}/${p}\``).join(', ')}) so you can compare competing designs in \`designForks[]\` and extract cross-plan \`mustAdoptIdeas[]\`.`
-      : 'There are no sibling suggestions in this batch (`designForks` may be `[]`).',
+      ? `Also read sibling completed proposals (${params.siblingRelPaths.map((p) => `\`${taskRel}/${p}\``).join(', ')}) so you can compare competing designs in \`designForks[]\` and extract cross-plan \`mustAdoptIdeas[]\`.`
+      : 'There are no sibling proposals in this batch (`designForks` may be `[]`).',
     params.hasScopedNotes
       ? `Incorporate the human directives in \`${taskRel}/notes-for-run.md\`.`
       : '',
     '',
     params.rubricText,
     '',
-    `Assign stable prefixed IDs to findings (e.g. \`${params.reviewId}-F01\`) and must-adopt ideas (e.g. \`${params.reviewId}-A01\`), with \`anchor: { "kind": "plan_section", "targetId": "${params.targetSuggestionId}", "heading": "<section heading>" }\`.`,
+    `Assign stable prefixed IDs to findings (e.g. \`${params.reviewId}-F01\`) and must-adopt ideas (e.g. \`${params.reviewId}-A01\`), with \`anchor: { "kind": "plan_section", "targetId": "${params.targetProposalId}", "heading": "<section heading>" }\`.`,
     'Return valid JSON matching the requested JSON Schema.'
   ]
     .filter(Boolean)
@@ -171,7 +171,7 @@ export function buildSynthesisStepAPrompt(params: {
 
   return [
     `You are synthesizing the authoritative \`02-master-plan.md\` for task \`${params.slug}\` in read-only mode (Step A: Native Markdown).`,
-    `Read \`${taskRel}/00-task-brief.md\`, \`${taskRel}/data/00-context.json\`, all active \`01-plan-suggestion-*.md\` files, and all review records inside \`${taskRel}/\`.`,
+    `Read \`${taskRel}/00-task-brief.md\`, \`${taskRel}/data/00-context.json\`, all active \`01-plan-proposal-*.md\` files, and all review records inside \`${taskRel}/\`.`,
     params.hasPriorMaster
       ? `Read the current \`${taskRel}/02-master-plan.md\` and \`${taskRel}/data/02-ledger.json\` and preserve previously verified strengths while applying revisions.`
       : '',

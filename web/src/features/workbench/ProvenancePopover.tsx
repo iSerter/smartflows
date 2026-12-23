@@ -125,13 +125,13 @@ export function ProvenanceDetails({ detail }: { detail: FullTaskDetail }) {
       )}
 
       {/* Model & Provider Audit */}
-      {detail.documents.suggestions.length > 0 && (
+      {detail.documents.proposals.length > 0 && (
         <div className="space-y-1.5">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
             Plan Authors
           </div>
           <div className="space-y-1 rounded-xl border border-hairline bg-canvas p-2.5">
-            {detail.documents.suggestions.map((s) => (
+            {detail.documents.proposals.map((s) => (
               <div key={s.id} className="flex items-center justify-between gap-2">
                 <span className="font-medium text-fg">
                   {s.id} · {s.agentId}

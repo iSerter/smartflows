@@ -66,7 +66,7 @@ export function ClarifySheet({
       pushToast({
         title: continuePlan ? 'Answers saved — planning resumed' : 'Answers saved',
         description: continuePlan
-          ? 'Blind plan suggestions and cross-reviews are now streaming.'
+          ? 'Blind plan proposals and cross-reviews are now streaming.'
           : 'Clarification answers saved without launching agents.',
         tone: continuePlan ? 'info' : 'success'
       })

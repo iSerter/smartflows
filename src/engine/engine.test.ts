@@ -75,7 +75,7 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
     expect(cfg.planning.masterReviewPasses).toHaveLength(1)
     expect(cfg.planning.masterReviewPasses[0]?.id).toBe('custom-only')
     // Unspecified slots keep preset defaults
-    expect(cfg.planning.crossReview.reviewsPerSuggestion).toBe('all-peers')
+    expect(cfg.planning.crossReview.reviewsPerProposal).toBe('all-peers')
     // plan-deep sets effort to high by default
     expect(cfg.agents['claude-opus']?.effort).toBe('high')
     expect(cfg.agents['agy-gemini']?.effort).toBe('high')
@@ -114,10 +114,10 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
       authMethod: 'subscription' as const
     }
     const assignments = assignCrossReviewers({
-      suggestions: [
+      proposals: [
         {
-          id: 'S01',
-          path: '01-plan-suggestion-01.md',
+          id: 'P01',
+          path: '01-plan-proposal-01.md',
           sha256: 'a',
           briefSha256: 'b',
           createdAt: 'now',
@@ -133,8 +133,8 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
           basedOnIds: []
         },
         {
-          id: 'S02',
-          path: '01-plan-suggestion-02.md',
+          id: 'P02',
+          path: '01-plan-proposal-02.md',
           sha256: 'c',
           briefSha256: 'b',
           createdAt: 'now',
@@ -150,7 +150,7 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
           basedOnIds: []
         }
       ],
-      reviewsPerSuggestion: 1,
+      reviewsPerProposal: 1,
       policy: 'different-family',
       config: cfg,
       detections: {
@@ -163,12 +163,12 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
 
     expect(assignments).toEqual([
       expect.objectContaining({
-        targetSuggestionId: 'S01',
+        targetProposalId: 'P01',
         authorAgentId: 'claude-opus',
         reviewerAgentId: 'agy-gemini'
       }),
       expect.objectContaining({
-        targetSuggestionId: 'S02',
+        targetProposalId: 'P02',
         authorAgentId: 'agy-gemini',
         reviewerAgentId: 'claude-opus'
       })
@@ -202,7 +202,7 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
     const required = [
       {
         id: 'F-1',
-        sourceId: 'S01-R01',
+        sourceId: 'P01-R01',
         kind: 'finding' as const,
         severity: 'BLOCKER' as const,
         title: 'Enforce read-only sandbox',
@@ -210,14 +210,14 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
       },
       {
         id: 'F-2',
-        sourceId: 'S01-R01',
+        sourceId: 'P01-R01',
         kind: 'must_adopt' as const,
         title: 'Custom YAML DSL',
         detail: 'Rejected idea'
       },
       {
         id: 'F-3',
-        sourceId: 'S02-R01',
+        sourceId: 'P02-R01',
         kind: 'finding' as const,
         severity: 'MAJOR' as const,
         title: 'Move CI to Phase 2',
@@ -233,7 +233,7 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
       entries: [
         {
           findingId: 'F-1',
-          sourceId: 'S01-R01',
+          sourceId: 'P01-R01',
           kind: 'finding',
           title: 'Enforce read-only sandbox',
           resolution: 'adopted',
@@ -242,7 +242,7 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
         },
         {
           findingId: 'F-2',
-          sourceId: 'S01-R01',
+          sourceId: 'P01-R01',
           kind: 'must_adopt',
           title: 'Custom YAML DSL',
           resolution: 'rejected',
@@ -250,7 +250,7 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
         },
         {
           findingId: 'F-3',
-          sourceId: 'S02-R01',
+          sourceId: 'P02-R01',
           kind: 'finding',
           title: 'Move CI to Phase 2',
           resolution: 'superseded_by_human_note',
@@ -277,7 +277,7 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
       entries: [
         {
           findingId: 'F-1',
-          sourceId: 'S01-R01',
+          sourceId: 'P01-R01',
           kind: 'finding',
           title: 'Enforce read-only sandbox',
           resolution: 'adopted',
@@ -286,7 +286,7 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
         },
         {
           findingId: 'F-2',
-          sourceId: 'S01-R01',
+          sourceId: 'P01-R01',
           kind: 'must_adopt',
           title: 'Custom YAML DSL',
           resolution: 'rejected',
@@ -294,7 +294,7 @@ describe('Presets, Slot Override Rules, Heading Parser & LedgerVerifier', () => 
         },
         {
           findingId: 'F-3',
-          sourceId: 'S02-R01',
+          sourceId: 'P02-R01',
           kind: 'finding',
           title: 'Move CI to Phase 2',
           resolution: 'superseded_by_human_note',
@@ -326,12 +326,12 @@ describe('External Scrubbed Snapshots, Read Audit, Deterministic Inventory & ffm
   })
 
   it('scrubs <tasksDir> completely, overlays dirty working-tree code, scopes notes-for-run.md, and flags outside reads', () => {
-    // Commit a Round-1 suggestion into git to simulate a --blind Round-2 re-plan!
+    // Commit a Round-1 proposal into git to simulate a --blind Round-2 re-plan!
     const taskDir = path.join(repoRoot, 'tasks', '01-demo')
     fs.mkdirSync(path.join(taskDir, 'data'), { recursive: true })
     fs.writeFileSync(path.join(taskDir, '00-task-brief.md'), '# Demo Brief\n')
     fs.writeFileSync(path.join(taskDir, 'data', '00-context.json'), '{"version":1}\n')
-    fs.writeFileSync(path.join(taskDir, '01-plan-suggestion-01.md'), 'SECRET SIBLING PLAN\n')
+    fs.writeFileSync(path.join(taskDir, '01-plan-proposal-01.md'), 'SECRET SIBLING PLAN\n')
     fs.writeFileSync(path.join(taskDir, '00-notes.md'), 'FULL NOTES LEAKING PLAN 01\n')
     execFileSync('git', ['add', '.'], { cwd: repoRoot, stdio: 'ignore' })
     execFileSync('git', ['commit', '-m', 'round 1 artifacts'], { cwd: repoRoot, stdio: 'ignore' })
@@ -362,7 +362,7 @@ describe('External Scrubbed Snapshots, Read Audit, Deterministic Inventory & ffm
       expect(fs.existsSync(path.join(snap.snapshotDir, 'src', 'dirty-feature.ts'))).toBe(true)
 
       // Committed sibling plan & full 00-notes.md MUST be scrubbed!
-      expect(fs.existsSync(path.join(snap.snapshotTaskDir, '01-plan-suggestion-01.md'))).toBe(false)
+      expect(fs.existsSync(path.join(snap.snapshotTaskDir, '01-plan-proposal-01.md'))).toBe(false)
       expect(fs.existsSync(path.join(snap.snapshotTaskDir, '00-notes.md'))).toBe(false)
 
       // Scoped notes-for-run.md contains ONLY NOTE-02
@@ -378,7 +378,7 @@ describe('External Scrubbed Snapshots, Read Audit, Deterministic Inventory & ffm
       expect(cleanAudit.blindnessViolated).toBe(false)
 
       const violatedAudit = auditOutsideSnapshotReads(
-        [{ kind: 'tool-call', id: '2', tool: 'Read', input: { file_path: path.join(taskDir, '01-plan-suggestion-01.md') } }],
+        [{ kind: 'tool-call', id: '2', tool: 'Read', input: { file_path: path.join(taskDir, '01-plan-proposal-01.md') } }],
         snap.snapshotDir
       )
       expect(violatedAudit.blindnessViolated).toBe(true)
@@ -485,9 +485,9 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
       },
       planning: {
         clarify: { enabled: true, agent: 'fake-opus' },
-        suggestions: { agents: ['fake-opus', 'fake-gemini'], blind: true },
+        proposals: { agents: ['fake-opus', 'fake-gemini'], blind: true },
         crossReview: {
-          reviewsPerSuggestion: 1,
+          reviewsPerProposal: 1,
           policy: 'different-family',
           rubric: 'builtin:cross-review'
         },
@@ -532,43 +532,43 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
           ]
         }
       },
-      // 2. Plan Suggestion S01 (missing 1 heading first -> tests automatic heading retry!)
+      // 2. Plan Proposal P01 (missing 1 heading first -> tests automatic heading retry!)
       {
-        match: { model: 'claude-opus-fake', promptIncludes: 'authoring Plan Suggestion' },
+        match: { model: 'claude-opus-fake', promptIncludes: 'authoring Plan Proposal' },
         output: '# Incomplete Plan\n\n## Problem & Constraints\nOnly one heading.',
-        sessionId: 's01-sess'
+        sessionId: 'p01-sess'
       },
       {
         match: { model: 'claude-opus-fake', promptIncludes: 'IMPORTANT RETRY FIX' },
-        output: buildValidPlanMarkdown('Plan S01 by Opus')
+        output: buildValidPlanMarkdown('Plan P01 by Opus')
       },
-      // 3. Plan Suggestion S02 (also simulates an outside-snapshot tool read to test blindnessViolated!)
+      // 3. Plan Proposal P02 (also simulates an outside-snapshot tool read to test blindnessViolated!)
       {
-        match: { model: 'gemini-neon-fake', promptIncludes: 'authoring Plan Suggestion' },
-        output: buildValidPlanMarkdown('Plan S02 by Gemini'),
+        match: { model: 'gemini-neon-fake', promptIncludes: 'authoring Plan Proposal' },
+        output: buildValidPlanMarkdown('Plan P02 by Gemini'),
         toolCalls: [{ tool: 'Read', input: { file_path: '/etc/hosts' } }]
       },
-      // 4. Cross-review of S01 (by fake-gemini)
+      // 4. Cross-review of P01 (by fake-gemini)
       {
-        match: { model: 'gemini-neon-fake', promptIncludes: 'conducting Cross-Review `S01-R01`' },
+        match: { model: 'gemini-neon-fake', promptIncludes: 'conducting Cross-Review `P01-R01`' },
         output: {
           summary: 'Solid architecture with one major lock gap.',
           findings: [
             {
-              id: 'S01-R01-F01',
+              id: 'P01-R01-F01',
               category: 'concurrency',
               severity: 'MAJOR',
               title: 'Use short metadata task.lock',
               evidence: 'Long lock blocks workbench',
               suggestedFix: 'Split task.lock from runtime.json inFlight[]',
-              anchor: { kind: 'plan_section', targetId: 'S01', heading: 'Proposed Architecture & Data Flow' }
+              anchor: { kind: 'plan_section', targetId: 'P01', heading: 'Proposed Architecture & Data Flow' }
             }
           ],
           factChecks: [{ claim: 'package.json has test script', verdict: 'verified', evidence: 'Checked package.json' }],
           mustAdoptIdeas: [
             {
-              id: 'S01-R01-A01',
-              sourceSuggestionId: 'S01',
+              id: 'P01-R01-A01',
+              sourceProposalId: 'P01',
               title: 'Pure artifact-hash state evaluator',
               rationale: 'Eliminates fragile stage cursors'
             }
@@ -576,9 +576,9 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
           designForks: []
         }
       },
-      // 5. Cross-review of S02 (by fake-opus)
+      // 5. Cross-review of P02 (by fake-opus)
       {
-        match: { model: 'claude-opus-fake', promptIncludes: 'conducting Cross-Review `S02-R01`' },
+        match: { model: 'claude-opus-fake', promptIncludes: 'conducting Cross-Review `P02-R01`' },
         output: {
           summary: 'Good isolation model.',
           findings: [],
@@ -600,8 +600,8 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
           executiveSummary: 'Unified master plan v1.',
           entries: [
             {
-              findingId: 'S01-R01-F01',
-              sourceId: 'S01-R01',
+              findingId: 'P01-R01-F01',
+              sourceId: 'P01-R01',
               kind: 'finding',
               title: 'Use short metadata task.lock',
               resolution: 'adopted',
@@ -609,8 +609,8 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
               summaryOfChange: 'Adopted millisecond task.lock paired with runtime.json inFlight[] conflict table.'
             },
             {
-              findingId: 'S01-R01-A01',
-              sourceId: 'S01-R01',
+              findingId: 'P01-R01-A01',
+              sourceId: 'P01-R01',
               kind: 'must_adopt',
               title: 'Pure artifact-hash state evaluator',
               resolution: 'adopted',
@@ -625,7 +625,7 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
               chosenDesign: 'Pure SHA-256 evaluateTaskState',
               rejectedAlternatives: ['Mutable stage cursor'],
               rationale: 'Supports unbounded Workbench actions',
-              sourceIds: ['S01-R01-A01']
+              sourceIds: ['P01-R01-A01']
             }
           ]
         }
@@ -639,7 +639,7 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
           rubricChecks: [{ criterion: 'Completeness', passed: true, notes: 'All contracts present' }],
           spotChecks: [
             {
-              findingId: 'S01-R01-F01',
+              findingId: 'P01-R01-F01',
               targetHeading: '## 3. Proposed Architecture & Data Flow',
               verifiedInSubstance: true,
               notes: 'Confirmed in section 3'
@@ -700,7 +700,7 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
               chosenDesign: 'Pure SHA-256 evaluateTaskState',
               rejectedAlternatives: ['Mutable stage cursor'],
               rationale: 'Supports unbounded Workbench actions',
-              sourceIds: ['S01-R01-A01']
+              sourceIds: ['P01-R01-A01']
             }
           ]
         }
@@ -783,15 +783,15 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
     })
     const planDone = await engine.runPlanBatch({ slug: '01-factory' })
     expect(planDone.pausedAtClarify).toBe(false)
-    expect(planDone.suggestionsCreated).toEqual(['S01', 'S02'])
-    expect(planDone.reviewsCreated).toEqual(['S01-R01', 'S02-R01'])
+    expect(planDone.proposalsCreated).toEqual(['P01', 'P02'])
+    expect(planDone.reviewsCreated).toEqual(['P01-R01', 'P02-R01'])
     expect(planDone.state.badge).toBe('WORKBENCH_READY')
 
-    // Verify S02's outside read was flagged by cooperative blindness audit
+    // Verify P02's outside read was flagged by cooperative blindness audit
     const statusAfterPlan = await engine.getTaskStatus('01-factory')
-    const s02 = statusAfterPlan.manifest.suggestions.find((s) => s.id === 'S02')!
-    expect(s02.blindnessViolated).toBe(true)
-    expect(s02.outsideReads).toContain('/etc/hosts')
+    const p02 = statusAfterPlan.manifest.proposals.find((s) => s.id === 'P02')!
+    expect(p02.blindnessViolated).toBe(true)
+    expect(p02.outsideReads).toContain('/etc/hosts')
 
     // Synthesize Master Plan + ordered 2-pass verification (with `--approve-if-clean` setting APPROVED_AUTO)
     const masterRes = await engine.runMaster({
@@ -901,25 +901,25 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
     expect(resolvedState.conflict).toBeNull()
     expect(fs.readFileSync(masterAbs, 'utf-8')).toContain('Agent Synthesis Candidate')
 
-    // Command Conflict Matrix (§6.2): parallel `suggest` + `review-suggestion` allowed, `master` blocked!
-    const sugLease = await registerInFlightCommand({
+    // Command Conflict Matrix (§6.2): parallel `propose` + `review-proposal` allowed, `master` blocked!
+    const proposeLease = await registerInFlightCommand({
       taskDir,
-      command: 'suggest',
+      command: 'propose',
       agents: ['claude-opus']
     })
     const revLease = await registerInFlightCommand({
       taskDir,
-      command: 'review-suggestion',
-      targetId: 'S01',
+      command: 'review-proposal',
+      targetId: 'P01',
       agents: ['agy-gemini']
     })
 
     await expect(
       registerInFlightCommand({ taskDir, command: 'master', agents: ['claude-opus'] })
-    ).rejects.toThrow(/Cannot start 'master' while 'suggest'/)
+    ).rejects.toThrow(/Cannot start 'master' while 'propose'/)
 
     expect(
-      evaluateCommandConflict('suggest', [
+      evaluateCommandConflict('propose', [
         {
           runId: 'm1',
           command: 'master',
@@ -933,7 +933,7 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
       ])
     ).toMatchObject({ decision: 'allow' })
 
-    await sugLease.complete({ status: 'completed' })
+    await proposeLease.complete({ status: 'completed' })
     await revLease.complete({ status: 'completed' })
   })
 

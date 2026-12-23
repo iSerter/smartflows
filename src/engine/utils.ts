@@ -48,17 +48,17 @@ export function pad2(n: number): string {
   return String(n).padStart(2, '0')
 }
 
-export function formatSuggestionId(index1: number): string {
-  return `S${pad2(index1)}`
+export function formatProposalId(index1: number): string {
+  return `P${pad2(index1)}`
 }
 
 export function formatNoteId(index1: number): string {
   return `NOTE-${pad2(index1)}`
 }
 
-export function parseSuggestionNumber(id: string): number {
-  const m = /^S(\d+)$/i.exec(id.trim())
-  if (!m) throw new Error(`Invalid suggestion ID '${id}' (expected S01..SNN)`)
+export function parseProposalNumber(id: string): number {
+  const m = /^P(\d+)$/i.exec(id.trim())
+  if (!m) throw new Error(`Invalid proposal ID '${id}' (expected P01..PNN)`)
   return parseInt(m[1]!, 10)
 }
 

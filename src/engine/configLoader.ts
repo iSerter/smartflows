@@ -760,7 +760,7 @@ export async function runDoctor(params: SandboxProbeOptions & {
 }
 
 export interface BatchCostPreview {
-  action: 'plan' | 'suggest' | 'review' | 'master' | 'split' | 'implement' | 'check'
+  action: 'plan' | 'propose' | 'review' | 'master' | 'split' | 'implement' | 'check'
   /** For `implement` this is the worst case, as are `byAgent` and `byProvider`. */
   totalPlannedRuns: number
   /** Only for `implement`: every step passes the first time. */
@@ -979,10 +979,10 @@ export function previewBatchCost(params: {
     if (config.planning.clarify.enabled) {
       addRun(config.planning.clarify.agent, 1)
     }
-    const planners = params.agents ?? config.planning.suggestions.agents
+    const planners = params.agents ?? config.planning.proposals.agents
     for (const p of planners) addRun(p, 1)
 
-    const revSpec = params.reviewsPerPlan ?? config.planning.crossReview.reviewsPerSuggestion
+    const revSpec = params.reviewsPerPlan ?? config.planning.crossReview.reviewsPerProposal
     const revPerPlan =
       revSpec === 'all-peers' ? Math.max(1, planners.length - 1) : revSpec
     for (let i = 0; i < planners.length; i++) {
@@ -991,16 +991,16 @@ export function previewBatchCost(params: {
         addRun(peer, 1)
       }
     }
-  } else if (params.action === 'suggest') {
-    const planners = params.agents ?? config.planning.suggestions.agents
+  } else if (params.action === 'propose') {
+    const planners = params.agents ?? config.planning.proposals.agents
     for (const p of planners) addRun(p, 1)
     if (params.autoReview) {
-      const revSpec = config.planning.crossReview.reviewsPerSuggestion
+      const revSpec = config.planning.crossReview.reviewsPerProposal
       const revPerPlan = revSpec === 'all-peers' ? Math.max(1, planners.length - 1) : revSpec
       for (const p of planners) addRun(p, revPerPlan)
     }
   } else if (params.action === 'review') {
-    const reviewers = params.agents ?? [config.planning.suggestions.agents[0]!]
+    const reviewers = params.agents ?? [config.planning.proposals.agents[0]!]
     for (const r of reviewers) addRun(r, 1)
   } else if (params.action === 'master') {
     const synth = params.agents?.[0] ?? config.planning.synthesis.agent

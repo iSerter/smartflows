@@ -59,7 +59,7 @@ export const CLARIFY_OUTPUT_JSON_SCHEMA = {
   }
 }
 
-export const SUGGESTION_REVIEW_OUTPUT_JSON_SCHEMA = {
+export const PROPOSAL_REVIEW_OUTPUT_JSON_SCHEMA = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   type: 'object',
   additionalProperties: false,
@@ -88,10 +88,10 @@ export const SUGGESTION_REVIEW_OUTPUT_JSON_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['id', 'sourceSuggestionId', 'title', 'rationale'],
+        required: ['id', 'sourceProposalId', 'title', 'rationale'],
         properties: {
           id: { type: 'string', minLength: 1 },
-          sourceSuggestionId: { type: 'string', minLength: 1 },
+          sourceProposalId: { type: 'string', minLength: 1 },
           title: { type: 'string', minLength: 1 },
           rationale: { type: 'string', minLength: 1 },
           targetHeadingHint: { type: 'string' }
@@ -111,9 +111,9 @@ export const SUGGESTION_REVIEW_OUTPUT_JSON_SCHEMA = {
             items: {
               type: 'object',
               additionalProperties: false,
-              required: ['suggestionId', 'approach'],
+              required: ['proposalId', 'approach'],
               properties: {
-                suggestionId: { type: 'string', minLength: 1 },
+                proposalId: { type: 'string', minLength: 1 },
                 approach: { type: 'string', minLength: 1 }
               }
             }

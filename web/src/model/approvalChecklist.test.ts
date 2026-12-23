@@ -10,9 +10,9 @@ function baseState(overrides: Partial<EvaluatedTaskStateDto> = {}): EvaluatedTas
     briefChangedSinceManifest: false,
     staleArtifactIds: [],
     hasStaleArtifacts: false,
-    activeSuggestionCount: 2,
-    inactiveSuggestionCount: 0,
-    suggestionReviewCount: 2,
+    activeProposalCount: 2,
+    inactiveProposalCount: 0,
+    proposalReviewCount: 2,
     unansweredClarificationsCount: 0,
     inFlightRuns: [],
     conflict: null,
@@ -50,7 +50,7 @@ describe('buildApprovalChecklist', () => {
           detectedAt: 'now'
         },
         requiresStaleBriefAckForApprove: true,
-        staleArtifactIds: ['S01']
+        staleArtifactIds: ['P01']
       }),
       false
     )
@@ -73,7 +73,7 @@ describe('buildApprovalChecklist', () => {
         badge: 'MASTER_VERIFIED',
         canApproveDirectly: true,
         requiresStaleBriefAckForApprove: true,
-        staleArtifactIds: ['S01'],
+        staleArtifactIds: ['P01'],
         masterPlanState: {
           exists: true,
           diskSha256: 'sha1',

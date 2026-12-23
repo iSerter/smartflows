@@ -41,7 +41,7 @@ import {
   LedgerArtifactSchema,
   MasterReviewArtifactSchema,
   NotesArtifactSchema,
-  SuggestionReviewArtifactSchema,
+  ProposalReviewArtifactSchema,
   TaskGraphArtifactSchema
 } from '../schemas/artifacts'
 import type { PresetName } from '../schemas/config'
@@ -524,15 +524,15 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       const decisionSummaryMarkdown = readTextOpt('02-decision-summary.md')
       const ledgerMarkdown = readTextOpt('02-ledger.md')
 
-      const suggestions = manifest.suggestions.map((s) => ({
+      const proposals = manifest.proposals.map((s) => ({
         ...s,
         markdown: readTextOpt(s.path) ?? ''
       }))
 
-      const suggestionReviews = manifest.suggestionReviews.map((sr) => ({
+      const proposalReviews = manifest.proposalReviews.map((sr) => ({
         ...sr,
         markdown: readTextOpt(sr.markdownPath) ?? '',
-        data: readJsonIfExists(path.join(taskDir, sr.jsonPath), SuggestionReviewArtifactSchema)
+        data: readJsonIfExists(path.join(taskDir, sr.jsonPath), ProposalReviewArtifactSchema)
       }))
 
       const masterReviews = manifest.masterReviews.map((mr) => ({
@@ -586,8 +586,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
           decisionSummaryMarkdown,
           ledgerMarkdown,
           conflictCandidateMarkdown,
-          suggestions,
-          suggestionReviews,
+          proposals,
+          proposalReviews,
           masterReviews,
           masterHistory,
           splitTasks
@@ -778,8 +778,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
             skipClarify: body.skipClarify,
             notes: body.notes
           })
-        case 'suggest':
-          return engine.runSuggest({
+        case 'propose':
+          return engine.runPropose({
             slug,
             agents: body.agents,
             blind: body.blind,
@@ -820,10 +820,10 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
             agent: body.agent,
             includeWorkingTree: body.includeWorkingTree
           })
-        case 'archive-suggestion':
-          return engine.setSuggestionStatus(slug, body.suggestionId, 'inactive')
-        case 'restore-suggestion':
-          return engine.setSuggestionStatus(slug, body.suggestionId, 'active')
+        case 'archive-proposal':
+          return engine.setProposalStatus(slug, body.proposalId, 'inactive')
+        case 'restore-proposal':
+          return engine.setProposalStatus(slug, body.proposalId, 'active')
         case 'resolve-conflict':
           return engine.resolveConflict({
             slug,
@@ -854,8 +854,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     // Synchronous fast actions or CLI-delegated `wait: true` calls wait for completion
     const fastActions = new Set([
       'approve',
-      'archive-suggestion',
-      'restore-suggestion',
+      'archive-proposal',
+      'restore-proposal',
       'complete',
       'cancel',
       'reopen'

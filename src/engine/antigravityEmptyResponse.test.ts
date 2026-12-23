@@ -48,7 +48,7 @@ describe('Antigravity runs that end with an empty response', () => {
       registry
     })
     await engine.createTask({ slug: '01-empty', briefContent: '# Brief\n' })
-    const run = engine.runSuggest({
+    const run = engine.runPropose({
       slug: '01-empty',
       agents: ['agy-gemini'],
       autoReview: false,

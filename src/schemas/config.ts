@@ -128,13 +128,13 @@ export const ClarifySlotSchema = z.object({
   agent: z.string().min(1)
 }).strict()
 
-export const SuggestionsSlotSchema = z.object({
+export const ProposalsSlotSchema = z.object({
   agents: z.array(z.string().min(1)).min(1),
   blind: z.boolean().default(true)
 }).strict()
 
 export const CrossReviewSlotSchema = z.object({
-  reviewsPerSuggestion: z.union([z.number().int().min(0), z.literal('all-peers')]),
+  reviewsPerProposal: z.union([z.number().int().min(0), z.literal('all-peers')]),
   policy: z.enum(['different-family', 'all-peers']).default('different-family'),
   rubric: z.string().min(1).default('builtin:cross-review')
 }).strict()
@@ -161,7 +161,7 @@ export const SynthesisSlotSchema = z.object({
 
 export const PlanningConfigPartialSchema = z.object({
   clarify: ClarifySlotSchema.optional(),
-  suggestions: SuggestionsSlotSchema.optional(),
+  proposals: ProposalsSlotSchema.optional(),
   crossReview: CrossReviewSlotSchema.optional(),
   synthesis: SynthesisSlotSchema.optional(),
   masterReviewPasses: z.array(ReviewPassConfigSchema).optional()
@@ -169,7 +169,7 @@ export const PlanningConfigPartialSchema = z.object({
 
 export const PlanningConfigSchema = z.object({
   clarify: ClarifySlotSchema,
-  suggestions: SuggestionsSlotSchema,
+  proposals: ProposalsSlotSchema,
   crossReview: CrossReviewSlotSchema,
   synthesis: SynthesisSlotSchema,
   masterReviewPasses: z.array(ReviewPassConfigSchema)

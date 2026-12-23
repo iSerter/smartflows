@@ -223,7 +223,7 @@ describe('IntakeWorker', () => {
     expect(brief).toContain('Untrusted issue content (snapshot)')
     expect(brief).not.toContain('<!-- hidden -->')
     expect(fs.existsSync(path.join(taskDir, 'data', '00-github-intake.json'))).toBe(true)
-    expect(fs.existsSync(path.join(taskDir, '01-plan-suggestion-01.md'))).toBe(true)
+    expect(fs.existsSync(path.join(taskDir, '01-plan-proposal-01.md'))).toBe(true)
 
     expect(snapshotPrimaryState(primary)).toEqual(before)
     for (const argv of recordedGit) {

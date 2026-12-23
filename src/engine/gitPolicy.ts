@@ -10,9 +10,9 @@ const TASK_LOCAL_GITIGNORE_STANDARD = `# Always ignore SmartFlows ephemeral runt
 
 const TASK_LOCAL_GITIGNORE_LEAN_PR = `# Lean feature PR mode (git.ignoreIntermediateArtifacts = true)
 .smartflows/
-01-plan-suggestion-*.md
+01-plan-proposal-*.md
 02-master-plan-review-*.md
-data/01-plan-suggestion-*-review-*.json
+data/01-plan-proposal-*-review-*.json
 data/02-master-plan-review-*.json
 data/02-master-plan-history/
 data/04-implementation/*/build-*.json

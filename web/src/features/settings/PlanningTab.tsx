@@ -62,7 +62,7 @@ export function PlanningTab({
   const targetTasks: TargetTasks = { ...DEFAULT_TARGET_TASKS, ...effPlan.synthesis?.targetTasks }
   const commitTargetTasks = (next: TargetTasks) => updateSlot('synthesis', { targetTasks: next })
 
-  const updateSlot = <K extends 'clarify' | 'suggestions' | 'crossReview' | 'synthesis'>(
+  const updateSlot = <K extends 'clarify' | 'proposals' | 'crossReview' | 'synthesis'>(
     slot: K,
     patch: Record<string, unknown>
   ) => {
@@ -123,21 +123,21 @@ export function PlanningTab({
         </div>
       </section>
 
-      {/* Suggestions */}
+      {/* Proposals */}
       <section className="rounded-2xl border border-hairline bg-surface p-4 space-y-3 text-xs">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h3 className="text-sm font-semibold text-fg">Plan Suggestions</h3>
+            <h3 className="text-sm font-semibold text-fg">Plan Proposals</h3>
             <StatusPill
-              label={raw.planning?.suggestions ? 'Override' : 'Inherited'}
-              tone={raw.planning?.suggestions ? 'human' : 'neutral'}
+              label={raw.planning?.proposals ? 'Override' : 'Inherited'}
+              tone={raw.planning?.proposals ? 'human' : 'neutral'}
             />
           </div>
-          {raw.planning?.suggestions && (
+          {raw.planning?.proposals && (
             <Button
               variant="ghost"
               size="xs"
-              onClick={() => onChangeRaw(resetRawSlot(raw, 'planning.suggestions'))}
+              onClick={() => onChangeRaw(resetRawSlot(raw, 'planning.proposals'))}
             >
               <RotateCcw className="h-3 w-3" />
               <span>Reset</span>
@@ -149,7 +149,7 @@ export function PlanningTab({
           <div className="text-fg-secondary">Default blind planning agents:</div>
           <div className="flex flex-wrap gap-2">
             {agentIds.map((id) => {
-              const cur: string[] = effPlan.suggestions?.agents ?? []
+              const cur: string[] = effPlan.proposals?.agents ?? []
               const active = cur.includes(id)
               return (
                 <button
@@ -160,7 +160,7 @@ export function PlanningTab({
                       ? cur.filter((x) => x !== id)
                       : [...cur, id]
                     if (nextAgents.length === 0) return
-                    updateSlot('suggestions', { agents: nextAgents })
+                    updateSlot('proposals', { agents: nextAgents })
                   }}
                   className={cn(
                     'rounded-lg border px-3 py-1.5 text-xs cursor-pointer transition-colors',
@@ -179,8 +179,8 @@ export function PlanningTab({
         <label className="flex items-center justify-between rounded-xl border border-hairline bg-canvas px-3 py-2 cursor-pointer">
           <span className="text-fg">Enforce blind snapshots by default</span>
           <Switch
-            checked={effPlan.suggestions?.blind !== false}
-            onCheckedChange={(blind) => updateSlot('suggestions', { blind })}
+            checked={effPlan.proposals?.blind !== false}
+            onCheckedChange={(blind) => updateSlot('proposals', { blind })}
             ariaLabel="Blind snapshots by default"
           />
         </label>
@@ -221,13 +221,13 @@ export function PlanningTab({
             </select>
           </div>
           <div className="space-y-1">
-            <label className="block text-fg-secondary">Reviews per suggestion</label>
+            <label className="block text-fg-secondary">Reviews per proposal</label>
             <select
-              value={String(effPlan.crossReview?.reviewsPerSuggestion ?? 1)}
+              value={String(effPlan.crossReview?.reviewsPerProposal ?? 1)}
               onChange={(e) => {
                 const v = e.target.value
                 updateSlot('crossReview', {
-                  reviewsPerSuggestion: v === 'all-peers' ? 'all-peers' : Number(v)
+                  reviewsPerProposal: v === 'all-peers' ? 'all-peers' : Number(v)
                 })
               }}
               className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-fg"

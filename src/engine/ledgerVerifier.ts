@@ -3,7 +3,7 @@ import type {
   LedgerEntry,
   MasterReviewArtifact,
   NotesArtifact,
-  SuggestionReviewArtifact,
+  ProposalReviewArtifact,
   TaskManifest
 } from '../schemas/artifacts'
 import type { CodeReviewRecord } from '../schemas/implementation'
@@ -24,7 +24,7 @@ export interface ActiveRequiredFinding {
 /**
  * Computes `ActiveRequiredFindings` (§3.3 item 1):
  * - Union of every `mustAdoptIdeas[]` item and every `BLOCKER` / `MAJOR` entry
- *   in `findings[]` across reviews of suggestions with `status === 'active'`;
+ *   in `findings[]` across reviews of proposals with `status === 'active'`;
  * - Plus every `BLOCKER` / `MAJOR` entry in `blockingIssues[]` from Master Plan
  *   reviews (`02-master-plan-review-YY.json`).
  * - Tracks `reopensFindingId` so a reopened finding cannot silently coast on an
@@ -32,28 +32,28 @@ export interface ActiveRequiredFinding {
  */
 export function computeActiveRequiredFindings(params: {
   manifest: TaskManifest
-  suggestionReviews: SuggestionReviewArtifact[]
+  proposalReviews: ProposalReviewArtifact[]
   masterReviews: MasterReviewArtifact[]
 }): {
   required: ActiveRequiredFinding[]
   reopenedFindingIds: Map<string, string>
 } {
-  const activeSuggestionIds = new Set(
-    params.manifest.suggestions.filter((s) => s.status === 'active').map((s) => s.id)
+  const activeProposalIds = new Set(
+    params.manifest.proposals.filter((s) => s.status === 'active').map((s) => s.id)
   )
 
   const map = new Map<string, ActiveRequiredFinding>()
   const reopenedFindingIds = new Map<string, string>()
 
-  for (const rev of params.suggestionReviews) {
-    if (!activeSuggestionIds.has(rev.targetSuggestionId)) {
+  for (const rev of params.proposalReviews) {
+    if (!activeProposalIds.has(rev.targetProposalId)) {
       continue
     }
 
     for (const idea of rev.mustAdoptIdeas) {
-      if (idea.sourceSuggestionId && !activeSuggestionIds.has(idea.sourceSuggestionId)) {
-        // Still allow if target suggestion is active unless explicitly tied only to an archived plan
-        if (idea.sourceSuggestionId !== rev.targetSuggestionId) {
+      if (idea.sourceProposalId && !activeProposalIds.has(idea.sourceProposalId)) {
+        // Still allow if target proposal is active unless explicitly tied only to an archived plan
+        if (idea.sourceProposalId !== rev.targetProposalId) {
           continue
         }
       }

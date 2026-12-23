@@ -347,7 +347,7 @@ export interface NextActionPlan {
  */
 export function deriveNextAction(
   state: EvaluatedTaskStateDto,
-  manifest?: { suggestions?: Array<{ blindnessViolated?: boolean; status?: string }> }
+  manifest?: { proposals?: Array<{ blindnessViolated?: boolean; status?: string }> }
 ): NextActionPlan {
   const secondaryChips: SecondaryGateChip[] = []
 
@@ -362,7 +362,7 @@ export function deriveNextAction(
   }
 
   const hasBlindnessWarning = Boolean(
-    manifest?.suggestions?.some((s) => s.status !== 'inactive' && s.blindnessViolated)
+    manifest?.proposals?.some((s) => s.status !== 'inactive' && s.blindnessViolated)
   )
   if (hasBlindnessWarning) {
     secondaryChips.push({
@@ -488,7 +488,7 @@ export function deriveNextAction(
         title: 'Start blind multi-agent planning',
         ctaLabel: 'Start planning',
         reason:
-          'Generate repository context, check for ambiguities, and launch independent blind plan suggestions with cross-reviews.',
+          'Generate repository context, check for ambiguities, and launch independent blind plan proposals with cross-reviews.',
         tone: 'neutral',
         secondaryChips
       }
@@ -498,7 +498,7 @@ export function deriveNextAction(
         action: 'synthesize-master',
         title: 'Synthesize verified Master Plan',
         ctaLabel: 'Synthesize master plan',
-        reason: `${state.activeSuggestionCount} plan suggestion(s) and ${state.suggestionReviewCount} review(s) are ready to merge into a verified master plan.`,
+        reason: `${state.activeProposalCount} plan proposal(s) and ${state.proposalReviewCount} review(s) are ready to merge into a verified master plan.`,
         tone: 'attention',
         secondaryChips
       }

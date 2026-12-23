@@ -101,15 +101,15 @@ export const NotesArtifactSchema = z.object({
 })
 export type NotesArtifact = z.infer<typeof NotesArtifactSchema>
 
-// ── 01-plan-suggestion-XX-review-YY.json ───────────────────────────────
+// ── 01-plan-proposal-XX-review-YY.json ───────────────────────────────
 
-export const SuggestionReviewArtifactSchema = z.object({
+export const ProposalReviewArtifactSchema = z.object({
   version: z.literal(1).default(1),
-  id: z.string().min(1), // e.g. S01-R01
+  id: z.string().min(1), // e.g. P01-R01
   createdAt: z.string(),
-  targetSuggestionId: z.string().min(1),
+  targetProposalId: z.string().min(1),
   targetSha256: z.string().min(1),
-  siblingSuggestionIds: z.array(z.string()).default([]),
+  siblingProposalIds: z.array(z.string()).default([]),
   briefSha256: z.string().min(1),
   reviewerAgentId: z.string().min(1),
   configuredModel: z.string().min(1),
@@ -125,7 +125,7 @@ export const SuggestionReviewArtifactSchema = z.object({
   mustAdoptIdeas: z.array(MustAdoptIdeaSchema).default([]),
   designForks: z.array(DesignForkSchema).default([])
 })
-export type SuggestionReviewArtifact = z.infer<typeof SuggestionReviewArtifactSchema>
+export type ProposalReviewArtifact = z.infer<typeof ProposalReviewArtifactSchema>
 
 // ── 02-ledger.json (Target-agnostic Phase 1 + Phase 3 seam #2) ─────────
 
@@ -149,7 +149,7 @@ export type LedgerResolution = z.infer<typeof LedgerResolutionSchema>
 
 export const LedgerEntrySchema = z.object({
   findingId: z.string().min(1),
-  sourceId: z.string().min(1), // e.g. S01-R01 or M-R01
+  sourceId: z.string().min(1), // e.g. P01-R01 or M-R01
   kind: z.enum([
     'finding',
     'must_adopt',
@@ -279,8 +279,8 @@ export type TaskGraphArtifact = z.infer<typeof TaskGraphArtifactSchema>
 
 // ── data/manifest.json (Pure artifact-and-hash registry — NO step cursor)
 
-export const SuggestionManifestRecordSchema = z.object({
-  id: z.string().min(1), // S01..SNN
+export const ProposalManifestRecordSchema = z.object({
+  id: z.string().min(1), // P01..PNN
   path: z.string().min(1),
   sha256: z.string().min(1),
   briefSha256: z.string().min(1),
@@ -297,14 +297,14 @@ export const SuggestionManifestRecordSchema = z.object({
   inputNoteIds: z.array(z.string()).default([]),
   basedOnIds: z.array(z.string()).default([])
 })
-export type SuggestionManifestRecord = z.infer<typeof SuggestionManifestRecordSchema>
+export type ProposalManifestRecord = z.infer<typeof ProposalManifestRecordSchema>
 
-export const SuggestionReviewManifestRecordSchema = z.object({
-  id: z.string().min(1), // S01-R01
+export const ProposalReviewManifestRecordSchema = z.object({
+  id: z.string().min(1), // P01-R01
   jsonPath: z.string().min(1),
   markdownPath: z.string().min(1),
   sha256: z.string().min(1),
-  targetSuggestionId: z.string().min(1),
+  targetProposalId: z.string().min(1),
   targetSha256: z.string().min(1),
   briefSha256: z.string().min(1),
   createdAt: z.string(),
@@ -313,7 +313,7 @@ export const SuggestionReviewManifestRecordSchema = z.object({
   sameFamilyWarning: z.boolean().optional(),
   rubric: z.string().min(1)
 })
-export type SuggestionReviewManifestRecord = z.infer<typeof SuggestionReviewManifestRecordSchema>
+export type ProposalReviewManifestRecord = z.infer<typeof ProposalReviewManifestRecordSchema>
 
 export const RevisionCauseSchema = z.object({
   passId: z.string().min(1),
@@ -422,8 +422,8 @@ export const TaskManifestSchema = z.object({
       briefSha256: z.string().min(1)
     })
     .optional(),
-  suggestions: z.array(SuggestionManifestRecordSchema).default([]),
-  suggestionReviews: z.array(SuggestionReviewManifestRecordSchema).default([]),
+  proposals: z.array(ProposalManifestRecordSchema).default([]),
+  proposalReviews: z.array(ProposalReviewManifestRecordSchema).default([]),
   masterPlan: MasterPlanManifestRecordSchema.optional(),
   masterReviews: z.array(MasterReviewManifestRecordSchema).default([]),
   approval: ApprovalRecordSchema.optional(),
@@ -452,8 +452,8 @@ export type TaskManifest = z.infer<typeof TaskManifestSchema>
 export const CommandKindSchema = z.enum([
   'plan',
   'clarify',
-  'suggest',
-  'review-suggestion',
+  'propose',
+  'review-proposal',
   'review-master',
   'master',
   'approve',

@@ -145,12 +145,12 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
     preset: 'plan-standard',
     planning: {
       clarify: { enabled: true, agent: 'claude-opus' },
-      suggestions: {
+      proposals: {
         agents: ['claude-opus', 'agy-gemini'],
         blind: true
       },
       crossReview: {
-        reviewsPerSuggestion: 1,
+        reviewsPerProposal: 1,
         policy: 'different-family',
         rubric: 'builtin:cross-review'
       },
@@ -178,12 +178,12 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
     agents: buildDefaultAgents('high'),
     planning: {
       clarify: { enabled: true, agent: 'claude-opus' },
-      suggestions: {
+      proposals: {
         agents: ['claude-opus', 'agy-gemini', 'opencode'],
         blind: true
       },
       crossReview: {
-        reviewsPerSuggestion: 'all-peers',
+        reviewsPerProposal: 'all-peers',
         policy: 'all-peers',
         rubric: 'builtin:cross-review'
       },
@@ -232,12 +232,12 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
     }),
     planning: {
       clarify: { enabled: true, agent: 'claude-opus' },
-      suggestions: {
+      proposals: {
         agents: ['claude-opus', 'agy-gemini', 'opencode'],
         blind: true
       },
       crossReview: {
-        reviewsPerSuggestion: 'all-peers',
+        reviewsPerProposal: 'all-peers',
         policy: 'all-peers',
         rubric: 'builtin:cross-review'
       },
@@ -277,12 +277,12 @@ export const BUILTIN_PRESETS: Record<PresetName, EffectiveSmartFlowsConfig> = {
     }),
     planning: {
       clarify: { enabled: false, agent: 'claude-opus' },
-      suggestions: {
+      proposals: {
         agents: ['claude-opus', 'agy-gemini'],
         blind: true
       },
       crossReview: {
-        reviewsPerSuggestion: 1,
+        reviewsPerProposal: 1,
         policy: 'different-family',
         rubric: 'builtin:cross-review'
       },
@@ -314,7 +314,7 @@ export function getPresetTemplate(preset: PresetName = 'plan-standard'): Effecti
  * Resolves user `smartflows.json` over its chosen preset template.
  *
  * Enforces §4.1 Unambiguous Slot Override Rule:
- * Any top-level slot specified under `planning` (`clarify`, `suggestions`,
+ * Any top-level slot specified under `planning` (`clarify`, `proposals`,
  * `crossReview`, `synthesis`, `masterReviewPasses`) replaces that preset slot
  * as a whole — arrays replace cleanly and are never implicitly merged.
  */
@@ -355,10 +355,10 @@ export function resolveEffectiveConfig(rawInput?: unknown): EffectiveSmartFlowsC
         raw.planning?.clarify !== undefined
           ? structuredClone(raw.planning.clarify)
           : preset.planning.clarify,
-      suggestions:
-        raw.planning?.suggestions !== undefined
-          ? structuredClone(raw.planning.suggestions)
-          : preset.planning.suggestions,
+      proposals:
+        raw.planning?.proposals !== undefined
+          ? structuredClone(raw.planning.proposals)
+          : preset.planning.proposals,
       crossReview:
         raw.planning?.crossReview !== undefined
           ? structuredClone(raw.planning.crossReview)
@@ -425,8 +425,8 @@ function validateAgentReferences(cfg: EffectiveSmartFlowsConfig): void {
   if (cfg.planning.clarify.enabled) {
     check(cfg.planning.clarify.agent, 'planning.clarify.agent')
   }
-  for (const a of cfg.planning.suggestions.agents) {
-    check(a, 'planning.suggestions.agents')
+  for (const a of cfg.planning.proposals.agents) {
+    check(a, 'planning.proposals.agents')
   }
   check(cfg.planning.synthesis.agent, 'planning.synthesis.agent')
   check(cfg.planning.synthesis.decomposerAgent, 'planning.synthesis.decomposerAgent')

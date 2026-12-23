@@ -60,7 +60,7 @@
           },
           "additionalProperties": false
         },
-        "suggestions": {
+        "proposals": {
           "type": "object",
           "required": ["agents", "blind"],
           "properties": {
@@ -75,9 +75,9 @@
         },
         "crossReview": {
           "type": "object",
-          "required": ["reviewsPerSuggestion", "policy", "rubric"],
+          "required": ["reviewsPerProposal", "policy", "rubric"],
           "properties": {
-            "reviewsPerSuggestion": {
+            "reviewsPerProposal": {
               "oneOf": [
                 { "type": "integer", "minimum": 0 },
                 { "const": "all-peers" }

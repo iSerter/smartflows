@@ -184,6 +184,17 @@ describe('gitPolicy commit core and worktree rebase detection', () => {
       'W0/check-01.json',
       'baseline/check-01.json'
     ]
+    for (const [rel, isIgnored] of [
+      ['01-plan-proposal-01.md', true],
+      ['01-plan-proposal-01-review-01.md', true],
+      ['data/01-plan-proposal-01-review-01.json', true],
+      ['02-master-plan.md', false]
+    ] as const) {
+      // `check-ignore` exits with 1 for a path that is not ignored.
+      const run = () => git(repoRoot, ['check-ignore', path.join(taskDir, rel)])
+      if (isIgnored) expect(run(), rel).toBeTruthy()
+      else expect(run, rel).toThrow()
+    }
     const root = path.join(taskDir, 'data/04-implementation')
     for (const rel of [...kept, ...ignored]) {
       fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true })

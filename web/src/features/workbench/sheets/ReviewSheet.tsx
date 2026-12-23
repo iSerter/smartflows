@@ -33,8 +33,8 @@ export function ReviewSheet({
 
   useEffect(() => {
     if (!open) return
-    const firstSug = manifest.suggestions.find((s: any) => s.status === 'active')?.id
-    const defaultTarget = state.masterPlanState.exists ? 'master' : (firstSug ?? 'S01')
+    const firstProposal = manifest.proposals.find((s: any) => s.status === 'active')?.id
+    const defaultTarget = state.masterPlanState.exists ? 'master' : (firstProposal ?? 'P01')
     setTarget(defaultTarget)
     setRubric(
       state.masterPlanState.exists ? 'builtin:plan-sufficiency' : 'builtin:cross-review'
@@ -65,7 +65,7 @@ export function ReviewSheet({
       onOpenChange={onOpenChange}
       size="md"
       title="Add Review & Rubric"
-      description="Run a read-only targeted review against the Master Plan or any plan suggestion."
+      description="Run a read-only targeted review against the Master Plan or any plan proposal."
       footer={
         <>
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
@@ -103,7 +103,7 @@ export function ReviewSheet({
               {state.masterPlanState.exists && (
                 <option value="master">master (02-master-plan.md)</option>
               )}
-              {manifest.suggestions.map((s: any) => (
+              {manifest.proposals.map((s: any) => (
                 <option key={s.id} value={s.id}>
                   {s.id} ({s.path} · by {s.agentId})
                 </option>

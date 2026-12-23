@@ -21,9 +21,9 @@ function makeState(overrides: Partial<EvaluatedTaskStateDto> = {}): EvaluatedTas
     briefChangedSinceManifest: false,
     staleArtifactIds: [],
     hasStaleArtifacts: false,
-    activeSuggestionCount: 0,
-    inactiveSuggestionCount: 0,
-    suggestionReviewCount: 0,
+    activeProposalCount: 0,
+    inactiveProposalCount: 0,
+    proposalReviewCount: 0,
     unansweredClarificationsCount: 0,
     inFlightRuns: [],
     conflict: null,
@@ -177,13 +177,13 @@ describe('taskPresentation & deriveNextAction', () => {
   })
 
   it('handles master/no-master, APPROVED canSplit, and stale-brief chip overlay', () => {
-    const noMaster = deriveNextAction(makeState({ badge: 'WORKBENCH_READY', activeSuggestionCount: 2 }))
+    const noMaster = deriveNextAction(makeState({ badge: 'WORKBENCH_READY', activeProposalCount: 2 }))
     expect(noMaster.action).toBe('synthesize-master')
 
     const verifiedWithStale = deriveNextAction(
       makeState({
         badge: 'MASTER_VERIFIED',
-        staleArtifactIds: ['S01'],
+        staleArtifactIds: ['P01'],
         requiresStaleBriefAckForApprove: true
       })
     )
@@ -299,7 +299,7 @@ describe('taskPresentation & deriveNextAction', () => {
     }
     expect(
       deriveNextAction(
-        makeState({ badge: 'RUNNING', inFlightRuns: [{ runId: 'r1', command: 'suggest' }] })
+        makeState({ badge: 'RUNNING', inFlightRuns: [{ runId: 'r1', command: 'propose' }] })
       ).title
     ).toContain('1 agent run')
     expect(

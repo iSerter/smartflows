@@ -10,8 +10,8 @@ export interface DocCatalogItem {
   subtitle?: string
   content: string
   editableKind?: 'brief' | 'master'
-  suggestionId?: string
-  suggestionStatus?: 'active' | 'inactive'
+  proposalId?: string
+  proposalStatus?: 'active' | 'inactive'
   agentId?: string
   family?: string
   blindnessViolated?: boolean
@@ -118,17 +118,17 @@ export function buildDocCatalog(detail: FullTaskDetail): DocCatalog {
   // Plans (active & archived subgroups)
   const activePlans: DocCatalogItem[] = []
   const archivedPlans: DocCatalogItem[] = []
-  for (const s of detail.documents.suggestions) {
+  for (const s of detail.documents.proposals) {
     const isArchived = s.status === 'inactive'
     const item: DocCatalogItem = {
-      key: `sug:${s.id}`,
+      key: `prop:${s.id}`,
       group: isArchived ? 'archived' : 'plans',
       shortLabel: s.id,
       label: `${s.id} · ${s.agentId}`,
       subtitle: s.path,
       content: s.markdown,
-      suggestionId: s.id,
-      suggestionStatus: s.status,
+      proposalId: s.id,
+      proposalStatus: s.status,
       agentId: s.agentId,
       family: s.family,
       blindnessViolated: Boolean(s.blindnessViolated)
@@ -162,17 +162,17 @@ export function buildDocCatalog(detail: FullTaskDetail): DocCatalog {
     })
   }
 
-  for (const sr of detail.documents.suggestionReviews) {
-    pushReview(sr.targetSuggestionId, {
-      key: `srev:${sr.id}`,
+  for (const sr of detail.documents.proposalReviews) {
+    pushReview(sr.targetProposalId, {
+      key: `prev:${sr.id}`,
       group: 'reviews',
       shortLabel: sr.id,
-      label: `${sr.id} · Review of ${sr.targetSuggestionId}`,
+      label: `${sr.id} · Review of ${sr.targetProposalId}`,
       subtitle: `${sr.reviewerAgentId} · ${sr.rubric}`,
       content: sr.markdown,
       agentId: sr.reviewerAgentId,
       family: sr.family,
-      targetId: sr.targetSuggestionId
+      targetId: sr.targetProposalId
     })
   }
 
@@ -255,7 +255,7 @@ export function buildDocCatalog(detail: FullTaskDetail): DocCatalog {
 
   if (activePlans.length >= 2) {
     quickCompares.push({
-      id: 's01-vs-s02',
+      id: 'p01-vs-p02',
       label: `${activePlans[0]!.shortLabel} vs ${activePlans[1]!.shortLabel}`,
       leftKey: activePlans[0]!.key,
       rightKey: activePlans[1]!.key,

@@ -44,7 +44,7 @@ describe('commitTaskArtifacts', () => {
     t.plain(['add', '.gitignore'])
     t.plain(['commit', '-qm', 'tracked runtime file'])
     t.write('debug.log', 'x')
-    t.write('01-plan-suggestion-a.md', 'x')
+    t.write('01-plan-proposal-a.md', 'x')
     const config = resolveEffectiveConfig({ version: 1, git: { ignoreIntermediateArtifacts: true } })
     expect(await t.commit({ config })).toMatchObject({ ok: true, committed: true })
     expect(sh(['ls-tree', '-r', '--name-only', BRANCH, 'tasks/']).split('\n')).toEqual([

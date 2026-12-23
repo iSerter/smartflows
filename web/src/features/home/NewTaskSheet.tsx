@@ -24,7 +24,7 @@ export function NewTaskSheet({
   onCreated: (slug: string, launched: boolean) => void
 }) {
   const defaultPlanners: string[] = useMemo(
-    () => config?.planning?.suggestions?.agents ?? ['claude-opus', 'agy-gemini'],
+    () => config?.planning?.proposals?.agents ?? ['claude-opus', 'agy-gemini'],
     [config]
   )
   const allAgentIds = useMemo(() => Object.keys(config?.agents ?? {}), [config])
@@ -60,8 +60,8 @@ export function NewTaskSheet({
     const revPerPlan =
       preset === 'plan-deep'
         ? Math.max(1, n - 1)
-        : typeof config?.planning?.crossReview?.reviewsPerSuggestion === 'number'
-          ? config.planning.crossReview.reviewsPerSuggestion
+        : typeof config?.planning?.crossReview?.reviewsPerProposal === 'number'
+          ? config.planning.crossReview.reviewsPerProposal
           : 1
     const total = clarifyRun + n + n * revPerPlan
     const threshold = config?.safety?.confirmBatchAboveRuns ?? 10

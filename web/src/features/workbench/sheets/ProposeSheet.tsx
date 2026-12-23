@@ -4,7 +4,7 @@ import { familyColorClass } from '../../../lib/format'
 import { Button, Sheet, Switch } from '../../../ui'
 import { BatchPreviewBox, useActionPreview } from './BatchPreviewBox'
 
-export function SuggestSheet({
+export function ProposeSheet({
   open,
   onOpenChange,
   slug,
@@ -22,7 +22,7 @@ export function SuggestSheet({
   onLaunch: (payload: Record<string, unknown>) => Promise<void>
 }) {
   const allAgentIds = Object.keys(config?.agents ?? {})
-  const defaultAgents: string[] = config?.planning?.suggestions?.agents ?? []
+  const defaultAgents: string[] = config?.planning?.proposals?.agents ?? []
 
   const [selectedAgents, setSelectedAgents] = useState<string[]>(defaultAgents)
   const [blind, setBlind] = useState(false)
@@ -38,16 +38,16 @@ export function SuggestSheet({
   }, [open, slug])
 
   const revPerPlan =
-    config?.planning?.crossReview?.reviewsPerSuggestion === 'all-peers'
+    config?.planning?.crossReview?.reviewsPerProposal === 'all-peers'
       ? Math.max(1, selectedAgents.length - 1)
-      : Number(config?.planning?.crossReview?.reviewsPerSuggestion ?? 1)
+      : Number(config?.planning?.crossReview?.reviewsPerProposal ?? 1)
   const estimate = selectedAgents.length + (autoReview ? selectedAgents.length * revPerPlan : 0)
 
   const prev = useActionPreview({
     enabled: open && selectedAgents.length > 0,
     slug,
     projectId,
-    action: 'suggest',
+    action: 'propose',
     agents: selectedAgents,
     autoReview,
     clientEstimateRuns: estimate,
@@ -64,7 +64,7 @@ export function SuggestSheet({
       open={open}
       onOpenChange={onOpenChange}
       size="md"
-      title="New Plan Suggestion(s)"
+      title="New Plan Proposal(s)"
       description="Request additional plan proposals from any configured subscription CLI agent."
       footer={
         <>
@@ -87,7 +87,7 @@ export function SuggestSheet({
               })
             }
           >
-            {busy ? 'Launching…' : 'Launch suggestions'}
+            {busy ? 'Launching…' : 'Launch proposals'}
           </Button>
         </>
       }
@@ -125,7 +125,7 @@ export function SuggestSheet({
             <div>
               <div className="font-medium text-fg">Fresh blind snapshot</div>
               <div className="text-[11px] text-fg-muted">
-                Hide prior suggestions, reviews, and unscoped notes.
+                Hide prior proposals, reviews, and unscoped notes.
               </div>
             </div>
             <Switch checked={blind} onCheckedChange={setBlind} ariaLabel="Blind snapshot" />
@@ -135,7 +135,7 @@ export function SuggestSheet({
             <div>
               <div className="font-medium text-fg">Auto cross-review</div>
               <div className="text-[11px] text-fg-muted">
-                Automatically pair cross-family reviewers for each new suggestion.
+                Automatically pair cross-family reviewers for each new proposal.
               </div>
             </div>
             <Switch
@@ -147,11 +147,11 @@ export function SuggestSheet({
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor="suggest-notes" className="block text-xs font-medium text-fg">
+          <label htmlFor="propose-notes" className="block text-xs font-medium text-fg">
             Optional focus notes
           </label>
           <textarea
-            id="suggest-notes"
+            id="propose-notes"
             rows={3}
             placeholder="Leave blank to run without extra notes…"
             value={notes}

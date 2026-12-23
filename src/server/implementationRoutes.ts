@@ -120,7 +120,7 @@ export const PreviewRequestSchema = ScopeSchema.extend({
   /** The browser sends its parameters as they are, and the slug is one of them. */
   slug: z.string().optional(),
   projectId: z.string().optional(),
-  action: z.enum(['plan', 'suggest', 'review', 'master', 'split', 'implement', 'check']),
+  action: z.enum(['plan', 'propose', 'review', 'master', 'split', 'implement', 'check']),
   preset: PresetNameSchema.optional(),
   agents: z.array(z.string()).optional(),
   reviewsPerPlan: z.union([z.number().int().min(0), z.literal('all-peers')]).optional(),

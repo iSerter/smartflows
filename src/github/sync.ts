@@ -149,8 +149,8 @@ function isNonFastForwardError(stderr: string): boolean {
 export function computeSyncFingerprint(
   status: {
     manifest: {
-      suggestions: Array<{ id: string; status?: string; sha256?: string }>
-      suggestionReviews: Array<{ id: string; sha256?: string }>
+      proposals: Array<{ id: string; status?: string; sha256?: string }>
+      proposalReviews: Array<{ id: string; sha256?: string }>
       masterReviews: Array<{ id: string; sha256?: string }>
     }
     state: {
@@ -165,14 +165,14 @@ export function computeSyncFingerprint(
   const clarSha = sha256FileIfExists(path.join(taskDir, 'data', '00-clarifications.json')) ?? ''
   const masterSha = sha256FileIfExists(path.join(taskDir, '02-master-plan.md')) ?? ''
 
-  const activeSuggestionIds = status.manifest.suggestions
+  const activeProposalIds = status.manifest.proposals
     .filter((s) => s.status !== 'inactive')
     .map((s) => `${s.id}:${s.sha256 ?? ''}`)
     .sort()
     .join(',')
 
   const reviewIds = [
-    ...status.manifest.suggestionReviews.map((r) => `sr:${r.id}:${r.sha256 ?? ''}`),
+    ...status.manifest.proposalReviews.map((r) => `sr:${r.id}:${r.sha256 ?? ''}`),
     ...status.manifest.masterReviews.map((r) => `mr:${r.id}:${r.sha256 ?? ''}`)
   ]
     .sort()
@@ -183,7 +183,7 @@ export function computeSyncFingerprint(
     briefSha,
     clarSha,
     String(status.state.unansweredClarificationsCount),
-    activeSuggestionIds,
+    activeProposalIds,
     reviewIds,
     masterSha,
     // Nothing is added before the first run, so tasks synced by older versions do not re-post.
@@ -239,7 +239,7 @@ function badgeReasonText(
     case 'NEEDS_CLARIFICATION':
       return 'Planning paused on clarifying questions. Answer them in the Workbench to continue.'
     case 'WORKBENCH_READY':
-      return 'Blind plan suggestions and cross-reviews are ready in the Workbench.'
+      return 'Blind plan proposals and cross-reviews are ready in the Workbench.'
     case 'CONFLICT':
       return 'A concurrent edit conflict on 02-master-plan.md needs resolution in the Workbench.'
     case 'MASTER_VERIFIED':

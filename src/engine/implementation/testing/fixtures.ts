@@ -68,7 +68,7 @@ export function writeSplitTask(taskDir: string, tasks: TaskNode[], plan = planMa
   }
   const graphSha256 = writeJsonAtomic(path.join(taskDir, 'data/03-task-graph.json'), graph)
   put('data/00-context.json', '{}', taskDir)
-  put('01-suggestions/S01.md', plan, taskDir)
+  put('01-proposals/P01.md', plan, taskDir)
   writeJsonAtomic(path.join(taskDir, 'data/manifest.json'), {
     version: 1,
     slug: SLUG,
@@ -76,10 +76,10 @@ export function writeSplitTask(taskDir: string, tasks: TaskNode[], plan = planMa
     updatedAt: now,
     preset: 'full-factory',
     brief: { path: '00-task-brief.md', sha256: briefSha256 },
-    suggestions: [
+    proposals: [
       {
-        id: 'S01',
-        path: '01-suggestions/S01.md',
+        id: 'P01',
+        path: '01-proposals/P01.md',
         sha256: masterSha256,
         briefSha256,
         createdAt: now,

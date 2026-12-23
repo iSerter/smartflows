@@ -108,7 +108,7 @@ function configuredBuilderIds(config: EffectiveSmartFlowsConfig): string[] {
 /** Agents that must be callable. Builders count only when implementation is enabled. */
 export function requiredAgentIds(config: EffectiveSmartFlowsConfig): Set<string> {
   return new Set([
-    ...config.planning.suggestions.agents,
+    ...config.planning.proposals.agents,
     config.planning.synthesis.agent,
     ...(config.planning.clarify.enabled ? [config.planning.clarify.agent] : []),
     ...(config.implementation.enabled ? configuredBuilderIds(config) : [])
