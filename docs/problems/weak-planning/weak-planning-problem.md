@@ -1,9 +1,11 @@
 
-## Problem of AI agents creating weak plans (or worse: incorrect plans)
+## Problem of AI agents creating weak/incorrect plans
+AI agents sometimes miss significant points when they prepare implementation plans.
 Some tasks need air-tight planning before AI agents invest too much in the wrong direction.
-AI agents miss significant points when they prepare implementation plans.
 I sometimes have different AI models write multiple plans and have them review each others work.
-A fine example of how they miss things and compliment each other are documented as screenshots: `docs/problems/weak-planning/gemini-review-example.png`, `docs/problems/weak-planning/opus-review-example.png`.
+A fine example of how they miss things and compliment each other are documented as screenshots: 
+
+![Two cross-reviews of the same feature. Top: Gemini lists five ideas from Opus's plan that it missed. Bottom: Opus lists seven ideas from Gemini's plan that it missed.](./cross-review-collage.png)
 
 ## Potential Solution
 I think that we can have multiple AI agents work on the same problem in one folder until a sufficient plan is written.

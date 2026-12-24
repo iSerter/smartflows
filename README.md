@@ -2,6 +2,23 @@
 
 Local-first, subscription-native multi-agent planning & software factory built in TypeScript. SmartFlows orchestrates **2 to 4+ coding-agent CLIs** (`claude`, `agy`, `codex`, `opencode`) strictly over your existing vendor subscriptions—never raw AI API keys.
 
+## Why SmartFlows?
+
+A single AI agent often misses important points when it writes a plan, and you may only find out after it has built the wrong thing. Below, Gemini and Opus planned the same feature separately, then reviewed each other's plan. Each one found good ideas it had missed:
+
+![Two cross-reviews of the same feature. Top: Gemini lists five ideas from Opus's plan that it missed. Bottom: Opus lists seven ideas from Gemini's plan that it missed.](./docs/problems/weak-planning/cross-review-collage.png)
+
+SmartFlows automates this process, so you don't have to prompt each step by hand:
+
+1. **Blind proposals:** agents from different vendors plan the same brief without seeing each other's work.
+2. **Cross-reviews:** a different agent, from another vendor whenever possible, checks each plan for gaps and mistakes.
+3. **One master plan:** the best ideas are merged, and a findings ledger checks that every required finding was either adopted or rejected with a reason.
+4. **Your approval:** nothing is built until you approve the plan.
+
+Here is a verified master plan in the Web UI, ready to approve and split into subtasks:
+
+![The SmartFlows Web UI showing a master plan marked "Ready to approve", with its progress steps, an "Approve & split" button, and a checklist of 7 out of 7 required sections.](./assets/demo/smartflows-example-task.png)
+
 ## Install & Global Setup
 
 ```bash
