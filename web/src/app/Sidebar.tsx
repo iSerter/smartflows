@@ -18,6 +18,7 @@ export function Sidebar({
   activeKind,
   activeSlug,
   tasks,
+  tasksKnown,
   projectUnavailable,
   onSelectHome,
   onSelectTask,
@@ -29,6 +30,8 @@ export function Sidebar({
   activeKind: 'home' | 'task' | 'runs' | 'settings'
   activeSlug: string | null
   tasks: TaskSummaryItem[]
+  /** False when the list failed to load or leaves out unreadable tasks. */
+  tasksKnown: boolean
   projectUnavailable: boolean
   onSelectHome: () => void
   onSelectTask: (slug: string) => void
@@ -211,7 +214,7 @@ export function Sidebar({
               </div>
             )}
 
-            {tasks.length === 0 && !collapsed && (
+            {tasks.length === 0 && tasksKnown && !collapsed && (
               <div className="px-3 py-4 text-sm text-fg-muted">
                 No tasks in this repository yet.
               </div>

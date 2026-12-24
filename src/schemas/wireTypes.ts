@@ -230,6 +230,12 @@ export interface TaskOriginWire {
   syncError?: string
 }
 
+/** A task whose files this version cannot read. */
+export interface UnreadableTaskWire {
+  slug: string
+  error: string
+}
+
 export type GithubPollerStateWire =
   | 'disabled'
   | 'standby'

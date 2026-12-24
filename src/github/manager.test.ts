@@ -272,6 +272,29 @@ describe('GithubPollerManager', () => {
     await Promise.all([mgr1.stopAll(), mgr2.stopAll()])
   })
 
+  it('reconcileAll() goes on after a project with an invalid config', async () => {
+    const broken = path.join(tmpDir, 'broken')
+    fs.mkdirSync(broken)
+    fs.writeFileSync(path.join(broken, 'smartflows.json'), '{"version":1,"unknownKey":1}')
+    const mgr = new GithubPollerManager({
+      homeDir,
+      getEngineForProject: () => {
+        throw new Error('not needed')
+      },
+      listProjects: () => [
+        { id: 'broken', path: broken },
+        { id: 'good', path: primary }
+      ],
+      workbenchDefaultBaseUrl: () => 'http://127.0.0.1:4317'
+    })
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const reconcile = vi.spyOn(mgr, 'reconcileProject')
+    await mgr.reconcileAll()
+    expect(reconcile.mock.calls.map(([id]) => id)).toEqual(['broken', 'good'])
+    expect(errors).toHaveBeenCalledOnce()
+    errors.mockRestore()
+  })
+
   it('stopAll() aborts mid-tick within 1s and leaves state file valid JSON', async () => {
     const projectId = computeRepoId(primary)
     saveProjectConfig(primary, {

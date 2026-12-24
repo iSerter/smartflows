@@ -67,6 +67,8 @@ export function SettingsView({
   const [rawDraft, setRawDraft] = useState<RawConfigObject>({ version: 1, preset: 'plan-standard' })
   const [rawJsonText, setRawJsonText] = useState('')
   const [saving, setSaving] = useState(false)
+  /** Until the file was read, the draft is a placeholder that must never be saved over it. */
+  const [configLoaded, setConfigLoaded] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
   const [serverIssues, setServerIssues] = useState<ConfigValidationIssue[]>([])
 
@@ -76,6 +78,7 @@ export function SettingsView({
     abortRef.current?.abort()
     const ac = new AbortController()
     abortRef.current = ac
+    setConfigLoaded(false)
     try {
       const [cfgRes, preRes] = await Promise.all([
         fetchConfig(projectId, ac.signal),
@@ -88,6 +91,7 @@ export function SettingsView({
       setRawDraft(cfgRes.raw)
       setRawJsonText(pretty)
       setSavedJson(pretty)
+      setConfigLoaded(true)
       setServerError(null)
       setServerIssues([])
     } catch (err: any) {
@@ -168,7 +172,7 @@ export function SettingsView({
   }
 
   const handleSave = async () => {
-    if (!jsonValidation.ok || !jsonValidation.value) return
+    if (!configLoaded || !jsonValidation.ok || !jsonValidation.value) return
     setSaving(true)
     setServerError(null)
     setServerIssues([])
@@ -225,7 +229,7 @@ export function SettingsView({
           <select
             aria-label="Project preset"
             value={rawDraft.preset ?? 'plan-standard'}
-            disabled={activeTab === 'json' && !jsonValidation.ok}
+            disabled={!configLoaded || (activeTab === 'json' && !jsonValidation.ok)}
             onChange={(e) =>
               handleVisualChange(updateRawPreset(rawDraft, e.target.value))
             }
@@ -247,7 +251,7 @@ export function SettingsView({
           <Button
             variant="primary"
             size="sm"
-            disabled={saving || !jsonValidation.ok || !dirty}
+            disabled={saving || !configLoaded || !jsonValidation.ok || !dirty}
             onClick={() => void handleSave()}
           >
             <Save className="h-3.5 w-3.5" />
@@ -262,6 +266,14 @@ export function SettingsView({
           className="rounded-xl border border-danger-border/40 bg-danger-bg px-4 py-3 text-xs text-danger-fg whitespace-pre-wrap"
         >
           {serverError}
+          {!configLoaded && (
+            <div className="mt-2 flex flex-wrap items-center gap-3">
+              <span>Correct smartflows.json in an editor, then reload. Editing here is off until it can be read.</span>
+              <Button variant="secondary" size="sm" onClick={() => void loadConfigAndPresets()}>
+                Reload
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
@@ -296,7 +308,7 @@ export function SettingsView({
       </div>
 
       {/* Tab Content */}
-      <div>
+      <fieldset disabled={!configLoaded && activeTab !== 'doctor'} className="m-0 min-w-0 border-0 p-0">
         {activeTab === 'doctor' && (
           <DoctorTab
             doctor={doctor}
@@ -368,7 +380,7 @@ export function SettingsView({
             }}
           />
         )}
-      </div>
+      </fieldset>
     </div>
   )
 }

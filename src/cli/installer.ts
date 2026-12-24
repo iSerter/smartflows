@@ -154,10 +154,10 @@ export function runProjectInit(opts: ProjectInitOptions): {
   registeredProjectPath: string
 } {
   const repoRoot = path.resolve(opts.repoRoot)
-  const existing = loadProjectConfig(repoRoot)
   let createdConfig = false
 
-  if (!existing.existsOnDisk || opts.overwrite) {
+  // `--overwrite` must also replace a config that cannot be parsed
+  if (opts.overwrite || !loadProjectConfig(repoRoot).existsOnDisk) {
     const rawConfig: Record<string, unknown> = {
       $schema: './schemas/smartflows.schema.json',
       version: 1,

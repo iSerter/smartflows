@@ -6,7 +6,8 @@ import {
   fetchProjects,
   fetchTasks,
   type ProjectEntry,
-  type TaskSummaryItem
+  type TaskSummaryItem,
+  type UnreadableTaskWire
 } from '../api'
 import { sortAlerts, summarizeAlerts } from '../model/alertsModel'
 
@@ -15,6 +16,7 @@ export interface ProjectDataState {
   defaultProjectId: string
   projectsLoaded: boolean
   tasks: TaskSummaryItem[]
+  unreadableTasks: UnreadableTaskWire[]
   config: any | null
   rawConfig: any | null
   alerts: DoctorAlert[]
@@ -31,6 +33,7 @@ export function useProjectData(authReady: boolean, activeProjectId: string) {
   const [projectsLoaded, setProjectsLoaded] = useState(false)
 
   const [tasks, setTasks] = useState<TaskSummaryItem[]>([])
+  const [unreadableTasks, setUnreadableTasks] = useState<UnreadableTaskWire[]>([])
   const [config, setConfig] = useState<any | null>(null)
   const [rawConfig, setRawConfig] = useState<any | null>(null)
   const [alerts, setAlerts] = useState<DoctorAlert[]>([])
@@ -85,6 +88,7 @@ export function useProjectData(authReady: boolean, activeProjectId: string) {
         if (ac.signal.aborted || seq !== seqRef.current) return
         committedProjectRef.current = projectId
         setTasks(tasksRes.tasks)
+        setUnreadableTasks(tasksRes.unreadable)
         setConfig(cfgRes.effective)
         setRawConfig(cfgRes.raw)
         setAlerts(nextAlerts)
@@ -137,6 +141,7 @@ export function useProjectData(authReady: boolean, activeProjectId: string) {
     defaultProjectId,
     projectsLoaded,
     tasks,
+    unreadableTasks,
     config,
     rawConfig,
     alerts,

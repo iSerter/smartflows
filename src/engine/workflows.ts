@@ -40,7 +40,8 @@ import {
   type TaskWorktreeIndex
 } from '../github/types'
 import type { AgentConfig, EffectiveSmartFlowsConfig, PresetName } from '../schemas/config'
-import type { TaskOriginWire } from '../schemas/wireTypes'
+import type { TaskOriginWire, UnreadableTaskWire } from '../schemas/wireTypes'
+import { describeReadError } from '../schemas/zodIssues'
 import {
   AMEND_SPLIT_OUTPUT_JSON_SCHEMA,
   CLARIFY_OUTPUT_JSON_SCHEMA,
@@ -562,6 +563,26 @@ export class SmartFlowsEngine {
     }
 
     return [...slugs].sort()
+  }
+
+  /** Status of every task. A task whose files cannot be read is reported and does not hide the others. */
+  async listTaskStatuses() {
+    const statuses: Array<{ slug: string } & Awaited<ReturnType<SmartFlowsEngine['getTaskStatus']>>> = []
+    const unreadable: UnreadableTaskWire[] = []
+    const results = await Promise.all(
+      this.listTaskSlugs().map(async (slug) => {
+        try {
+          return { slug, status: await this.getTaskStatus(slug) }
+        } catch (err) {
+          return { slug, error: describeReadError(err) }
+        }
+      })
+    )
+    for (const r of results) {
+      if (r.status) statuses.push({ slug: r.slug, ...r.status })
+      else unreadable.push({ slug: r.slug, error: r.error })
+    }
+    return { statuses, unreadable }
   }
 
   async getTaskStatus(slug: string): Promise<{

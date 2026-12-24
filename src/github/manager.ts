@@ -371,7 +371,11 @@ export class GithubPollerManager {
 
   async reconcileAll(): Promise<void> {
     for (const proj of this.opts.listProjects()) {
-      await this.reconcileProject(proj.id)
+      try {
+        await this.reconcileProject(proj.id)
+      } catch (err) {
+        console.error(`GitHub automation of ${proj.path} could not start:`, err instanceof Error ? err.message : err)
+      }
     }
   }
 

@@ -860,19 +860,21 @@ export async function runCli(argv = process.argv): Promise<void> {
         return
       }
 
-      const slugs = engine.listTaskSlugs()
-      const items = await Promise.all(slugs.map((s) => engine.getTaskStatus(s)))
+      const { statuses: items, unreadable } = await engine.listTaskStatuses()
       if (opts.json) {
         console.log(
           JSON.stringify(
-            items.map((x) => ({ slug: x.state.slug, badge: x.state.badge, state: x.state })),
+            [
+              ...items.map((x) => ({ slug: x.state.slug, badge: x.state.badge, state: x.state })),
+              ...unreadable
+            ],
             null,
             2
           )
         )
         return
       }
-      if (items.length === 0) {
+      if (items.length === 0 && unreadable.length === 0) {
         console.log('No tasks found.')
         return
       }
@@ -880,6 +882,9 @@ export async function runCli(argv = process.argv): Promise<void> {
         console.log(
           `${state.slug.padEnd(26)} [${state.badge}] — proposals=${state.activeProposalCount}, inFlight=${state.inFlightRuns.length}${state.implementation?.started ? `, landed=${state.implementation.landedSubtaskIds.length}/${state.implementation.subtasks.length}` : ''}`
         )
+      }
+      for (const { slug, error } of unreadable) {
+        console.log(`${slug.padEnd(26)} [UNREADABLE] — ${error}`)
       }
     })
 

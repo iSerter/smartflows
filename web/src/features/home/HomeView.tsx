@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import React from 'react'
 import type { DoctorAlert } from '../../../../src/schemas/wireTypes'
-import type { ProjectEntry, TaskSummaryItem } from '../../api'
+import type { ProjectEntry, TaskSummaryItem, UnreadableTaskWire } from '../../api'
 import { formatRelativeTime } from '../../lib/format'
 import {
   alertPresentation,
@@ -44,6 +44,7 @@ import {
 export function HomeView({
   project,
   tasks,
+  unreadableTasks = [],
   alerts = [],
   onRefreshAlerts,
   onOpenTask,
@@ -55,6 +56,7 @@ export function HomeView({
 }: {
   project: ProjectEntry | undefined
   tasks: TaskSummaryItem[]
+  unreadableTasks?: UnreadableTaskWire[]
   alerts?: DoctorAlert[]
   onRefreshAlerts?: () => void
   onOpenTask: (slug: string) => void
@@ -284,6 +286,22 @@ export function HomeView({
           onRevise={() => onOpenTask(item.slug)}
         />
       ))}
+
+      {unreadableTasks.length > 0 && (
+        <section className="space-y-4" aria-label="Unreadable tasks">
+          <h2 className="text-sm font-semibold text-fg-secondary">
+            Cannot be opened ({unreadableTasks.length})
+          </h2>
+          <ul className="overflow-hidden rounded-2xl border border-hairline bg-surface shadow-sf-sm divide-y divide-hairline">
+            {unreadableTasks.map(({ slug, error }) => (
+              <li key={slug} className="space-y-1 px-5 py-4">
+                <p className="text-base font-semibold tracking-tight text-fg">{slug}</p>
+                <p className="text-sm text-fg-secondary break-words">{error}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {/* Empty state */}
       {tasks.length === 0 ? (

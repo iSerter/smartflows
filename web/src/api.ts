@@ -5,7 +5,8 @@ import type {
   ImplementationStateWire,
   LiveRunSummaryWire,
   TaskLifecycleBadge,
-  TaskOriginWire
+  TaskOriginWire,
+  UnreadableTaskWire
 } from '../../src/schemas/wireTypes'
 import { runBootstrapSession } from './lib/bootstrap'
 
@@ -86,6 +87,8 @@ export interface TaskSummaryItem {
   state: EvaluatedTaskStateDto
   origin?: TaskOriginWire
 }
+
+export type { UnreadableTaskWire }
 
 export interface FullTaskDetail {
   projectId: string
@@ -330,7 +333,7 @@ export async function removeProject(id: string): Promise<{ removed: boolean }> {
 export async function fetchTasks(
   projectId?: string,
   signal?: AbortSignal
-): Promise<{ projectId: string; tasks: TaskSummaryItem[] }> {
+): Promise<{ projectId: string; tasks: TaskSummaryItem[]; unreadable: UnreadableTaskWire[] }> {
   const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
   return apiFetch(`/api/tasks${qs}`, { signal })
 }

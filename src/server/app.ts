@@ -283,9 +283,14 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         pruneOrphanedSnapshots(wtEntry.worktreeDir, effectiveWorkRoot)
       }
     }
-    const { engine } = getEngineForProject(proj.id)
-    for (const slug of engine.listTaskSlugs()) {
-      void reapStaleInFlightRuns(engine.getTaskDir(slug)).catch(() => {})
+    // One project with an invalid config must not keep the server from starting for the others
+    try {
+      const { engine } = getEngineForProject(proj.id)
+      for (const slug of engine.listTaskSlugs()) {
+        void reapStaleInFlightRuns(engine.getTaskDir(slug)).catch(() => {})
+      }
+    } catch (err) {
+      console.error(`Project ${proj.path} was skipped at startup:`, err instanceof Error ? err.message : err)
     }
   }
 
@@ -473,14 +478,14 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   app.get('/api/tasks', async (c) => {
     try {
       const { engine, projectId } = getEngineForProject(c.req.query('projectId'))
-      const slugs = engine.listTaskSlugs()
-      const tasks = await Promise.all(
-        slugs.map(async (slug) => {
-          const { manifest, state, origin } = await engine.getTaskStatus(slug)
-          return { slug, manifest, state, ...(origin ? { origin } : {}) }
-        })
-      )
-      return c.json({ ok: true, projectId, tasks })
+      const { statuses, unreadable } = await engine.listTaskStatuses()
+      const tasks = statuses.map(({ slug, manifest, state, origin }) => ({
+        slug,
+        manifest,
+        state,
+        ...(origin ? { origin } : {})
+      }))
+      return c.json({ ok: true, projectId, tasks, unreadable })
     } catch (err: any) {
       return c.json({ ok: false, error: err?.message ?? String(err) }, 500)
     }

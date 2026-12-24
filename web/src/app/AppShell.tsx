@@ -287,6 +287,7 @@ export function AppShell() {
       activeKind={routeKind}
       activeSlug={openTaskSlug}
       tasks={projectData.tasks}
+      tasksKnown={!projectData.error && projectData.unreadableTasks.length === 0}
       projectUnavailable={projectData.projectUnavailable}
       onSelectHome={() => {
         setMobileSidebarOpen(false)
@@ -383,6 +384,7 @@ export function AppShell() {
                       <HomeView
                         project={activeProject}
                         tasks={projectData.tasks}
+                        unreadableTasks={projectData.unreadableTasks}
                         alerts={projectData.alerts}
                         onRefreshAlerts={() => {
                           if (activeProjectId) {

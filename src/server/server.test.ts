@@ -3,9 +3,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { CliAgentRegistry, FakeProvider } from '@iserter/cli-agents'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { runGlobalInstall } from '../cli/installer'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { runGlobalInstall, runProjectInit } from '../cli/installer'
 import { createSmartFlowsApp, startSmartFlowsServer } from './app'
+import { ProjectsRegistry } from './projectsRegistry'
 
 describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) & REST API', () => {
   let tmpDir: string
@@ -644,5 +645,55 @@ describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) 
       error: "Invalid configuration: Unrecognized key(s) in object: 'outdated'",
       issues: [{ path: '', message: "Unrecognized key(s) in object: 'outdated'" }]
     })
+  })
+
+  it('starts and lists the good tasks when another project or task cannot be read', async () => {
+    const brokenRepo = path.join(tmpDir, 'broken')
+    fs.mkdirSync(brokenRepo)
+    execFileSync('git', ['init'], { cwd: brokenRepo, stdio: 'ignore' })
+    new ProjectsRegistry(homeDir).register(brokenRepo)
+    const brokenConfig = path.join(brokenRepo, 'smartflows.json')
+    fs.writeFileSync(brokenConfig, JSON.stringify({ version: 1, planning: { unknownKey: {} } }))
+
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { app, bootstrapToken } = createSmartFlowsApp({
+      defaultRepoRoot: repoRoot,
+      host: '127.0.0.1',
+      port: 4317,
+      homeDir
+    })
+    expect(errors.mock.calls.flat().join(' ')).toContain('unknownKey')
+    errors.mockRestore()
+
+    const headers = {
+      Host: '127.0.0.1:4317',
+      'X-SmartFlows-Token': bootstrapToken,
+      'Content-Type': 'application/json'
+    }
+    for (const slug of ['good', 'bad']) {
+      const res = await app.request('http://127.0.0.1:4317/api/tasks', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ slug, briefContent: '# Brief\n' })
+      })
+      expect(res.status).toBe(200)
+    }
+    const manifestPath = path.join(repoRoot, 'tasks', 'bad', 'data', 'manifest.json')
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'))
+    fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, masterPlan: { path: 'x.md' } }))
+
+    const list = await app.request('http://127.0.0.1:4317/api/tasks', { headers })
+    expect(list.status).toBe(200)
+    const body = (await list.json()) as any
+    expect(body.tasks.map((t: any) => t.slug)).toEqual(['good'])
+    expect(body.unreadable).toEqual([
+      { slug: 'bad', error: expect.stringContaining('do not match this version') }
+    ])
+
+    expect(() => runProjectInit({ repoRoot: brokenRepo, smartFlowsHomeDir: homeDir })).toThrow('unknownKey')
+    expect(
+      runProjectInit({ repoRoot: brokenRepo, smartFlowsHomeDir: homeDir, overwrite: true }).createdConfig
+    ).toBe(true)
+    expect(JSON.parse(fs.readFileSync(brokenConfig, 'utf-8'))).not.toHaveProperty('planning')
   })
 })
