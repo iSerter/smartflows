@@ -73,6 +73,49 @@ export type LiveEventWire =
       /** Subtask ID or `W<N>` whose records changed, when known. */
       scopeId?: string
     }
+  /*
+   * The events below only tell the client what to refetch. They never carry state, so a lost
+   * or repeated one cannot produce wrong data. `reason` is a short fixed text, never file
+   * content or an absolute path.
+   */
+  | {
+      /** A task changed in some way. */
+      type: 'task-activity'
+      projectId: string
+      taskSlug: string
+      reason: string
+    }
+  | {
+      /** The config or the set of tasks of a repository changed. */
+      type: 'project-updated'
+      projectId: string
+    }
+  | {
+      /** A repository was added or removed. */
+      type: 'projects-updated'
+      projectId: string
+    }
+
+/** Work that the server accepted and that has not ended yet. */
+export interface TaskOperationWire {
+  id: string
+  action: string
+  startedAt: string
+}
+
+export interface TaskActivityWire {
+  /** Opaque. Sent back as `expectedActivity`, so that a stale page cannot start work. */
+  token: string
+  operations: TaskOperationWire[]
+}
+
+export type ApiErrorCodeWire =
+  | 'PROJECT_NOT_FOUND'
+  | 'TASK_NOT_FOUND'
+  | 'STALE_ACTIVITY'
+  | 'ALREADY_RUNNING'
+  | 'COMMAND_CONFLICT'
+  | 'CAS_CONFLICT'
 
 export type PauseReasonWire =
   | 'checks-failed'

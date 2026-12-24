@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { TaskLifecycleBadge as StateTaskLifecycleBadge } from '../engine/state'
 import type { ImplementationState } from '../engine/implementation/contracts'
@@ -12,6 +13,7 @@ import type { EscalationRecord, PauseReason } from './implementation'
 import type { LiveAgentRunSummary } from '../server/app'
 import {
   alertSeverityRank,
+  type ApiErrorCodeWire,
   type DoctorAlertSeverity,
   type GithubStatusWire,
   type ImplementationEscalationWire,
@@ -20,6 +22,7 @@ import {
   type LiveEventWire,
   type LiveRunSummaryWire,
   type PauseReasonWire,
+  type TaskActivityWire,
   type TaskLifecycleBadge as WireTaskLifecycleBadge
 } from './wireTypes'
 
@@ -38,6 +41,29 @@ const _githubStatusParity: AssertEqual<GithubProjectStatus, GithubStatusWire> = 
 const _pauseReasonParity: AssertEqual<PauseReason, PauseReasonWire> = true
 const _implStateParity: AssertEqual<ImplementationState, ImplementationStateWire> = true
 const _escalationParity: AssertAssignable<ImplementationEscalationWire, EscalationRecord> = true
+type EventOf<T extends LiveEventWire['type']> = Extract<LiveEventWire, { type: T }>
+const _taskActivityEvent: AssertEqual<
+  EventOf<'task-activity'>,
+  { type: 'task-activity'; projectId: string; taskSlug: string; reason: string }
+> = true
+const _projectEvents: AssertEqual<
+  EventOf<'project-updated' | 'projects-updated'>,
+  | { type: 'project-updated'; projectId: string }
+  | { type: 'projects-updated'; projectId: string }
+> = true
+const _activity: AssertEqual<
+  TaskActivityWire,
+  { token: string; operations: Array<{ id: string; action: string; startedAt: string }> }
+> = true
+const _errorCodes: AssertEqual<
+  ApiErrorCodeWire,
+  | 'PROJECT_NOT_FOUND'
+  | 'TASK_NOT_FOUND'
+  | 'STALE_ACTIVITY'
+  | 'ALREADY_RUNNING'
+  | 'COMMAND_CONFLICT'
+  | 'CAS_CONFLICT'
+> = true
 
 describe('wireTypes compile-time parity', () => {
   it('keeps wire types aligned with Node engine and server types', () => {
@@ -49,6 +75,18 @@ describe('wireTypes compile-time parity', () => {
     expect(_pauseReasonParity).toBe(true)
     expect(_implStateParity).toBe(true)
     expect(_escalationParity).toBe(true)
+  })
+
+  it('defines the change events, the task activity and the error codes', () => {
+    expect(_taskActivityEvent).toBe(true)
+    expect(_projectEvents).toBe(true)
+    expect(_activity).toBe(true)
+    expect(_errorCodes).toBe(true)
+  })
+
+  it('has no imports, because the browser and the worker load it', () => {
+    const source = fs.readFileSync(new URL('./wireTypes.ts', import.meta.url), 'utf-8')
+    expect(source).not.toMatch(/^\s*(import|export\s[^\n]*\sfrom)\b|\brequire\(|\bimport\(/m)
   })
 
   it('orders DoctorAlert severities via alertSeverityRank', () => {
