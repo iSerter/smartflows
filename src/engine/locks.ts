@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { getProcessStartTime, isProcessOwnerAlive } from '@iserter/cli-agents'
 import {
   RuntimeStateSchema,
   TaskManifestSchema,
@@ -13,6 +12,7 @@ import {
   type RuntimeState,
   type TaskManifest
 } from '../schemas/artifacts'
+import { getProcessStartTime, isProcessOwnerAlive } from './processIdentity'
 import { renderDecisionSummaryMarkdown, renderFindingsLedgerMarkdown } from './renderers'
 import {
   pad2,

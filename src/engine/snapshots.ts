@@ -2,15 +2,12 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import {
-  getProcessStartTime,
-  isProcessOwnerAlive,
-  type CliEvent
-} from '@iserter/cli-agents'
+import type { CliEvent } from '@iserter/cli-agents'
 import type { HumanNote } from '../schemas/artifacts'
 import { checkoutTreeInto, createOwnedDir } from './implementation/buildTrees'
 import { HardenedGit } from './implementation/gitPlumbing'
 import { getDirtyWorkingTreePaths } from './inventory'
+import { getProcessStartTime, isProcessOwnerAlive } from './processIdentity'
 import { renderScopedNotesForRunMarkdown } from './renderers'
 import { computeRepoId, getSmartFlowsHomeDir, writeTextAtomic } from './utils'
 
