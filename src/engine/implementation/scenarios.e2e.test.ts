@@ -77,7 +77,10 @@ describe('acceptance', () => {
     expect(first.state.implementation!.landedSubtaskIds).toEqual(['T01', 'T02', 'T03'])
     expect(t.records().build.find((b) => b.scopeId === 'T01' && b.cause === 'check-repair')).toBeTruthy()
     // The second of the two landings had to combine both edits and pass its checks again.
-    expect(t.records().landing.filter((l) => l.rebased)).toMatchObject([{ scopeId: 'T03' }])
+    // Either one can be second: T02 and T03 build in parallel, and the first to finish lands first.
+    const rebased = t.records().landing.filter((l) => l.rebased).map((l) => l.scopeId)
+    expect(rebased).toHaveLength(1)
+    expect(['T02', 'T03']).toContain(rebased[0])
     expect(sh(['show', 'smartflows/demo:package.json'])).toMatch(/"a": 2,[\s\S]*"e": 2/)
     expect(lintRuns).toBeGreaterThan(0)
     expect(hashPrimaryCheckout()).toBe(before)
@@ -182,18 +185,22 @@ describe('hot files', () => {
         if (call.scopeId === 'T03') setVersion(call, 'c', 3)
       }
     })
-    expect(await t.engine.runImplement({ slug })).toMatchObject({
+    const paused = await t.engine.runImplement({ slug })
+    expect(paused).toMatchObject({
       outcome: 'paused',
-      reasons: [{ reason: 'rebase-conflict', scopeId: 'T03', message: expect.stringContaining('package.json') }]
+      reasons: [{ reason: 'rebase-conflict', message: expect.stringContaining('package.json') }]
     })
-    expect(await t.engine.runImplement({ slug, subtaskId: 'T03' })).toMatchObject({
+    // T02 and T03 build in parallel. The first to finish lands, and the other one conflicts.
+    const conflicted = paused.reasons[0]!.scopeId!
+    expect(['T02', 'T03']).toContain(conflicted)
+    expect(await t.engine.runImplement({ slug, subtaskId: conflicted })).toMatchObject({
       reasons: [{ reason: 'rebase-conflict' }]
     })
     expect(t.builds()).toEqual(expect.arrayContaining(['T01', 'T02', 'T03']))
     expect(t.builds()).toHaveLength(3)
-    await t.engine.runImplement({ slug, subtaskId: 'T03', fresh: true })
+    await t.engine.runImplement({ slug, subtaskId: conflicted, fresh: true })
     expect(await t.engine.runImplement({ slug })).toMatchObject({ outcome: 'ready-to-merge' })
-    expect(sh(['show', 'smartflows/demo:package.json'])).toContain('"c": 3')
+    expect(sh(['show', 'smartflows/demo:package.json'])).toContain(`"c": ${conflicted === 'T02' ? 2 : 3}`)
   })
 })
 

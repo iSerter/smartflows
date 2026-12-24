@@ -374,7 +374,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
 
   // ── Public Health & Session Bootstrap ───────────────────────────────
   app.get('/api/health', (c) => {
-    return c.json({ ok: true, service: 'smartflows', version: '0.1.0' })
+    return c.json({ ok: true, service: 'smartflows', version: '0.2.0' })
   })
 
   app.post('/api/session', async (c) => {

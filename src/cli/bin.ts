@@ -176,7 +176,7 @@ export async function runCli(argv = process.argv): Promise<void> {
     .description(
       'Subscription-native multi-agent planning & software factory over vendor coding-agent CLIs'
     )
-    .version('0.1.0')
+    .version('0.2.0')
     .option('-C, --repo <dir>', 'Target repository root', process.cwd())
     .option('--direct', 'Run directly in this process without delegating to smartflows serve', false)
   const ctx = createCliContext(program, {

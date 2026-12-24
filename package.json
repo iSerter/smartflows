@@ -1,6 +1,6 @@
 {
   "name": "@iserter/smartflows",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Subscription-native multi-agent planning & software factory orchestrating Claude Code, Antigravity, Codex, and OpenCode CLIs.",
   "type": "module",
   "license": "MIT",
