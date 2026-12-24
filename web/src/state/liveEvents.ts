@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import type { LiveEventWire, LiveRunSummaryWire } from '../../../src/schemas/wireTypes'
-import { fetchLiveRuns, getSessionStatus } from '../api'
+import { fetchLiveRuns } from '../api'
+import type { StreamHandlers, StreamStatus } from './sseConnection'
+import { openTabStream, type TabStream } from './tabStream'
 
 export const MAX_EVENTS_PER_RUN = 250
 /** Of the finished runs. Running ones are always kept. */
@@ -33,8 +35,6 @@ export interface LiveEventsCallbacks {
 export interface LiveEventsScheduler {
   requestAnimationFrame: (cb: () => void) => number
   cancelAnimationFrame: (id: number) => void
-  setTimeout: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>
-  clearTimeout: (id: ReturnType<typeof setTimeout>) => void
 }
 
 const defaultScheduler: LiveEventsScheduler = {
@@ -48,9 +48,7 @@ const defaultScheduler: LiveEventsScheduler = {
     } else {
       clearTimeout(id as unknown as ReturnType<typeof setTimeout>)
     }
-  },
-  setTimeout: (cb, ms) => setTimeout(cb, ms),
-  clearTimeout: (id) => clearTimeout(id)
+  }
 }
 
 /** Drops the oldest finished runs. Never drops a running one. */
@@ -195,13 +193,6 @@ function sortRunsNewestFirst(runs: Map<string, LiveRunSummaryWire>): LiveRunSumm
   return [...runs.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt))
 }
 
-export interface EventSourceLike {
-  readonly readyState: number
-  addEventListener: (type: string, listener: (e: { data: string }) => void) => void
-  onerror: (() => void) | null
-  close: () => void
-}
-
 export class LiveEventsStore {
   private snapshot: LiveEventsSnapshot = {
     status: 'disconnected',
@@ -213,33 +204,19 @@ export class LiveEventsStore {
   private rafPending = false
   private rafId: number | null = null
 
-  private es: EventSourceLike | null = null
-  private hadErrorSinceConnected = false
-  private reconnectDelayMs = 1000
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
-  private disposed = false
-
+  private stream: TabStream | null = null
   private callbacks: LiveEventsCallbacks | null = null
   private readonly scheduler: LiveEventsScheduler
-  private readonly createEventSource: (url: string) => EventSourceLike
-  private readonly probeAuth: () => Promise<boolean>
+  private readonly openStream: (handlers: StreamHandlers) => TabStream
   private readonly fetchRunsFn: (projectId?: string) => Promise<{ runs: LiveRunSummaryWire[] }>
 
   constructor(opts?: {
     scheduler?: LiveEventsScheduler
-    createEventSource?: (url: string) => EventSourceLike
-    probeAuth?: () => Promise<boolean>
+    openStream?: (handlers: StreamHandlers) => TabStream
     fetchRunsFn?: (projectId?: string) => Promise<{ runs: LiveRunSummaryWire[] }>
   }) {
     this.scheduler = opts?.scheduler ?? defaultScheduler
-    this.createEventSource =
-      opts?.createEventSource ?? ((url) => new EventSource(url) as unknown as EventSourceLike)
-    this.probeAuth =
-      opts?.probeAuth ??
-      (async () => {
-        const s = await getSessionStatus().catch(() => ({ authenticated: false }))
-        return Boolean(s.authenticated)
-      })
+    this.openStream = opts?.openStream ?? openTabStream
     this.fetchRunsFn = opts?.fetchRunsFn ?? ((pid) => fetchLiveRuns(pid))
   }
 
@@ -313,95 +290,32 @@ export class LiveEventsStore {
   }
 
   start(): void {
-    if (this.es) return
-    this.disposed = false
-    this.connect()
+    this.stream ??= this.openStream({
+      onStatus: (status) => this.handleStatus(status),
+      onEvent: (event) => this.handleEvent(event)
+    })
+  }
+
+  /** After signing in. */
+  reconnect(): void {
+    this.stream?.reconnect()
   }
 
   stop(): void {
-    this.disposed = true
-    if (this.reconnectTimer !== null) {
-      this.scheduler.clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
-    }
+    this.stream?.close()
+    this.stream = null
     if (this.rafId !== null) {
       this.scheduler.cancelAnimationFrame(this.rafId)
       this.rafId = null
       this.rafPending = false
     }
-    if (this.es) {
-      this.es.close()
-      this.es = null
-    }
     this.updateSnapshot({ status: 'disconnected' })
   }
 
-  private connect(): void {
-    if (this.disposed) return
-    this.updateSnapshot({
-      status: this.hadErrorSinceConnected ? 'reconnecting' : 'connecting'
-    })
-
-    const es = this.createEventSource('/api/events')
-    this.es = es
-
-    es.addEventListener('connected', () => {
-      this.hadErrorSinceConnected = false
-      this.reconnectDelayMs = 1000
-      this.updateSnapshot({ status: 'connected' })
-      this.callbacks?.onConnected()
-    })
-
-    const bind = (type: LiveEventWire['type']) => {
-      es.addEventListener(type, (e) => {
-        try {
-          const parsed = JSON.parse(e.data) as LiveEventWire
-          this.handleEvent(parsed)
-        } catch {
-          /* ignore malformed SSE frame */
-        }
-      })
-    }
-
-    bind('agent-run-started')
-    bind('agent-cli-event')
-    bind('agent-run-finished')
-    bind('task-updated')
-    bind('implementation-updated')
-    bind('task-activity')
-    bind('project-updated')
-    bind('projects-updated')
-
-    es.onerror = () => {
-      this.hadErrorSinceConnected = true
-      this.updateSnapshot({ status: 'reconnecting' })
-
-      const CLOSED = typeof EventSource !== 'undefined' ? EventSource.CLOSED : 2
-      if (es.readyState === CLOSED) {
-        es.close()
-        if (this.es === es) {
-          this.es = null
-        }
-        void this.handleClosedStream()
-      }
-    }
-  }
-
-  private async handleClosedStream(): Promise<void> {
-    if (this.disposed) return
-    const authed = await this.probeAuth()
-    if (this.disposed) return
-    if (!authed) {
-      this.updateSnapshot({ status: 'disconnected' })
-      this.callbacks?.onUnauthorized()
-      return
-    }
-    const delay = this.reconnectDelayMs
-    this.reconnectDelayMs = Math.min(30_000, this.reconnectDelayMs * 2)
-    this.reconnectTimer = this.scheduler.setTimeout(() => {
-      this.reconnectTimer = null
-      this.connect()
-    }, delay)
+  private handleStatus(status: StreamStatus): void {
+    this.updateSnapshot({ status: status === 'unauthorized' ? 'disconnected' : status })
+    if (status === 'connected') this.callbacks?.onConnected()
+    if (status === 'unauthorized') this.callbacks?.onUnauthorized()
   }
 }
 

@@ -6,31 +6,22 @@ import {
   MAX_FINISHED_RUNS,
   mergeHydratedRuns,
   reduceLiveEvent,
-  selectRunsForView,
-  type EventSourceLike
+  selectRunsForView
 } from './liveEvents'
+import type { StreamHandlers, StreamStatus } from './sseConnection'
 
-class FakeEventSource implements EventSourceLike {
-  readyState = 1
-  listeners = new Map<string, Array<(e: { data: string }) => void>>()
-  onerror: (() => void) | null = null
-  closed = false
-
-  addEventListener(type: string, listener: (e: { data: string }) => void): void {
-    const arr = this.listeners.get(type) ?? []
-    arr.push(listener)
-    this.listeners.set(type, arr)
-  }
-
-  emit(type: string, payload: unknown): void {
-    for (const fn of this.listeners.get(type) ?? []) {
-      fn({ data: JSON.stringify(payload) })
-    }
-  }
-
-  close(): void {
-    this.closed = true
-    this.readyState = 2
+function fakeStream() {
+  let handlers!: StreamHandlers
+  const stream = { reconnect: vi.fn(), close: vi.fn() }
+  const openStream = vi.fn((h: StreamHandlers) => {
+    handlers = h
+    return stream
+  })
+  return {
+    ...stream,
+    openStream,
+    status: (status: StreamStatus) => handlers.onStatus(status),
+    event: (event: LiveEventWire) => handlers.onEvent(event)
   }
 }
 
@@ -90,9 +81,7 @@ describe('LiveEventsStore', () => {
           rafQueue.push(cb)
           return rafQueue.length
         },
-        cancelAnimationFrame: () => {},
-        setTimeout: (cb, ms) => setTimeout(cb, ms),
-        clearTimeout: (id) => clearTimeout(id)
+        cancelAnimationFrame: () => {}
       },
       fetchRunsFn: async () => ({ runs: [] })
     })
@@ -179,34 +168,36 @@ describe('LiveEventsStore', () => {
     expect(callbacks.onEvent).toHaveBeenCalledTimes(2)
   })
 
-  it('probes auth on CLOSED stream and triggers onUnauthorized when unauthenticated', async () => {
-    const fakeEs = new FakeEventSource()
-    const store = new LiveEventsStore({
-      createEventSource: () => fakeEs,
-      probeAuth: async () => false,
-      fetchRunsFn: async () => ({ runs: [] })
-    })
+  it('asks to sign in again when the session has expired, and keeps the stream', () => {
+    const stream = fakeStream()
+    const store = new LiveEventsStore({ openStream: stream.openStream })
     const callbacks = fakeCallbacks()
     store.setCallbacks(callbacks)
     store.start()
-    fakeEs.readyState = 2 // CLOSED
-    fakeEs.onerror?.()
-    await vi.waitFor(() => expect(callbacks.onUnauthorized).toHaveBeenCalledTimes(1))
+    store.start()
+    expect(stream.openStream).toHaveBeenCalledTimes(1)
+    stream.status('connecting')
+    expect(store.getSnapshot().status).toBe('connecting')
+    stream.status('unauthorized')
+    expect(store.getSnapshot().status).toBe('disconnected')
+    expect(callbacks.onUnauthorized).toHaveBeenCalledTimes(1)
+    expect(stream.close).not.toHaveBeenCalled()
+    store.reconnect()
+    expect(stream.reconnect).toHaveBeenCalledTimes(1)
+    store.stop()
+    expect(stream.close).toHaveBeenCalledTimes(1)
   })
 
   it('passes on every kind of change and every connection without touching the runs', () => {
-    const fakeEs = new FakeEventSource()
-    const store = new LiveEventsStore({
-      createEventSource: () => fakeEs,
-      fetchRunsFn: async () => ({ runs: [] })
-    })
+    const stream = fakeStream()
+    const store = new LiveEventsStore({ openStream: stream.openStream })
     const callbacks = fakeCallbacks()
     store.setCallbacks(callbacks)
     store.start()
     const runsBefore = store.getSnapshot().runs
 
-    fakeEs.emit('connected', {})
-    fakeEs.emit('connected', {})
+    stream.status('connected')
+    stream.status('connected')
     expect(callbacks.onConnected).toHaveBeenCalledTimes(2)
 
     const events: LiveEventWire[] = [
@@ -215,10 +206,9 @@ describe('LiveEventsStore', () => {
       { type: 'project-updated', projectId: 'p1' },
       { type: 'projects-updated', projectId: 'p1' }
     ]
-    for (const ev of events) fakeEs.emit(ev.type, ev)
+    for (const ev of events) stream.event(ev)
     expect(callbacks.onEvent.mock.calls.map(([ev]) => ev)).toEqual(events)
     expect(store.getSnapshot().runs).toBe(runsBefore)
-    store.stop()
   })
 })
 

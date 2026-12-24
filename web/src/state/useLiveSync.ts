@@ -1,22 +1,30 @@
-import { useEffect } from 'react'
-import { setProjectNotFoundHandler } from '../api'
+import { useEffect, useRef } from 'react'
+import { getSessionStatus, setProjectNotFoundHandler } from '../api'
 import { pushToast } from '../ui'
 import { liveEventsStore } from './liveEvents'
 import { projectsQuery, queryClient } from './queries'
 import { sessionStore, useSessionState } from './session'
 import { liveSync } from './sync'
 
+const isExpired = (): boolean => sessionStore.getSnapshot().reauthRequired
+
+/** The stream is open, so perhaps the user has signed in again in another tab. */
+async function leaveSignIn(): Promise<void> {
+  const session = await getSessionStatus().catch(() => null)
+  if (session?.authenticated && isExpired()) sessionStore.markAuthenticated(session.defaultProjectId)
+}
+
 /** Keeps the page in step with the server while the user is signed in. */
 export function useLiveSync(): void {
   const session = useSessionState()
-  // Signing in again starts the stream anew, and its first message resyncs everything.
-  const active = session.status === 'authenticated' && !session.reauthRequired
+  // Also with an expired session, because this tab must hear about a sign-in in another one.
+  const active = session.status === 'authenticated'
 
   useEffect(() => {
     if (!active) return
     liveEventsStore.setCallbacks({
       onEvent: (ev) => liveSync.handleEvent(ev),
-      onConnected: () => liveSync.resync(),
+      onConnected: () => (isExpired() ? void leaveSignIn() : liveSync.resync()),
       onErrorToast: (pid, slug, reason) => {
         const project = queryClient
           .getQueryData(projectsQuery().queryKey)
@@ -34,7 +42,9 @@ export function useLiveSync(): void {
     setProjectNotFoundHandler(() => void liveSync.refetchProjects())
     liveEventsStore.start()
 
-    const resync = (): void => liveSync.resync()
+    const resync = (): void => {
+      if (!isExpired()) liveSync.resync()
+    }
     const onVisibility = (): void => {
       if (document.visibilityState === 'visible') resync()
     }
@@ -50,4 +60,14 @@ export function useLiveSync(): void {
       liveSync.dispose()
     }
   }, [active])
+
+  const { reauthRequired } = session
+  const wasExpired = useRef(false)
+  useEffect(() => {
+    if (wasExpired.current && !reauthRequired) {
+      liveEventsStore.reconnect()
+      liveSync.resync()
+    }
+    wasExpired.current = reauthRequired
+  }, [reauthRequired])
 }
