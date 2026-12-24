@@ -52,6 +52,7 @@ export interface GithubPollerManagerOptions {
   workbenchDefaultBaseUrl: () => string
   gitAsync?: GitAsyncRunner
   gitSync?: GitExecSync
+  trackOperation?: (params: { projectId: string; slug: string; action: string }) => { end(): void }
 }
 
 interface ManagedProjectRuntime {
@@ -254,6 +255,7 @@ export class GithubPollerManager {
 
       const getGhConfig = () => loadProjectConfig(proj.path).effective.github
 
+      const { trackOperation } = this.opts
       const worker = new IntakeWorker({
         projectId,
         parentEngine: engine,
@@ -267,7 +269,10 @@ export class GithubPollerManager {
         onAlert: (a) => this.setAlert(projectId, a),
         countInFlightIssueTasks: () => this.countInFlightIssueTasks(projectId),
         clock: this.opts.clock,
-        gitExec: this.opts.gitAsync
+        gitExec: this.opts.gitAsync,
+        ...(trackOperation
+          ? { trackOperation: (slug, action) => trackOperation({ projectId, slug, action }) }
+          : {})
       })
 
       const syncer = new GateSyncer({

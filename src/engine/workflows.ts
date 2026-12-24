@@ -233,6 +233,12 @@ export class WorktreeSlugConflictError extends Error {
   }
 }
 
+/** For callers that answer a request as soon as the work has really started. */
+export interface StartHook {
+  /** Called once, when the first lease of the work is registered. */
+  onStarted?: () => void
+}
+
 export type TaskOriginEnricher = (
   slug: string,
   entry: TaskWorktreeEntry
@@ -971,7 +977,7 @@ export class SmartFlowsEngine {
     includeWorkingTree?: boolean
     skipClarify?: boolean
     notes?: string
-  }): Promise<{
+  } & StartHook): Promise<{
     pausedAtClarify: boolean
     clarifications?: ClarificationsArtifact
     proposalsCreated: string[]
@@ -1034,12 +1040,10 @@ export class SmartFlowsEngine {
       existingClar.briefSha256 === manifestSnap.brief.sha256 &&
       existingClar.questions.every((q) => Boolean(q.answer && q.answer.trim()))
 
-    if (
-      config.planning.clarify.enabled &&
-      !params.skipClarify &&
-      !alreadyAnsweredForBrief
-    ) {
-      const clarifyArtifact = await this.executeClarifyCheck(slug, includeWorkingTree)
+    const clarified =
+      config.planning.clarify.enabled && !params.skipClarify && !alreadyAnsweredForBrief
+    if (clarified) {
+      const clarifyArtifact = await this.executeClarifyCheck(slug, includeWorkingTree, params.onStarted)
       if (clarifyArtifact.questions.length > 0) {
         const { state } = await this.getTaskStatus(slug)
         this.emitTaskUpdated(slug, state.badge, 'Paused at Clarify Gate')
@@ -1060,7 +1064,8 @@ export class SmartFlowsEngine {
       blind: config.planning.proposals.blind,
       includeWorkingTree,
       noteIds: scopedNoteId ? [scopedNoteId] : undefined,
-      autoReview: false
+      autoReview: false,
+      onStarted: clarified ? undefined : params.onStarted
     })
 
     // 4. Configured Cross-Reviews across the newly created proposals
@@ -1096,7 +1101,8 @@ export class SmartFlowsEngine {
 
   private async executeClarifyCheck(
     slug: string,
-    includeWorkingTree: boolean
+    includeWorkingTree: boolean,
+    onStarted?: () => void
   ): Promise<ClarificationsArtifact> {
     const config = this.getConfig()
     const taskDir = this.getTaskDir(slug, config)
@@ -1111,7 +1117,7 @@ export class SmartFlowsEngine {
       taskDir,
       command: 'clarify',
       agents: [resolved.agentId]
-    })
+    }, onStarted)
 
     const snapshot = await this.createPlanningSnapshot({
       repoRoot: this.repoRoot,
@@ -1254,7 +1260,7 @@ export class SmartFlowsEngine {
     noteIds?: string[]
     autoReview?: boolean
     includeWorkingTree?: boolean
-  }): Promise<{ createdProposalIds: string[]; createdReviewIds: string[] }> {
+  } & StartHook): Promise<{ createdProposalIds: string[]; createdReviewIds: string[] }> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
@@ -1308,9 +1314,14 @@ export class SmartFlowsEngine {
       manifest.brief.sha256 = briefSha
       saveManifestUnsafe(taskDir, manifest)
 
-      const maxNum = manifest.proposals.reduce(
-        (acc, s) => Math.max(acc, parseProposalNumber(s.id)),
-        0
+      // Also counts the files of runs in flight. Otherwise two of them would share one ID.
+      const reserved = loadLiveRuns(taskDir).flatMap((r) =>
+        r.outputs.map((file) => Number(/^01-plan-proposal-(\d+)\.md$/.exec(file)?.[1] ?? 0))
+      )
+      const maxNum = Math.max(
+        0,
+        ...reserved,
+        ...manifest.proposals.map((s) => parseProposalNumber(s.id))
       )
       const allNotes =
         readJsonIfExists(path.join(taskDir, 'data', '00-notes.json'), NotesArtifactSchema)?.notes ??
@@ -1377,7 +1388,7 @@ export class SmartFlowsEngine {
       agents: allocated.slots.map((s) => s.agentId),
       inputs: [{ path: '00-task-brief.md', sha256: allocated.briefSha }],
       outputs: allocated.slots.map((s) => s.relPath)
-    })
+    }, params.onStarted)
 
     let totalIn = 0
     let totalOut = 0
@@ -1628,7 +1639,7 @@ export class SmartFlowsEngine {
     includeWorkingTree?: boolean
     sameFamilyWarningOverride?: boolean
     siblingProposalIds?: string[]
-  }): Promise<{
+  } & StartHook): Promise<{
     createdReviewIds: string[]
     masterReviews?: MasterReviewArtifact[]
     proposalReviews?: ProposalReviewArtifact[]
@@ -1705,7 +1716,7 @@ export class SmartFlowsEngine {
         command: 'review-proposal',
         targetId,
         agents: reviewerIds
-      })
+      }, params.onStarted)
 
       try {
         const allNotes =
@@ -1909,7 +1920,7 @@ export class SmartFlowsEngine {
           command: 'review-master',
           targetId: '02-master-plan.md',
           agents: reviewerIds
-        })
+        }, params.onStarted)
       : null
 
     try {
@@ -2122,7 +2133,7 @@ export class SmartFlowsEngine {
     includeWorkingTree?: boolean
     /** Gives the planner every open implementation escalation as a note. */
     fromEscalation?: boolean
-  }): Promise<{
+  } & StartHook): Promise<{
     status: 'verified' | 'needs_direction' | 'conflict'
     revision?: number
     masterSha256?: string
@@ -2172,7 +2183,7 @@ export class SmartFlowsEngine {
         : [],
       outputs: ['02-master-plan.md', 'data/02-findings-ledger.json', 'data/02-decisions.json'],
       force: params.force
-    })
+    }, params.onStarted)
 
     try {
       // Step 1: Initial synthesis (unless user only requested selective pass re-runs on existing master plan)
@@ -2781,7 +2792,7 @@ export class SmartFlowsEngine {
     slug: string
     agent?: string
     includeWorkingTree?: boolean
-  }): Promise<{
+  } & StartHook): Promise<{
     taskGraph: TaskGraphArtifact
     renderedFiles: string[]
     state: EvaluatedTaskState
@@ -2823,7 +2834,7 @@ export class SmartFlowsEngine {
       command: 'split',
       agents: [decomposer.agentId],
       outputs: ['data/03-task-graph.json']
-    })
+    }, params.onStarted)
 
     const snapshot = await this.createPlanningSnapshot({
       repoRoot: this.repoRoot,
@@ -3094,7 +3105,7 @@ export class SmartFlowsEngine {
   async resolveConflict(params: {
     slug: string
     strategy: 'keep-human' | 'accept-candidate' | 'merge'
-  }): Promise<EvaluatedTaskState> {
+  } & StartHook): Promise<EvaluatedTaskState> {
     const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
@@ -3196,7 +3207,8 @@ export class SmartFlowsEngine {
 
     const merged = await this.runMaster({
       slug,
-      noteIds: [mergeNote.id]
+      noteIds: [mergeNote.id],
+      onStarted: params.onStarted
     })
     return merged.state
   }
@@ -3315,9 +3327,10 @@ export class SmartFlowsEngine {
   private async withSandboxCommand<T>(
     command: 'implement' | 'check',
     env: ImplementationEnv,
-    run: (env: ImplementationEnv, host: { leaseRunId: string; signal: AbortSignal }) => Promise<T>
+    run: (env: ImplementationEnv, host: { leaseRunId: string; signal: AbortSignal }) => Promise<T>,
+    onStarted?: () => void
   ): Promise<T> {
-    const lease = await this.startCommand(env.slug, { taskDir: env.taskDir, command })
+    const lease = await this.startCommand(env.slug, { taskDir: env.taskDir, command }, onStarted)
     const ac = new AbortController()
     const ids = new Set([lease.runId])
     this.activeAborts.set(lease.runId, ac)
@@ -3361,10 +3374,11 @@ export class SmartFlowsEngine {
 
   /** `smartflows implement <slug>`: builds, checks, reviews and lands until a human is needed. */
   async runImplement(
-    options: ImplementOptions
+    params: ImplementOptions & StartHook
   ): Promise<ImplementResult & { state: EvaluatedTaskState }> {
-    const { engine, env } = this.implementationOwner(options.slug)
-    if (engine !== this) return engine.runImplement(options)
+    const { engine, env } = this.implementationOwner(params.slug)
+    if (engine !== this) return engine.runImplement(params)
+    const { onStarted, ...options } = params
     const { slug, taskDir, config } = env
     await this.getTaskStatus(slug)
     // Checked again under the lease. This one keeps refusals out of the run history.
@@ -3395,20 +3409,26 @@ export class SmartFlowsEngine {
         })
       }
       return outcome
-    })
+    }, onStarted)
     const { state } = await this.getTaskStatus(slug)
     this.emitTaskUpdated(slug, state.badge, `Implementation ${result.outcome}`)
     return { ...result, state }
   }
 
   /** `smartflows check <slug>`: the deterministic checks only, without any AI run. */
-  async runCheck(options: CheckOptions): Promise<CheckResult & { state: EvaluatedTaskState }> {
-    const { engine, env } = this.implementationOwner(options.slug)
-    if (engine !== this) return engine.runCheck(options)
+  async runCheck(
+    params: CheckOptions & StartHook
+  ): Promise<CheckResult & { state: EvaluatedTaskState }> {
+    const { engine, env } = this.implementationOwner(params.slug)
+    if (engine !== this) return engine.runCheck(params)
+    const { onStarted, ...options } = params
     await this.getTaskStatus(env.slug)
     requireApprovedGraph(env.taskDir, env.config)
-    const result = await this.withSandboxCommand('check', env, (runEnv, { signal }) =>
-      checkTask(runEnv, options, signal)
+    const result = await this.withSandboxCommand(
+      'check',
+      env,
+      (runEnv, { signal }) => checkTask(runEnv, options, signal),
+      onStarted
     )
     const { state } = await this.getTaskStatus(env.slug)
     this.emitTaskUpdated(env.slug, state.badge, `Checks ${result.passed ? 'passed' : 'failed'}`)
@@ -3771,10 +3791,16 @@ export class SmartFlowsEngine {
   /** Registers the lease of a command, and announces when it starts and when it ends. */
   private async startCommand(
     slug: string,
-    params: Parameters<typeof registerInFlightCommand>[0]
+    params: Parameters<typeof registerInFlightCommand>[0],
+    onStarted?: () => void
   ): Promise<RegisteredRunLease> {
     const lease = await registerInFlightCommand(params)
     this.emitTaskActivity(slug, `${params.command} started`)
+    try {
+      onStarted?.()
+    } catch {
+      /* the run does not depend on who waits for its start */
+    }
     let ended = false
     return {
       ...lease,

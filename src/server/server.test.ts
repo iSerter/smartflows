@@ -373,31 +373,14 @@ describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) 
         }
       }
 
-      // Trigger async error on non-default project (missing task slug)
-      const asyncErrRes = await fetch(`${base}/api/tasks/nonexistent-slug/actions/plan`, {
+      // A missing task fails in the answer, not as a live event
+      const missingTaskRes = await fetch(`${base}/api/tasks/nonexistent-slug/actions/plan`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ projectId: secondProjectId })
       })
-      expect(asyncErrRes.status).toBe(200)
-      await readUntil(() =>
-        receivedEvents.some(
-          (e) =>
-            e.type === 'task-updated' &&
-            e.badge === 'ERROR' &&
-            e.taskSlug === 'nonexistent-slug' &&
-            e.projectId === secondProjectId
-        )
-      )
-      expect(
-        receivedEvents.some(
-          (e) =>
-            e.type === 'task-updated' &&
-            e.badge === 'ERROR' &&
-            e.taskSlug === 'nonexistent-slug' &&
-            e.projectId === secondProjectId
-        )
-      ).toBe(true)
+      expect(missingTaskRes.status).toBe(404)
+      expect(((await missingTaskRes.json()) as any).code).toBe('TASK_NOT_FOUND')
 
       // Create task with clarifications in second repo, then fail continuePlan (no fake responses queued -> error)
       await fetch(`${base}/api/tasks`, {

@@ -71,6 +71,29 @@ describe('task-activity events', () => {
   })
 })
 
+describe('onStarted', () => {
+  it.each([false, true])('is called once with the first lease, and may throw (worktree: %s)', async (worktree) => {
+    const t = await setup({ worktree })
+    const seen: string[][] = []
+    const onStarted = () => {
+      seen.push(activity(t.events))
+      throw new Error('nobody listens')
+    }
+    expect((await t.engine.runImplement({ slug, onStarted })).outcome).toBe('ready-to-merge')
+    expect(seen).toEqual([[`${slug}: implement started`]])
+    expect((await t.engine.runCheck({ slug, onStarted })).passed).toBe(true)
+    expect(seen).toHaveLength(2)
+  })
+
+  it('is not called when the command is refused', async () => {
+    const t = await setup()
+    const onStarted = vi.fn()
+    await registerInFlightCommand({ taskDir: t.engine.getTaskDir(slug), command: 'implement' })
+    await expect(t.engine.runMaster({ slug, onStarted })).rejects.toBeInstanceOf(CommandConflictError)
+    expect(onStarted).not.toHaveBeenCalled()
+  })
+})
+
 describe('typed errors', () => {
   it('refuses a conflicting command with the same message as before', async () => {
     const t = await setup()

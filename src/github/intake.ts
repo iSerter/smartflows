@@ -59,6 +59,8 @@ export interface IntakeWorkerOptions {
   countInFlightIssueTasks: () => Promise<number>
   clock?: () => number
   gitExec?: GitAsyncRunner
+  /** Shows a planning batch as running from its start until its end. */
+  trackOperation?: (slug: string, action: string) => { end(): void }
   /** Test-only hook invoked after a stage is persisted to simulate crash mid-intake. */
   afterStagePersist?: (stage: string, issueNumber: number) => void
 }
@@ -618,6 +620,7 @@ export class IntakeWorker {
       })
       this.opts.afterStagePersist?.('running', issueNumber)
 
+      const operation = this.opts.trackOperation?.(slug, 'plan')
       const runPromise = this.opts.parentEngine
         .runPlanBatch({
           slug,
@@ -634,6 +637,7 @@ export class IntakeWorker {
           })
         })
         .finally(() => {
+          operation?.end()
           this.activeRunPromises.delete(runPromise)
           this.kick()
         })

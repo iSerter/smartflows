@@ -195,6 +195,7 @@ describe('IntakeWorker', () => {
     }
 
     const alerts: DoctorAlert[] = []
+    const tracked: string[] = []
     const worker = new IntakeWorker({
       projectId: parentRepoId,
       parentEngine: engine,
@@ -207,11 +208,17 @@ describe('IntakeWorker', () => {
       getConfig: () => makeConfig(),
       onAlert: (a) => alerts.push(a),
       countInFlightIssueTasks: async () => 0,
-      gitExec: spyGit
+      gitExec: spyGit,
+      trackOperation: (slug, action) => {
+        tracked.push(`${action} ${slug} starts`)
+        return { end: () => void tracked.push('ends') }
+      }
     })
 
     await worker.drain()
+    expect(tracked).toEqual(['plan gh-1-add-dark-mode starts'])
     await worker.waitForIdle()
+    expect(tracked).toHaveLength(2)
 
     const rec = store.read().issues['1']!
     expect(rec.stage).toBe('running')

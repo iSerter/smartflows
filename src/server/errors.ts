@@ -6,6 +6,7 @@ import { CommandConflictError } from '../engine/locks'
 import { CasConflictError, TaskNotFoundError } from '../engine/workflows'
 import type { ApiErrorCodeWire } from '../schemas/wireTypes'
 import { toIssues } from '../schemas/zodIssues'
+import { StartRefusedError } from './operations'
 
 type ErrorStatus = 400 | 404 | 409 | 500 | 503
 
@@ -50,7 +51,9 @@ function describeError(
   if (err instanceof CasConflictError) {
     return { status: 409, code: err.code, details: { currentSha256: err.currentSha256 } }
   }
-  if (err instanceof CommandConflictError) return { status: 409, code: err.code }
+  if (err instanceof CommandConflictError || err instanceof StartRefusedError) {
+    return { status: 409, code: err.code }
+  }
   if (err instanceof ImplementRefusedError) return { status: 409 }
   if (err instanceof ConfigValidationError) {
     return { status: fallbackStatus, details: { issues: err.issues } }

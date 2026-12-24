@@ -35,6 +35,7 @@ import {
 import type { GhAuthStatus, GhTransport } from '../github/types'
 import {
   ClarificationsArtifactSchema,
+  type ClarificationsArtifact,
   ContextArtifactSchema,
   DecisionsArtifactSchema,
   FindingsLedgerArtifactSchema,
@@ -45,7 +46,14 @@ import {
 } from '../schemas/artifacts'
 import type { PresetName } from '../schemas/config'
 import { BUILTIN_PRESETS, resolveEffectiveConfig } from '../schemas/presets'
-import { errorResponse, errorText, parseRequest, ProjectNotFoundError, readJsonBody } from './errors'
+import {
+  errorResponse,
+  errorText,
+  parseRequest,
+  ProjectNotFoundError,
+  readJsonBody,
+  RequestError
+} from './errors'
 import { registerGithubRoutes } from './githubRoutes'
 import {
   collectPreviewNotes,
@@ -54,6 +62,7 @@ import {
   registerImplementationRoutes
 } from './implementationRoutes'
 import { LiveRuns } from './liveRuns'
+import { runOperation, TaskOperations } from './operations'
 import { ProjectsRegistry, type ProjectEntry } from './projectsRegistry'
 import {
   buildAllowedHostSet,
@@ -90,6 +99,8 @@ export interface CreateSmartFlowsAppOptions {
   ghAuthProbe?: () => Promise<GhAuthStatus>
   headlessProbe?: () => Promise<HeadlessProbeResult>
   sandbox?: Pick<SmartFlowsEngineOptions, 'sandboxRegistry' | 'credentialBridge'>
+  /** How long a request waits for the start of its work. Default: 3 seconds. */
+  startLimitMs?: number
 }
 
 const DocumentBodySchema = z.object({
@@ -105,7 +116,8 @@ const NoteBodySchema = z.object({
 const ClarifyBodySchema = z.object({
   projectId: z.string().optional(),
   answers: z.record(z.string()),
-  continuePlan: z.boolean().optional()
+  continuePlan: z.boolean().optional(),
+  expectedActivity: z.string().optional()
 })
 
 export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
@@ -179,6 +191,9 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     }
   }
 
+  const operations = new TaskOperations(broadcast)
+  const startLimitMs = opts.startLimitMs ?? 3_000
+
   /** Tells the clients when this adds a repository or renames one. */
   const registerProject = (repoPath: string, name?: string): ProjectEntry => {
     const known = projectsRegistry.list()
@@ -236,7 +251,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       clock: opts.clock,
       workbenchDefaultBaseUrl: () => `http://${host}:${port}`,
       gitAsync: opts.gitAsync,
-      gitSync: opts.gitSync
+      gitSync: opts.gitSync,
+      trackOperation: (params) => operations.track(params)
     }
     // Only invoke the custom/default factory when at least one project is effectively enabled
     const hasEnabled = projectsRegistry.list().some((p) => {
@@ -325,7 +341,9 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   registerImplementationRoutes(app, {
     getEngineForProject,
     broadcast,
-    isShuttingDown: () => shutdownAbort.signal.aborted
+    isShuttingDown: () => shutdownAbort.signal.aborted,
+    operations,
+    startLimitMs
   })
 
   // ── Public Health & Session Bootstrap ───────────────────────────────
@@ -459,7 +477,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       const tasks = statuses.map(({ slug, manifest, state, origin }) => ({
         slug,
         manifest,
-        state,
+        ...operations.decorate({ projectId, slug }, { manifest, state }),
         ...(origin ? { origin } : {})
       }))
       return c.json({ ok: true, projectId, tasks, unreadable })
@@ -483,8 +501,14 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         briefContent: body.briefContent
       })
       broadcast(projectId, { type: 'project-updated' })
-      const { state } = await engine.getTaskStatus(created.slug)
-      return c.json({ ok: true, slug: created.slug, manifest: created.manifest, state })
+      const { slug } = created
+      const status = await engine.getTaskStatus(slug)
+      return c.json({
+        ok: true,
+        slug,
+        manifest: created.manifest,
+        ...operations.decorate({ projectId, slug }, status)
+      })
     } catch (err) {
       return errorResponse(c, err, 400)
     }
@@ -561,7 +585,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         projectId,
         config,
         manifest,
-        state,
+        ...operations.decorate({ projectId, slug }, { manifest, state }),
         ...(origin ? { origin } : {}),
         documents: {
           briefMarkdown,
@@ -588,6 +612,12 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       return errorResponse(c, err, 500)
     }
   })
+
+  /** For work whose request was already answered. */
+  const reportFailure =
+    (projectId: string, taskSlug: string) =>
+    (err: unknown): void =>
+      broadcast(projectId, { type: 'task-updated', taskSlug, badge: 'ERROR', reason: errorText(err) })
 
   // ── Direct Brief, Master Plan, Notes & Clarifications Mutations ─────
   app.put('/api/tasks/:slug/brief', async (c) => {
@@ -640,23 +670,30 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     try {
       const slug = c.req.param('slug')
       const body = parseRequest(ClarifyBodySchema, await readJsonBody(c))
-      const { engine, projectId: resolvedProjectId } = getEngineForProject(body.projectId)
-      const clarifications = await engine.answerClarifications({
-        slug,
-        answers: body.answers
-      })
-      if (body.continuePlan) {
-        void engine.runPlanBatch({ slug, skipClarify: true }).catch((err) => {
-          console.error(`Background plan continuation failed for '${slug}':`, err)
-          broadcast(resolvedProjectId, {
-            type: 'task-updated',
-            taskSlug: slug,
-            badge: 'ERROR',
-            reason: errorText(err)
-          })
-        })
+      const { engine, projectId } = getEngineForProject(body.projectId)
+      const answer = () => engine.answerClarifications({ slug, answers: body.answers })
+      if (!body.continuePlan) {
+        return c.json({ ok: true, clarifications: await answer(), continued: false })
       }
-      return c.json({ ok: true, clarifications, continued: Boolean(body.continuePlan) })
+      // Before the answers are saved, so that a refused request changes nothing.
+      const operation = operations.start({
+        projectId,
+        slug,
+        action: 'plan',
+        expectedActivity: body.expectedActivity,
+        status: await engine.getTaskStatus(slug)
+      })
+      let clarifications: ClarificationsArtifact | undefined
+      await runOperation({
+        operation,
+        run: async (onStarted) => {
+          clarifications = await answer()
+          return engine.runPlanBatch({ slug, skipClarify: true, onStarted })
+        },
+        onLateFailure: reportFailure(projectId, slug),
+        limitMs: startLimitMs
+      })
+      return c.json({ ok: true, clarifications, continued: true })
     } catch (err) {
       return errorResponse(c, err, 400)
     }
@@ -706,16 +743,9 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     const slug = c.req.param('slug')
     const action = c.req.param('action')
     const body = (await c.req.json().catch(() => ({}))) as Record<string, any>
-    let target: ReturnType<typeof getEngineForProject>
-    try {
-      target = getEngineForProject(body.projectId, body.repoRoot)
-    } catch (err) {
-      return errorResponse(c, err, 400)
-    }
-    const { engine, projectId: resolvedProjectId } = target
     const wait = body.wait === true
 
-    const executeAction = async (): Promise<unknown> => {
+    const execute = async (engine: SmartFlowsEngine, onStarted?: () => void): Promise<unknown> => {
       switch (action) {
         case 'plan':
           return engine.runPlanBatch({
@@ -724,7 +754,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
             reviewsPerPlan: body.reviewsPerPlan,
             includeWorkingTree: body.includeWorkingTree,
             skipClarify: body.skipClarify,
-            notes: body.notes
+            notes: body.notes,
+            onStarted
           })
         case 'propose':
           return engine.runPropose({
@@ -733,7 +764,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
             blind: body.blind,
             notes: body.notes,
             autoReview: body.autoReview,
-            includeWorkingTree: body.includeWorkingTree
+            includeWorkingTree: body.includeWorkingTree,
+            onStarted
           })
         case 'review':
           return engine.runReview({
@@ -742,7 +774,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
             rubric: body.rubric,
             agents: body.agents,
             notes: body.notes,
-            includeWorkingTree: body.includeWorkingTree
+            includeWorkingTree: body.includeWorkingTree,
+            onStarted
           })
         case 'master':
           return engine.runMaster({
@@ -754,7 +787,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
             onlyPassIds: body.onlyPassIds,
             skipInitialSynthesis: body.skipInitialSynthesis,
             includeWorkingTree: body.includeWorkingTree,
-            fromEscalation: body.fromEscalation === true
+            fromEscalation: body.fromEscalation === true,
+            onStarted
           })
         case 'approve':
           return engine.runApprove({
@@ -766,7 +800,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
           return engine.runSplit({
             slug,
             agent: body.agent,
-            includeWorkingTree: body.includeWorkingTree
+            includeWorkingTree: body.includeWorkingTree,
+            onStarted
           })
         case 'archive-proposal':
           return engine.setProposalStatus(slug, body.proposalId, 'inactive')
@@ -775,7 +810,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         case 'resolve-conflict':
           return engine.resolveConflict({
             slug,
-            strategy: body.strategy
+            strategy: body.strategy,
+            onStarted
           })
         case 'complete':
           return engine.setTaskResolution({
@@ -795,38 +831,56 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
             status: 'OPEN'
           })
         default:
-          throw new Error(`Unknown action '${action}'`)
+          throw new RequestError(`Unknown action '${action}'`, 400)
       }
     }
 
-    // Synchronous fast actions or CLI-delegated `wait: true` calls wait for completion
-    const fastActions = new Set([
-      'approve',
-      'archive-proposal',
-      'restore-proposal',
-      'complete',
-      'cancel',
-      'reopen'
-    ])
-    if (wait || fastActions.has(action) || (action === 'resolve-conflict' && body.strategy !== 'merge')) {
-      try {
-        const result = await executeAction()
-        return c.json({ ok: true, result })
-      } catch (err) {
-        return errorResponse(c, err, 400)
-      }
-    }
+    const isLong =
+      ['plan', 'propose', 'review', 'master', 'split'].includes(action) ||
+      (action === 'resolve-conflict' && body.strategy === 'merge')
 
-    // Long multi-agent Web UI calls run asynchronously and stream live via `/api/events`
-    void executeAction().catch((err) => {
-      broadcast(resolvedProjectId, {
-        type: 'task-updated',
-        taskSlug: slug,
-        badge: 'ERROR',
-        reason: errorText(err)
+    try {
+      const { engine, projectId } = getEngineForProject(body.projectId, body.repoRoot)
+      const startOperation = async (name: string) =>
+        operations.start({
+          projectId,
+          slug,
+          action: name,
+          expectedActivity:
+            typeof body.expectedActivity === 'string' ? body.expectedActivity : undefined,
+          status: await engine.getTaskStatus(slug)
+        })
+
+      if (action === 'approve' && body.split === true && !wait) {
+        // One operation for both steps, so that a second request cannot queue a second split.
+        const operation = await startOperation('split')
+        const approval = await engine
+          .runApprove({ slug, acknowledgeStaleBrief: body.acknowledgeStaleBrief })
+          .catch((err) => {
+            operation.end()
+            throw err
+          })
+        void engine
+          .runSplit({ slug })
+          .finally(() => operation.end())
+          .catch(reportFailure(projectId, slug))
+        return c.json({ ok: true, result: approval, queued: true, slug, action })
+      }
+      if (!isLong) return c.json({ ok: true, result: await execute(engine) })
+
+      const outcome = await runOperation({
+        operation: await startOperation(action),
+        run: (onStarted) => execute(engine, onStarted),
+        onLateFailure: reportFailure(projectId, slug),
+        wait,
+        limitMs: startLimitMs
       })
-    })
-    return c.json({ ok: true, queued: true, slug, action })
+      return c.json(
+        'result' in outcome ? { ok: true, ...outcome } : { ok: true, ...outcome, slug, action }
+      )
+    } catch (err) {
+      return errorResponse(c, err, 400)
+    }
   })
 
   // ── Live Agent Runs & Per-Run Cancel (`-pgid`) ──────────────────────

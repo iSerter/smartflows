@@ -144,7 +144,7 @@ describe('implement and check', () => {
     const { id: projectId } = t.server.projectsRegistry.list()[0]!
     // The CLI sends `repoRoot`, the browser `projectId`.
     await t.act('implement', { ...options, wait: true, projectId, repoRoot: repo })
-    expect(run.mock.calls).toEqual([[{ ...options, slug }]])
+    expect(run.mock.calls).toEqual([[{ ...options, slug, onStarted: expect.any(Function) }]])
   })
 
   it('refuses in the answer what cannot work', async () => {

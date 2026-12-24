@@ -14,7 +14,7 @@ import {
   reapStaleInFlightRuns
 } from '../engine/locks'
 import { readJsonIfExists } from '../engine/utils'
-import type { SmartFlowsEngine, SmartFlowsLiveEvent } from '../engine/workflows'
+import type { SmartFlowsEngine, SmartFlowsLiveEvent, StartHook } from '../engine/workflows'
 import { TaskGraphArtifactSchema, type TaskGraphArtifact } from '../schemas/artifacts'
 import {
   PresetNameSchema,
@@ -22,6 +22,7 @@ import {
   type EffectiveSmartFlowsConfig
 } from '../schemas/config'
 import { errorResponse, errorText, parseRequest, readJsonBody, RequestError } from './errors'
+import { runOperation, type TaskOperations } from './operations'
 
 export interface ImplementationRoutesDeps {
   getEngineForProject: (projectId?: string, repoRootOverride?: string) => {
@@ -30,6 +31,8 @@ export interface ImplementationRoutesDeps {
   }
   broadcast: (projectId: string, event: SmartFlowsLiveEvent) => void
   isShuttingDown: () => boolean
+  operations: TaskOperations
+  startLimitMs: number
 }
 
 async function answer(
@@ -49,7 +52,8 @@ async function answer(
 const TargetSchema = z.object({
   projectId: z.string().optional(),
   repoRoot: z.string().optional(),
-  wait: z.boolean().optional()
+  wait: z.boolean().optional(),
+  expectedActivity: z.string().optional()
 })
 const ScopeSchema = z.object({
   wave: z.number().int().min(0).optional(),
@@ -92,12 +96,12 @@ function parseAction<T extends z.ZodRawShape, U extends z.UnknownKeysParam>(
   body: unknown
 ): { target: z.output<typeof TargetSchema>; options: z.output<z.ZodObject<T, U>> } {
   // `merge` takes over the strictness of its argument.
-  const { projectId, repoRoot, wait, ...options } = parseRequest(
+  const { projectId, repoRoot, wait, expectedActivity, ...options } = parseRequest(
     TargetSchema.merge(schema),
     body
   ) as z.output<typeof TargetSchema>
   return {
-    target: { projectId, repoRoot, wait },
+    target: { projectId, repoRoot, wait, expectedActivity },
     options: options as z.output<z.ZodObject<T, U>>
   }
 }
@@ -199,7 +203,7 @@ export function registerImplementationRoutes(app: Hono, deps: ImplementationRout
   const background = <O extends ImplementOptions | CheckOptions, R, S extends z.ZodRawShape>(
     command: 'implement' | 'check',
     schema: z.ZodObject<S, 'strict'>,
-    run: (engine: SmartFlowsEngine, options: O) => Promise<R>,
+    run: (engine: SmartFlowsEngine, options: O & StartHook) => Promise<R>,
     /** A problem that left no record, so that only the caller knows about it. */
     unrecorded: (result: R) => string | null | undefined
   ): void => {
@@ -212,19 +216,26 @@ export function registerImplementationRoutes(app: Hono, deps: ImplementationRout
         const { engine, projectId } = deps.getEngineForProject(target.projectId, target.repoRoot)
         await refuseEarly(engine, command, options)
         if (deps.isShuttingDown()) throw new RequestError('The server is shutting down.', 503)
-        const work = run(engine, options)
-        if (target.wait) return { result: await work }
-
-        const fail = (reason: string): void =>
-          deps.broadcast(projectId, { type: 'task-updated', taskSlug: slug, badge: 'ERROR', reason })
-        void work.then(
-          (result) => {
+        const { wait, expectedActivity } = target
+        const status = await engine.getTaskStatus(slug)
+        const operation = deps.operations.start({
+          projectId, slug, action: command, expectedActivity, status
+        })
+        const outcome = await runOperation({
+          operation,
+          run: (onStarted) => run(engine, { ...options, onStarted }),
+          unrecorded: (result) => {
             const problem = unrecorded(result)
-            if (problem) fail(problem)
+            return problem ? new ImplementRefusedError(problem) : null
           },
-          (err) => fail(errorText(err))
-        )
-        return { queued: true, slug, action: command }
+          onLateFailure: (err) =>
+            deps.broadcast(projectId, {
+              type: 'task-updated', taskSlug: slug, badge: 'ERROR', reason: errorText(err)
+            }),
+          wait,
+          limitMs: deps.startLimitMs
+        })
+        return 'result' in outcome ? outcome : { ...outcome, slug, action: command }
       })
     )
   }
@@ -232,13 +243,13 @@ export function registerImplementationRoutes(app: Hono, deps: ImplementationRout
   background(
     'implement',
     ImplementBodySchema,
-    (engine, options: ImplementOptions): Promise<ImplementResult> => engine.runImplement(options),
+    (engine, options: ImplementOptions & StartHook): Promise<ImplementResult> => engine.runImplement(options),
     (result) => (result.runId === null ? result.reasons[0]?.message : null)
   )
   background(
     'check',
     CheckBodySchema,
-    (engine, options: CheckOptions): Promise<CheckResult> => engine.runCheck(options),
+    (engine, options: CheckOptions & StartHook): Promise<CheckResult> => engine.runCheck(options),
     (result) => (result.recordPath === null ? result.message : null)
   )
 
