@@ -29,6 +29,7 @@ import {
   isRunningBadge,
   originPill
 } from '../../model/taskPresentation'
+import { LoadNotice, RefreshNotice } from '../../app/LoadNotice'
 import { EscalationBanner } from '../workbench/EscalationBanner'
 import {
   Button,
@@ -43,9 +44,12 @@ import {
 
 export function HomeView({
   project,
-  tasks,
+  tasks: loadedTasks,
+  tasksError,
+  onRetryTasks,
   unreadableTasks = [],
-  alerts = [],
+  alerts,
+  alertsError,
   onRefreshAlerts,
   onOpenTask,
   onOpenClarify,
@@ -55,10 +59,15 @@ export function HomeView({
   onResolveTask
 }: {
   project: ProjectEntry | undefined
-  tasks: TaskSummaryItem[]
+  /** Null until the list has loaded. */
+  tasks: TaskSummaryItem[] | null
+  tasksError: string | null
+  onRetryTasks: () => void
   unreadableTasks?: UnreadableTaskWire[]
-  alerts?: DoctorAlert[]
-  onRefreshAlerts?: () => void
+  /** Null until the first check has answered. */
+  alerts: DoctorAlert[] | null
+  alertsError: string | null
+  onRefreshAlerts: () => void
   onOpenTask: (slug: string) => void
   onOpenClarify: (slug: string) => void
   onOpenNewTask: () => void
@@ -66,8 +75,9 @@ export function HomeView({
   onOpenRuns: () => void
   onResolveTask?: (slug: string, action: 'complete' | 'cancel' | 'reopen') => void
 }) {
+  const tasks = loadedTasks ?? []
   const attentionTasks = tasks.filter((t) => getBadgePresentation(t.state.badge).needsHumanAttention)
-  const sortedAlerts = sortAlerts(alerts)
+  const sortedAlerts = sortAlerts(alerts ?? [])
 
   const copyRemediation = (cmd: string) => {
     void navigator.clipboard?.writeText(cmd).then(() => {
@@ -184,23 +194,36 @@ export function HomeView({
 
       {/* System health strip (above Needs your attention) */}
       <section aria-label="System health">
-        {sortedAlerts.length === 0 ? (
+        {alertsError !== null && (
+          <LoadNotice
+            className={sortedAlerts.length > 0 ? 'mb-3' : undefined}
+            title="Could not check system health"
+            detail={alertsError}
+            onRetry={onRefreshAlerts}
+          />
+        )}
+        {alerts === null ? (
+          alertsError === null && (
+            <div className="rounded-2xl border border-hairline bg-surface px-4 py-2.5 text-xs text-fg-muted">
+              Checking system health…
+            </div>
+          )
+        ) : sortedAlerts.length === 0 ? (
+          alertsError === null && (
           <div className="flex items-center justify-between gap-3 rounded-2xl border border-hairline bg-surface px-4 py-2.5 text-xs text-fg-secondary">
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-success-fg" />
               <span className="font-medium text-fg">All systems healthy</span>
             </div>
             <div className="flex items-center gap-2">
-              {onRefreshAlerts && (
-                <button
-                  type="button"
-                  onClick={onRefreshAlerts}
-                  className="inline-flex items-center gap-1 text-fg-muted hover:text-fg cursor-pointer"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                  <span>Refresh</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={onRefreshAlerts}
+                className="inline-flex items-center gap-1 text-fg-muted hover:text-fg cursor-pointer"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Refresh</span>
+              </button>
               {project && (
                 <a
                   href={doctorLink(project.id)}
@@ -211,6 +234,7 @@ export function HomeView({
               )}
             </div>
           </div>
+          )
         ) : (
           <div className="rounded-2xl border border-attention-border/40 bg-surface p-4 space-y-3 shadow-sf-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -219,16 +243,14 @@ export function HomeView({
                 <span>System health ({sortedAlerts.length})</span>
               </div>
               <div className="flex items-center gap-3 text-xs">
-                {onRefreshAlerts && (
-                  <button
-                    type="button"
-                    onClick={onRefreshAlerts}
-                    className="inline-flex items-center gap-1 text-fg-muted hover:text-fg cursor-pointer"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    <span>Refresh</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={onRefreshAlerts}
+                  className="inline-flex items-center gap-1 text-fg-muted hover:text-fg cursor-pointer"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Refresh</span>
+                </button>
                 {project && (
                   <a
                     href={doctorLink(project.id)}
@@ -277,6 +299,10 @@ export function HomeView({
         )}
       </section>
 
+      {loadedTasks !== null && tasksError !== null && (
+        <RefreshNotice detail={tasksError} onRetry={onRetryTasks} />
+      )}
+
       {tasks.map((item) => (
         <EscalationBanner
           key={item.slug}
@@ -303,8 +329,14 @@ export function HomeView({
         </section>
       )}
 
-      {/* Empty state */}
-      {tasks.length === 0 ? (
+      {/* Failed, loading, empty and loaded are four different states */}
+      {loadedTasks === null ? (
+        tasksError !== null ? (
+          <LoadNotice title="Could not load the tasks" detail={tasksError} onRetry={onRetryTasks} />
+        ) : (
+          <p className="py-10 text-center text-sm text-fg-muted">Loading tasks…</p>
+        )
+      ) : tasks.length === 0 && unreadableTasks.length > 0 ? null : tasks.length === 0 ? (
         <EmptyState
           icon={<FolderPlus className="h-6 w-6" />}
           title="Create your first planning task"

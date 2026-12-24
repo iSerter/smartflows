@@ -18,7 +18,9 @@ export function Sidebar({
   activeKind,
   activeSlug,
   tasks,
-  tasksKnown,
+  tasksError,
+  hasUnreadableTasks,
+  onRetryTasks,
   projectUnavailable,
   onSelectHome,
   onSelectTask,
@@ -29,9 +31,11 @@ export function Sidebar({
   collapsed: boolean
   activeKind: 'home' | 'task' | 'runs' | 'settings'
   activeSlug: string | null
-  tasks: TaskSummaryItem[]
-  /** False when the list failed to load or leaves out unreadable tasks. */
-  tasksKnown: boolean
+  /** Null until the list has loaded. */
+  tasks: TaskSummaryItem[] | null
+  tasksError: string | null
+  hasUnreadableTasks: boolean
+  onRetryTasks: () => void
   projectUnavailable: boolean
   onSelectHome: () => void
   onSelectTask: (slug: string) => void
@@ -39,9 +43,10 @@ export function Sidebar({
   onOpenNewTask: () => void
   onOpenRegister: () => void
 }) {
-  const needsYou = tasks.filter((t) => getBadgePresentation(t.state.badge).needsHumanAttention)
-  const running = tasks.filter((t) => isRunningBadge(t.state.badge))
-  const doneAndDraft = tasks.filter(
+  const known = tasks ?? []
+  const needsYou = known.filter((t) => getBadgePresentation(t.state.badge).needsHumanAttention)
+  const running = known.filter((t) => isRunningBadge(t.state.badge))
+  const doneAndDraft = known.filter(
     (t) =>
       !getBadgePresentation(t.state.badge).needsHumanAttention &&
       !isRunningBadge(t.state.badge)
@@ -214,7 +219,20 @@ export function Sidebar({
               </div>
             )}
 
-            {tasks.length === 0 && tasksKnown && !collapsed && (
+            {tasksError !== null && !collapsed && (
+              <div className="space-y-1.5 px-3 py-2 text-xs text-danger-fg">
+                <p>{tasks ? 'Could not refresh the tasks.' : 'Could not load the tasks.'}</p>
+                <Button variant="secondary" size="xs" onClick={onRetryTasks}>
+                  Retry
+                </Button>
+              </div>
+            )}
+
+            {tasks === null && tasksError === null && !collapsed && (
+              <div className="px-3 py-4 text-sm text-fg-muted">Loading tasks…</div>
+            )}
+
+            {tasks?.length === 0 && !hasUnreadableTasks && !collapsed && (
               <div className="px-3 py-4 text-sm text-fg-muted">
                 No tasks in this repository yet.
               </div>

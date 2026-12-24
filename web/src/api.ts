@@ -1,9 +1,11 @@
 import type {
   AlertsResponseWire,
+  ApiErrorCodeWire,
   GithubStatusWire,
   ImplementationEscalationWire,
   ImplementationStateWire,
   LiveRunSummaryWire,
+  TaskActivityWire,
   TaskLifecycleBadge,
   TaskOriginWire,
   UnreadableTaskWire
@@ -85,6 +87,7 @@ export interface TaskSummaryItem {
   slug: string
   manifest: any
   state: EvaluatedTaskStateDto
+  activity: TaskActivityWire
   origin?: TaskOriginWire
 }
 
@@ -95,6 +98,7 @@ export interface FullTaskDetail {
   config: any
   manifest: any
   state: EvaluatedTaskStateDto
+  activity: TaskActivityWire
   origin?: TaskOriginWire
   documents: {
     briefMarkdown: string
@@ -219,7 +223,7 @@ export interface ConfigValidationIssue {
 
 export interface ApiError extends Error {
   status?: number
-  code?: string
+  code?: ApiErrorCodeWire
   currentSha256?: string | null
   issues?: ConfigValidationIssue[]
 }
@@ -239,6 +243,12 @@ let unauthorizedHandler: (() => void) | null = null
 
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
   unauthorizedHandler = fn
+}
+
+let projectNotFoundHandler: (() => void) | null = null
+
+export function setProjectNotFoundHandler(fn: (() => void) | null): void {
+  projectNotFoundHandler = fn
 }
 
 async function apiFetch<T = any>(
@@ -268,6 +278,7 @@ async function apiFetch<T = any>(
     const err = new Error(data?.error ?? `HTTP ${res.status}`) as ApiError
     err.status = res.status
     if (typeof data?.code === 'string') err.code = data.code
+    if (err.code === 'PROJECT_NOT_FOUND') projectNotFoundHandler?.()
     if ('currentSha256' in (data ?? {})) err.currentSha256 = data.currentSha256 ?? null
     throw err
   }
@@ -343,7 +354,12 @@ export async function createTaskApi(params: {
   slug: string
   preset?: string
   briefContent?: string
-}): Promise<{ slug: string; manifest: any; state: EvaluatedTaskStateDto }> {
+}): Promise<{
+  slug: string
+  manifest: any
+  state: EvaluatedTaskStateDto
+  activity: TaskActivityWire
+}> {
   return apiFetch('/api/tasks', {
     method: 'POST',
     body: JSON.stringify(params)
@@ -553,6 +569,7 @@ export async function fetchConfig(
   projectId?: string,
   signal?: AbortSignal
 ): Promise<{
+  projectId: string
   configPath: string
   existsOnDisk: boolean
   raw: any

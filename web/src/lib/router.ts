@@ -215,6 +215,43 @@ export function navigate(route: Route, opts?: { replace?: boolean }): void {
   }
 }
 
+export type RoutePatch = Partial<Omit<Extract<Route, { kind: 'task' }>, 'kind'>> & {
+  kind?: Route['kind']
+  tab?: SettingsTabId
+}
+
+/** Fields that are left out are not compared. */
+export interface ExpectedRoute {
+  projectId: string
+  kind?: Route['kind']
+  slug?: string
+}
+
+function currentRouteIf(expected: ExpectedRoute): Route | null {
+  const current = parseRoute(getHashSnapshot())
+  if (!current || current.projectId !== expected.projectId) return null
+  if (expected.kind && current.kind !== expected.kind) return null
+  if (expected.slug && (current.kind !== 'task' || current.slug !== expected.slug)) return null
+  return current
+}
+
+export function isAtRoute(expected: ExpectedRoute): boolean {
+  return currentRouteIf(expected) !== null
+}
+
+/**
+ * Changes parts of the current URL. Does nothing if the user is no longer at `expected`, so
+ * code that has waited for something cannot pull them back.
+ */
+export function patchRoute(
+  expected: ExpectedRoute,
+  patch: RoutePatch,
+  opts: { replace: boolean } = { replace: true }
+): void {
+  const current = currentRouteIf(expected)
+  if (current) navigate({ ...current, ...patch } as Route, opts)
+}
+
 export function useHash(): string {
   return useSyncExternalStore(subscribeHash, getHashSnapshot, () => '')
 }

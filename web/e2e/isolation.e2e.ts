@@ -31,7 +31,7 @@ describe('with the first task open', () => {
       await expect.poll(() => slow.hits).toBeGreaterThan(0)
     })
 
-    it.fails('shows nothing of the first task under the URL of the second', async () => {
+    it('shows nothing of the first task under the URL of the second', async () => {
       expect(page.url()).toContain('/t/02-second')
       expect(await ui.main(page).innerText()).not.toContain('The first brief')
       expect(await ui.button(page, 'Reopen task').count()).toBe(0)
@@ -40,7 +40,7 @@ describe('with the first task open', () => {
       await expectVisible(ui.button(page, 'Start planning'))
     })
 
-    it.fails('stops the loading bar when the user leaves the slow task', async () => {
+    it('stops the loading bar when the user leaves the slow task', async () => {
       await expectVisible(ui.loadingBar(page))
       await ui.sidebar(page).getByRole('button', { name: 'Home', exact: true }).click()
       await expectVisible(ui.row(page, '01-first'))
@@ -56,7 +56,7 @@ describe('with the first task open', () => {
       await expect.poll(() => failing.hits).toBeGreaterThan(0)
     })
 
-    it.fails('shows the error and recovers with Retry', async () => {
+    it('shows the error and recovers with Retry', async () => {
       await expectVisible(ui.main(page).getByText('Simulated failure'), 2_000)
       expect(page.url()).toContain('/t/02-second')
       expect(await ui.main(page).innerText()).not.toContain('The first brief')
@@ -66,7 +66,7 @@ describe('with the first task open', () => {
     })
   })
 
-  it.fails('closes an open sheet when browser back leads to another task', async () => {
+  it('closes an open sheet when browser back leads to another task', async () => {
     await h.goTo(page, h.task(h.alpha, '02-second'))
     await expectVisible(ui.main(page).getByRole('heading', { name: 'The second brief' }))
     await ui.button(page, '+ Proposal').click()
@@ -86,7 +86,7 @@ describe('with a slow second repository', () => {
     await expect.poll(() => slow.hits).toBeGreaterThan(0)
   })
 
-  it.fails('shows no task of the first repository under the name of the second', async () => {
+  it('shows no task of the first repository under the name of the second', async () => {
     await expectVisible(ui.main(page).getByRole('heading', { name: 'beta' }))
     expect(await page.getByText('01-first').count()).toBe(0)
     expect(await page.getByText('Create your first planning task').count()).toBe(0)

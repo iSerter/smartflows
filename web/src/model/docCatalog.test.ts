@@ -70,6 +70,7 @@ function makeDetail(): FullTaskDetail {
       ],
       subtasks: [{ path: 'subtasks/T01-shared.md', markdown: '# T01' }]
     },
+    activity: { token: 'a1', operations: [] },
     records: {
       findingsLedger: null,
       decisions: null,

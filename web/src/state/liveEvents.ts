@@ -3,7 +3,8 @@ import type { LiveEventWire, LiveRunSummaryWire } from '../../../src/schemas/wir
 import { fetchLiveRuns, getSessionStatus } from '../api'
 
 export const MAX_EVENTS_PER_RUN = 250
-export const REFETCH_COALESCE_MS = 250
+/** Of the finished runs. Running ones are always kept. */
+export const MAX_FINISHED_RUNS = 200
 
 export type SseConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting'
 
@@ -21,10 +22,10 @@ export interface LiveEventsSnapshot {
 }
 
 export interface LiveEventsCallbacks {
-  getActiveProjectId: () => string
-  getOpenTaskSlug: () => string | null
-  onRefetchTasks: (projectId: string) => void
-  onRefetchTaskDetail: (projectId: string, slug: string) => void
+  /** Every event except the output of agents. */
+  onEvent: (ev: LiveEventWire) => void
+  /** Also for the first connection. Events may have been missed before it. */
+  onConnected: () => void
   onErrorToast: (projectId: string, taskSlug: string, reason: string) => void
   onUnauthorized: () => void
 }
@@ -52,18 +53,36 @@ const defaultScheduler: LiveEventsScheduler = {
   clearTimeout: (id) => clearTimeout(id)
 }
 
+/** Drops the oldest finished runs. Never drops a running one. */
+function trimRuns(runs: Map<string, LiveRunSummaryWire>): Map<string, LiveRunSummaryWire> {
+  const finished = [...runs.values()].filter((r) => r.status !== 'running')
+  if (finished.length <= MAX_FINISHED_RUNS) return runs
+  const endOf = (r: LiveRunSummaryWire): string => r.finishedAt ?? r.startedAt
+  finished.sort((a, b) => endOf(b).localeCompare(endOf(a)))
+  for (const run of finished.slice(MAX_FINISHED_RUNS)) runs.delete(run.agentRunId)
+  return runs
+}
+
 export function reduceLiveEvent(
   runs: Map<string, LiveRunSummaryWire>,
   ev: LiveEventWire
 ): Map<string, LiveRunSummaryWire> {
-  if (ev.type === 'task-updated' || ev.type === 'implementation-updated') {
+  if (
+    ev.type !== 'agent-run-started' &&
+    ev.type !== 'agent-cli-event' &&
+    ev.type !== 'agent-run-finished'
+  ) {
     return runs
   }
 
   const next = new Map(runs)
+  const existing = next.get(ev.agentRunId)
   if (ev.type === 'agent-run-started') {
-    const existing = next.get(ev.agentRunId)
     next.set(ev.agentRunId, {
+      status: 'running',
+      recentEvents: [],
+      // A run that has already finished stays finished.
+      ...existing,
       agentRunId: ev.agentRunId,
       projectId: ev.projectId,
       taskSlug: ev.taskSlug,
@@ -71,91 +90,86 @@ export function reduceLiveEvent(
       agentId: ev.agentId,
       provider: ev.provider,
       model: ev.model,
-      startedAt: ev.startedAt,
-      status: 'running',
-      recentEvents: existing?.recentEvents ?? []
+      startedAt: ev.startedAt
     })
     return next
+  }
+
+  // An event of a run whose start this page has not seen. The runs list fills in the rest.
+  const base: LiveRunSummaryWire = existing ?? {
+    agentRunId: ev.agentRunId,
+    projectId: ev.projectId,
+    taskSlug: ev.taskSlug,
+    command: 'running',
+    agentId: ev.agentId,
+    provider: 'unknown',
+    model: 'hydrating…',
+    startedAt: new Date().toISOString(),
+    status: 'running',
+    recentEvents: []
   }
 
   if (ev.type === 'agent-cli-event') {
-    const existing = next.get(ev.agentRunId)
-    const base: LiveRunSummaryWire = existing ?? {
-      agentRunId: ev.agentRunId,
-      projectId: ev.projectId,
-      taskSlug: ev.taskSlug,
-      command: 'running',
-      agentId: ev.agentId,
-      provider: 'unknown',
-      model: 'hydrating…',
-      startedAt: new Date().toISOString(),
-      status: 'running',
-      recentEvents: []
-    }
-    const appended = [...base.recentEvents, ev.event]
-    const recentEvents =
-      appended.length > MAX_EVENTS_PER_RUN
-        ? appended.slice(appended.length - MAX_EVENTS_PER_RUN)
-        : appended
-    next.set(ev.agentRunId, { ...base, recentEvents })
-    return next
-  }
-
-  if (ev.type === 'agent-run-finished') {
-    const existing = next.get(ev.agentRunId)
-    const base: LiveRunSummaryWire = existing ?? {
-      agentRunId: ev.agentRunId,
-      projectId: ev.projectId,
-      taskSlug: ev.taskSlug,
-      command: 'completed',
-      agentId: ev.agentId,
-      provider: 'unknown',
-      model: '',
-      startedAt: new Date().toISOString(),
-      status: ev.ok ? 'completed' : 'failed',
-      recentEvents: []
-    }
     next.set(ev.agentRunId, {
       ...base,
-      status: ev.ok ? 'completed' : 'failed',
-      finishedAt: new Date().toISOString(),
-      durationMs: ev.durationMs,
-      tokensIn: ev.tokensIn,
-      tokensOut: ev.tokensOut,
-      errorMessage: ev.errorMessage
+      recentEvents: [...base.recentEvents, ev.event].slice(-MAX_EVENTS_PER_RUN)
     })
     return next
   }
 
-  return runs
+  next.set(ev.agentRunId, {
+    ...base,
+    status: ev.ok ? 'completed' : 'failed',
+    finishedAt: new Date().toISOString(),
+    durationMs: ev.durationMs,
+    tokensIn: ev.tokensIn,
+    tokensOut: ev.tokensOut,
+    errorMessage: ev.errorMessage
+  })
+  return trimRuns(next)
 }
 
+/**
+ * Takes over what `/api/runs` says. `knownBefore` holds the runs that were running here before
+ * a request for *all* runs began. The server would list them, so a missing one has ended.
+ */
 export function mergeHydratedRuns(
   current: Map<string, LiveRunSummaryWire>,
-  incoming: LiveRunSummaryWire[]
+  incoming: LiveRunSummaryWire[],
+  knownBefore: ReadonlySet<string> = new Set()
 ): Map<string, LiveRunSummaryWire> {
   const next = new Map(current)
   for (const run of incoming) {
     const prev = next.get(run.agentRunId)
-    if (!prev) {
-      next.set(run.agentRunId, {
+    // Whichever copy holds more output is the newer one.
+    const longer =
+      prev && prev.recentEvents.length >= run.recentEvents.length ? prev : run
+    const merged = { ...run, recentEvents: longer.recentEvents.slice(-MAX_EVENTS_PER_RUN) }
+    if (prev && prev.status !== 'running' && run.status === 'running') {
+      // The answer is older than the end of the run. It only adds missing details.
+      merged.status = prev.status
+      merged.finishedAt = prev.finishedAt
+      merged.durationMs = prev.durationMs
+      merged.tokensIn = prev.tokensIn
+      merged.tokensOut = prev.tokensOut
+      merged.errorMessage = prev.errorMessage
+    }
+    next.set(run.agentRunId, merged)
+  }
+
+  const listed = new Set(incoming.map((r) => r.agentRunId))
+  for (const id of knownBefore) {
+    const run = next.get(id)
+    if (run?.status === 'running' && !listed.has(id)) {
+      next.set(id, {
         ...run,
-        recentEvents: run.recentEvents.slice(-MAX_EVENTS_PER_RUN)
-      })
-    } else {
-      // Preserve live events if local buffer is fresher, otherwise take server hydrated copy
-      const recentEvents =
-        prev.recentEvents.length >= run.recentEvents.length
-          ? prev.recentEvents.slice(-MAX_EVENTS_PER_RUN)
-          : run.recentEvents.slice(-MAX_EVENTS_PER_RUN)
-      next.set(run.agentRunId, {
-        ...prev,
-        ...run,
-        recentEvents
+        status: 'failed',
+        finishedAt: new Date().toISOString(),
+        errorMessage: 'Interrupted'
       })
     }
   }
-  return next
+  return trimRuns(next)
 }
 
 export function selectRunsForView(
@@ -204,10 +218,6 @@ export class LiveEventsStore {
   private reconnectDelayMs = 1000
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
-
-  private refetchTimer: ReturnType<typeof setTimeout> | null = null
-  private pendingRefetchTasks = false
-  private pendingRefetchDetailSlug: string | null = null
 
   private callbacks: LiveEventsCallbacks | null = null
   private readonly scheduler: LiveEventsScheduler
@@ -267,77 +277,39 @@ export class LiveEventsStore {
     this.scheduleNotify()
   }
 
-  hydrateRuns(incoming: LiveRunSummaryWire[]): void {
-    const merged = mergeHydratedRuns(this.snapshot.runs, incoming)
-    this.updateSnapshot({ runs: merged })
-  }
-
+  /** Loads the runs of one repository, or of all of them. */
   async refreshRuns(projectId?: string): Promise<void> {
+    const running = this.snapshot.runsList.filter((r) => r.status === 'running')
+    const knownBefore = new Set(projectId ? [] : running.map((r) => r.agentRunId))
     try {
       const res = await this.fetchRunsFn(projectId)
-      this.hydrateRuns(res.runs)
+      this.updateSnapshot({ runs: mergeHydratedRuns(this.snapshot.runs, res.runs, knownBefore) })
     } catch {
-      /* ignore transient hydration failure */
+      /* The next connection or focus tries again. */
     }
-  }
-
-  private scheduleCoalescedRefetch(projectId: string, taskSlug: string): void {
-    const activeProject = this.callbacks?.getActiveProjectId()
-    if (!activeProject || projectId !== activeProject) return
-
-    this.pendingRefetchTasks = true
-    const openSlug = this.callbacks?.getOpenTaskSlug()
-    if (openSlug && openSlug === taskSlug) {
-      this.pendingRefetchDetailSlug = openSlug
-    }
-
-    if (this.refetchTimer !== null) return
-    this.refetchTimer = this.scheduler.setTimeout(() => {
-      this.refetchTimer = null
-      const curProject = this.callbacks?.getActiveProjectId()
-      const shouldRefetchTasks = this.pendingRefetchTasks
-      const slugToRefetch = this.pendingRefetchDetailSlug
-      this.pendingRefetchTasks = false
-      this.pendingRefetchDetailSlug = null
-
-      if (curProject && shouldRefetchTasks) {
-        this.callbacks?.onRefetchTasks(curProject)
-      }
-      if (curProject && slugToRefetch && this.callbacks?.getOpenTaskSlug() === slugToRefetch) {
-        this.callbacks?.onRefetchTaskDetail(curProject, slugToRefetch)
-      }
-    }, REFETCH_COALESCE_MS)
   }
 
   handleEvent(ev: LiveEventWire): void {
-    const unknownPlaceholder =
-      ev.type === 'agent-cli-event' && !this.snapshot.runs.has(ev.agentRunId)
+    const isUnknownRun =
+      (ev.type === 'agent-cli-event' || ev.type === 'agent-run-finished') &&
+      !this.snapshot.runs.has(ev.agentRunId)
 
     const nextRuns = reduceLiveEvent(this.snapshot.runs, ev)
-    if (nextRuns !== this.snapshot.runs) {
-      this.updateSnapshot({ runs: nextRuns })
-    }
+    if (nextRuns !== this.snapshot.runs) this.updateSnapshot({ runs: nextRuns })
+    if (isUnknownRun) void this.refreshRuns(ev.projectId)
 
-    if (unknownPlaceholder) {
-      void this.refreshRuns(ev.projectId)
+    if (ev.type === 'task-updated' && ev.badge === 'ERROR') {
+      this.updateSnapshot({
+        lastErrorEvent: {
+          projectId: ev.projectId,
+          taskSlug: ev.taskSlug,
+          reason: ev.reason,
+          at: Date.now()
+        }
+      })
+      this.callbacks?.onErrorToast(ev.projectId, ev.taskSlug, ev.reason)
     }
-
-    if (ev.type === 'task-updated') {
-      if (ev.badge === 'ERROR') {
-        this.updateSnapshot({
-          lastErrorEvent: {
-            projectId: ev.projectId,
-            taskSlug: ev.taskSlug,
-            reason: ev.reason,
-            at: Date.now()
-          }
-        })
-        this.callbacks?.onErrorToast(ev.projectId, ev.taskSlug, ev.reason)
-      }
-      this.scheduleCoalescedRefetch(ev.projectId, ev.taskSlug)
-    } else if (ev.type === 'agent-run-finished' || ev.type === 'implementation-updated') {
-      this.scheduleCoalescedRefetch(ev.projectId, ev.taskSlug)
-    }
+    if (ev.type !== 'agent-cli-event') this.callbacks?.onEvent(ev)
   }
 
   start(): void {
@@ -351,10 +323,6 @@ export class LiveEventsStore {
     if (this.reconnectTimer !== null) {
       this.scheduler.clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
-    }
-    if (this.refetchTimer !== null) {
-      this.scheduler.clearTimeout(this.refetchTimer)
-      this.refetchTimer = null
     }
     if (this.rafId !== null) {
       this.scheduler.cancelAnimationFrame(this.rafId)
@@ -378,21 +346,10 @@ export class LiveEventsStore {
     this.es = es
 
     es.addEventListener('connected', () => {
-      const wasErrored = this.hadErrorSinceConnected
       this.hadErrorSinceConnected = false
       this.reconnectDelayMs = 1000
       this.updateSnapshot({ status: 'connected' })
-
-      if (wasErrored) {
-        // Full rehydrate on reconnect
-        const activeProj = this.callbacks?.getActiveProjectId()
-        void this.refreshRuns()
-        if (activeProj) {
-          this.callbacks?.onRefetchTasks(activeProj)
-          const openSlug = this.callbacks?.getOpenTaskSlug()
-          if (openSlug) this.callbacks?.onRefetchTaskDetail(activeProj, openSlug)
-        }
-      }
+      this.callbacks?.onConnected()
     })
 
     const bind = (type: LiveEventWire['type']) => {
@@ -411,6 +368,9 @@ export class LiveEventsStore {
     bind('agent-run-finished')
     bind('task-updated')
     bind('implementation-updated')
+    bind('task-activity')
+    bind('project-updated')
+    bind('projects-updated')
 
     es.onerror = () => {
       this.hadErrorSinceConnected = true

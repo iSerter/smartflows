@@ -5,6 +5,7 @@ import {
   createInitialEditorSession,
   editorSessionReducer,
   readDraftFromStorage,
+  unsavedDraft,
   writeDraftToStorage
 } from './editorSession'
 
@@ -76,5 +77,39 @@ describe('editorSession CAS reducer', () => {
     expect(readDraftFromStorage(key, memStorage)).toBe('# Draft')
     clearDraftFromStorage(key, memStorage)
     expect(readDraftFromStorage(key, memStorage)).toBeNull()
+  })
+})
+
+describe('unsavedDraft', () => {
+  it('returns text that only this page has, and never a saved one', () => {
+    const started = editorSessionReducer(createInitialEditorSession(), {
+      type: 'START_EDIT',
+      kind: 'brief',
+      baseSha256: 'sha-1',
+      baseContent: 'old'
+    })
+    expect(unsavedDraft(started)).toBeNull()
+    const changed = editorSessionReducer(started, { type: 'CHANGE_DRAFT', content: 'new' })
+    expect(unsavedDraft(changed)).toBe('new')
+    const saving = editorSessionReducer(changed, { type: 'SAVE_START' })
+    expect(unsavedDraft(saving)).toBe('new')
+    expect(
+      unsavedDraft(
+        editorSessionReducer(saving, {
+          type: 'SAVE_CONFLICT',
+          currentSha256: 'sha-2',
+          errorMessage: 'conflict'
+        })
+      )
+    ).toBe('new')
+    expect(
+      unsavedDraft(
+        editorSessionReducer(saving, {
+          type: 'SAVE_SUCCESS',
+          newSha256: 'sha-3',
+          savedContent: 'new'
+        })
+      )
+    ).toBeNull()
   })
 })

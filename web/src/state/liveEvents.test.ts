@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { LiveEventWire, LiveRunSummaryWire } from '../../../src/schemas/wireTypes'
 import {
   LiveEventsStore,
   MAX_EVENTS_PER_RUN,
-  REFETCH_COALESCE_MS,
+  MAX_FINISHED_RUNS,
+  mergeHydratedRuns,
+  reduceLiveEvent,
   selectRunsForView,
   type EventSourceLike
 } from './liveEvents'
@@ -30,6 +33,53 @@ class FakeEventSource implements EventSourceLike {
     this.readyState = 2
   }
 }
+
+function fakeCallbacks() {
+  return {
+    onEvent: vi.fn<(ev: LiveEventWire) => void>(),
+    onConnected: vi.fn(),
+    onErrorToast: vi.fn(),
+    onUnauthorized: vi.fn()
+  }
+}
+
+function run(id: string, patch: Partial<LiveRunSummaryWire> = {}): LiveRunSummaryWire {
+  return {
+    agentRunId: id,
+    projectId: 'p1',
+    taskSlug: '01-t',
+    command: 'master',
+    agentId: 'claude-opus',
+    provider: 'claude-code',
+    model: 'opus',
+    startedAt: '2026-01-01T00:00:01.000Z',
+    status: 'running',
+    recentEvents: [],
+    ...patch
+  }
+}
+
+const started = (agentRunId: string, projectId: string): LiveEventWire => ({
+  type: 'agent-run-started',
+  projectId,
+  agentRunId,
+  taskSlug: '01-t',
+  command: 'plan',
+  agentId: 'claude-opus',
+  provider: 'claude-code',
+  model: 'opus',
+  startedAt: '2026-01-01T00:00:02.000Z'
+})
+
+const finished = (agentRunId: string): LiveEventWire => ({
+  type: 'agent-run-finished',
+  projectId: 'p1',
+  agentRunId,
+  taskSlug: '01-t',
+  agentId: 'claude-opus',
+  ok: true,
+  durationMs: 5
+})
 
 describe('LiveEventsStore', () => {
   it('reduces started/cli-event/finished, enforces 250-event cap, and batches notifies per rAF', () => {
@@ -98,149 +148,127 @@ describe('LiveEventsStore', () => {
     expect(store.getSnapshot().runs.get('run-1')!.status).toBe('completed')
   })
 
-  it('filters non-active projects, counts +N elsewhere, creates unknown-run placeholders, and coalesces refetches over 250ms', async () => {
-    vi.useFakeTimers()
-    try {
-      const fetchRunsFn = vi.fn(async () => ({
-        runs: [
-          {
-            agentRunId: 'unknown-1',
-            projectId: 'p1',
-            taskSlug: '01-t',
-            command: 'master',
-            agentId: 'claude-opus',
-            provider: 'claude-code',
-            model: 'opus',
-            startedAt: '2026-01-01T00:00:01.000Z',
-            status: 'running' as const,
-            recentEvents: []
-          }
-        ]
-      }))
+  it('counts runs elsewhere, loads the details of unknown runs, and reports errors', async () => {
+    const fetchRunsFn = vi.fn(async () => ({ runs: [run('unknown-1', { model: 'opus' })] }))
+    const store = new LiveEventsStore({ fetchRunsFn })
+    const callbacks = fakeCallbacks()
+    store.setCallbacks(callbacks)
 
-      const store = new LiveEventsStore({ fetchRunsFn })
-      const refetchTasks = vi.fn()
-      const refetchDetail = vi.fn()
-      const errorToast = vi.fn()
-
-      store.setCallbacks({
-        getActiveProjectId: () => 'p1',
-        getOpenTaskSlug: () => '01-t',
-        onRefetchTasks: refetchTasks,
-        onRefetchTaskDetail: refetchDetail,
-        onErrorToast: errorToast,
-        onUnauthorized: vi.fn()
-      })
-
-      // Unknown run cli-event creates placeholder and triggers hydration
-      store.handleEvent({
-        type: 'agent-cli-event',
-        projectId: 'p1',
-        agentRunId: 'unknown-1',
-        taskSlug: '01-t',
-        agentId: 'claude-opus',
-        event: { kind: 'thinking', text: 'hi' }
-      })
-      expect(store.getSnapshot().runs.get('unknown-1')).toBeTruthy()
-      await vi.advanceTimersByTimeAsync(1)
-      expect(fetchRunsFn).toHaveBeenCalledWith('p1')
+    store.handleEvent({
+      type: 'agent-cli-event',
+      projectId: 'p1',
+      agentRunId: 'unknown-1',
+      taskSlug: '01-t',
+      agentId: 'claude-opus',
+      event: { kind: 'thinking', text: 'hi' }
+    })
+    expect(store.getSnapshot().runs.get('unknown-1')).toBeTruthy()
+    await vi.waitFor(() =>
       expect(store.getSnapshot().runs.get('unknown-1')?.model).toBe('opus')
+    )
+    expect(fetchRunsFn).toHaveBeenCalledWith('p1')
+    expect(callbacks.onEvent).not.toHaveBeenCalled()
 
-      // Run in another project is stored and counted as elsewhere
-      store.handleEvent({
-        type: 'agent-run-started',
-        projectId: 'p2',
-        agentRunId: 'other-run',
-        taskSlug: '99-other',
-        command: 'plan',
-        agentId: 'agy-gemini',
-        provider: 'antigravity',
-        model: 'gemini',
-        startedAt: '2026-01-01T00:00:02.000Z'
-      })
+    store.handleEvent(started('other-run', 'p2'))
+    const view = selectRunsForView(store.getSnapshot().runsList, 'p1', false)
+    expect(view.visibleRuns.every((r) => r.projectId === 'p1')).toBe(true)
+    expect(view.activeElsewhereCount).toBe(1)
 
-      const view = selectRunsForView(store.getSnapshot().runsList, 'p1', false)
-      expect(view.visibleRuns.every((r) => r.projectId === 'p1')).toBe(true)
-      expect(view.activeElsewhereCount).toBe(1)
-
-      // Burst of task-updated events in p1 & p2: p2 is ignored for refetch, p1 coalesces to 1 call
-      store.handleEvent({ type: 'task-updated', projectId: 'p2', taskSlug: '99-other', badge: 'WORKBENCH_READY', reason: 'r' })
-      store.handleEvent({ type: 'task-updated', projectId: 'p1', taskSlug: '01-t', badge: 'WORKBENCH_READY', reason: 'r1' })
-      store.handleEvent({ type: 'task-updated', projectId: 'p1', taskSlug: '01-t', badge: 'ERROR', reason: 'boom' })
-
-      expect(errorToast).toHaveBeenCalledWith('p1', '01-t', 'boom')
-      expect(refetchTasks).toHaveBeenCalledTimes(0)
-
-      vi.advanceTimersByTime(REFETCH_COALESCE_MS)
-      expect(refetchTasks).toHaveBeenCalledTimes(1)
-      expect(refetchDetail).toHaveBeenCalledTimes(1)
-    } finally {
-      vi.useRealTimers()
-    }
+    store.handleEvent({ type: 'task-updated', projectId: 'p1', taskSlug: '01-t', badge: 'ERROR', reason: 'boom' })
+    expect(callbacks.onErrorToast).toHaveBeenCalledExactlyOnceWith('p1', '01-t', 'boom')
+    expect(callbacks.onEvent).toHaveBeenCalledTimes(2)
   })
 
   it('probes auth on CLOSED stream and triggers onUnauthorized when unauthenticated', async () => {
     const fakeEs = new FakeEventSource()
-    const onUnauthorized = vi.fn()
     const store = new LiveEventsStore({
       createEventSource: () => fakeEs,
       probeAuth: async () => false,
       fetchRunsFn: async () => ({ runs: [] })
     })
-    store.setCallbacks({
-      getActiveProjectId: () => 'p1',
-      getOpenTaskSlug: () => null,
-      onRefetchTasks: vi.fn(),
-      onRefetchTaskDetail: vi.fn(),
-      onErrorToast: vi.fn(),
-      onUnauthorized
-    })
-
+    const callbacks = fakeCallbacks()
+    store.setCallbacks(callbacks)
     store.start()
     fakeEs.readyState = 2 // CLOSED
     fakeEs.onerror?.()
-    await new Promise((r) => setTimeout(r, 10))
-    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(callbacks.onUnauthorized).toHaveBeenCalledTimes(1))
   })
 
-  it('binds implementation-updated and coalesces its refetches', () => {
-    vi.useFakeTimers()
-    try {
-      const fakeEs = new FakeEventSource()
-      const store = new LiveEventsStore({
-        createEventSource: () => fakeEs,
-        fetchRunsFn: async () => ({ runs: [] })
-      })
-      const refetchTasks = vi.fn()
-      const refetchDetail = vi.fn()
-      store.setCallbacks({
-        getActiveProjectId: () => 'p1',
-        getOpenTaskSlug: () => '01-t',
-        onRefetchTasks: refetchTasks,
-        onRefetchTaskDetail: refetchDetail,
-        onErrorToast: vi.fn(),
-        onUnauthorized: vi.fn()
-      })
-      store.start()
-      const runsBefore = store.getSnapshot().runs
+  it('passes on every kind of change and every connection without touching the runs', () => {
+    const fakeEs = new FakeEventSource()
+    const store = new LiveEventsStore({
+      createEventSource: () => fakeEs,
+      fetchRunsFn: async () => ({ runs: [] })
+    })
+    const callbacks = fakeCallbacks()
+    store.setCallbacks(callbacks)
+    store.start()
+    const runsBefore = store.getSnapshot().runs
 
-      for (const scopeId of ['T01', 'T02', 'W0']) {
-        fakeEs.emit('implementation-updated', {
-          type: 'implementation-updated',
-          projectId: 'p1',
-          taskSlug: '01-t',
-          reason: 'build',
-          scopeId
-        })
-      }
-      expect(refetchTasks).not.toHaveBeenCalled()
-      vi.advanceTimersByTime(REFETCH_COALESCE_MS)
-      expect(refetchTasks).toHaveBeenCalledTimes(1)
-      expect(refetchDetail).toHaveBeenCalledExactlyOnceWith('p1', '01-t')
-      expect(store.getSnapshot().runs).toBe(runsBefore)
-      store.stop()
-    } finally {
-      vi.useRealTimers()
-    }
+    fakeEs.emit('connected', {})
+    fakeEs.emit('connected', {})
+    expect(callbacks.onConnected).toHaveBeenCalledTimes(2)
+
+    const events: LiveEventWire[] = [
+      { type: 'implementation-updated', projectId: 'p1', taskSlug: '01-t', reason: 'build', scopeId: 'T01' },
+      { type: 'task-activity', projectId: 'p1', taskSlug: '01-t', reason: 'note' },
+      { type: 'project-updated', projectId: 'p1' },
+      { type: 'projects-updated', projectId: 'p1' }
+    ]
+    for (const ev of events) fakeEs.emit(ev.type, ev)
+    expect(callbacks.onEvent.mock.calls.map(([ev]) => ev)).toEqual(events)
+    expect(store.getSnapshot().runs).toBe(runsBefore)
+    store.stop()
+  })
+})
+
+describe('runs', () => {
+  it('never runs again once it has finished', () => {
+    let runs = reduceLiveEvent(new Map(), finished('r1'))
+    runs = reduceLiveEvent(runs, started('r1', 'p1'))
+    expect(runs.get('r1')).toMatchObject({ status: 'completed', durationMs: 5, provider: 'claude-code' })
+
+    // A late answer only adds what is missing.
+    runs = reduceLiveEvent(new Map(), finished('r1'))
+    runs = mergeHydratedRuns(runs, [run('r1', { model: 'opus' })], new Set(['r1']))
+    expect(runs.get('r1')).toMatchObject({ status: 'completed', durationMs: 5, model: 'opus' })
+  })
+
+  it('marks a run as interrupted only if it was known before a request for all runs', async () => {
+    let answer!: (v: { runs: LiveRunSummaryWire[] }) => void
+    const store = new LiveEventsStore({
+      fetchRunsFn: () => new Promise((resolve) => (answer = resolve))
+    })
+    store.handleEvent(started('old', 'p1'))
+    const refresh = store.refreshRuns()
+    store.handleEvent(started('new', 'p1'))
+    answer({ runs: [] })
+    await refresh
+    expect(store.getSnapshot().runs.get('old')).toMatchObject({
+      status: 'failed',
+      errorMessage: 'Interrupted'
+    })
+    expect(store.getSnapshot().runs.get('new')!.status).toBe('running')
+
+    // The list of one repository says nothing about the others.
+    const partial = store.refreshRuns('p2')
+    answer({ runs: [] })
+    await partial
+    expect(store.getSnapshot().runs.get('new')!.status).toBe('running')
+  })
+
+  it('keeps every running run and the latest finished ones', () => {
+    const many = Array.from({ length: MAX_FINISHED_RUNS + 5 }, (_, i) =>
+      run(`done-${i}`, {
+        status: 'completed',
+        finishedAt: new Date(Date.UTC(2026, 0, 2, 0, 0, i)).toISOString()
+      })
+    )
+    const running = Array.from({ length: MAX_FINISHED_RUNS + 5 }, (_, i) => run(`busy-${i}`))
+    const runs = mergeHydratedRuns(new Map(), [...running, ...many])
+    expect(running.every((r) => runs.has(r.agentRunId))).toBe(true)
+    expect(runs.size).toBe(running.length + MAX_FINISHED_RUNS)
+    expect(runs.has('done-4')).toBe(false)
+    expect(runs.has('done-5')).toBe(true)
   })
 })

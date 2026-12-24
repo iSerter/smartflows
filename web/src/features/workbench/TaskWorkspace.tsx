@@ -22,10 +22,12 @@ import {
   type ApiError,
   type FullTaskDetail
 } from '../../api'
+import { LoadNotice, RefreshNotice } from '../../app/LoadNotice'
 import { cn } from '../../lib/cn'
 import type { AnchoredHeading } from '../../lib/headingAnchors'
 import {
   navigate,
+  patchRoute,
   type DiffLayoutMode,
   type InspectorTabId,
   type Route,
@@ -43,6 +45,7 @@ import {
   createInitialEditorSession,
   editorSessionReducer,
   readDraftFromStorage,
+  unsavedDraft,
   writeDraftToStorage,
   type EditableDocKind
 } from '../../model/editorSession'
@@ -85,26 +88,25 @@ type TaskRoute = Extract<Route, { kind: 'task' }>
 export function TaskWorkspace({
   route,
   detail,
-  loading,
   error,
+  notFound,
   compactViewport,
   wideViewport,
   inspectorOpen,
   onInspectorOpenChange,
   onReloadDetail,
-  onOpenRunsDock,
   onDirtyChange
 }: {
   route: TaskRoute
   detail: FullTaskDetail | null
-  loading: boolean
+  /** Can come with a detail from before. */
   error: string | null
+  notFound: boolean
   compactViewport: boolean
   wideViewport: boolean
   inspectorOpen: boolean
   onInspectorOpenChange: (open: boolean) => void
   onReloadDetail: () => Promise<void>
-  onOpenRunsDock: () => void
   onDirtyChange: (dirty: boolean) => void
 }) {
   const [activeSheet, setActiveSheet] = useState<
@@ -134,15 +136,6 @@ export function TaskWorkspace({
     return () => onDirtyChange(false)
   }, [editorIsDirty, onDirtyChange])
 
-  // Reset editor when switching task slug or project
-  useEffect(() => {
-    dispatchEditor({ type: 'DISCARD' })
-    setBuildScope(null)
-    setDiffTarget(null)
-    setAcknowledging(null)
-    setFindingsScope('')
-  }, [route.projectId, route.slug])
-
   const catalog = useMemo(() => (detail ? buildDocCatalog(detail) : null), [detail])
 
   const primaryKey = useMemo(() => {
@@ -162,21 +155,18 @@ export function TaskWorkspace({
   const inspectorTab: InspectorTabId = route.inspector ?? 'outline'
 
   const updateTaskRoute = useCallback(
-    (patch: Partial<TaskRoute>, opts?: { replace?: boolean }) => {
-      navigate(
-        {
-          ...route,
-          ...patch
-        },
-        { replace: opts?.replace ?? true }
-      )
+    (patch: Partial<Omit<TaskRoute, 'kind'>>, opts: { replace: boolean } = { replace: true }) => {
+      patchRoute({ kind: 'task', projectId: route.projectId, slug: route.slug }, patch, opts)
     },
-    [route]
+    [route.projectId, route.slug]
   )
+  const openRunsDock = useCallback(() => updateTaskRoute({ runsOpen: true }), [updateTaskRoute])
 
   // Observe external disk updates while editing (SSE drift detection without mutating baseSha256)
   useEffect(() => {
     if (!detail || editorSession.status === 'idle' || !editorSession.kind) return
+    // Right after saving, the page still holds the text from before.
+    if (editorSession.status === 'saved') return
     const liveSha =
       editorSession.kind === 'master'
         ? detail.state.masterPlanState.diskSha256
@@ -199,16 +189,36 @@ export function TaskWorkspace({
     editorSession.kind
   ])
 
-  // Debounced draft persistence to sessionStorage['sf.draft.<projectId>.<slug>.<kind>']
+  // Drafts are written 300 ms after the last change, or at once when the page or the editor goes away.
+  const pendingDraftRef = useRef<{ key: string; content: string } | null>(null)
+  const draft = unsavedDraft(editorSession)
+  pendingDraftRef.current =
+    editorSession.kind && draft !== null
+      ? { key: buildDraftStorageKey(route.projectId, route.slug, editorSession.kind), content: draft }
+      : null
+  const flushDraft = useCallback(() => {
+    const pending = pendingDraftRef.current
+    if (pending) writeDraftToStorage(pending.key, pending.content)
+  }, [])
+
   useEffect(() => {
-    if (!editorSession.kind || editorSession.status === 'idle') return
-    if (editorSession.status !== 'dirty' && editorSession.status !== 'conflict') return
-    const key = buildDraftStorageKey(route.projectId, route.slug, editorSession.kind)
-    const timer = setTimeout(() => {
-      writeDraftToStorage(key, editorSession.draftContent)
-    }, 300)
+    if (draft === null) return
+    const timer = setTimeout(flushDraft, 300)
     return () => clearTimeout(timer)
-  }, [route.projectId, route.slug, editorSession.kind, editorSession.status, editorSession.draftContent])
+  }, [draft, flushDraft])
+
+  useEffect(() => {
+    window.addEventListener('pagehide', flushDraft)
+    return () => {
+      window.removeEventListener('pagehide', flushDraft)
+      flushDraft()
+    }
+  }, [flushDraft])
+
+  const closeEditor = useCallback(() => {
+    flushDraft()
+    dispatchEditor({ type: 'DISCARD' })
+  }, [flushDraft])
 
   // Sync deep-linked `?h=...` on initial load / route change
   useEffect(() => {
@@ -296,6 +306,8 @@ export function TaskWorkspace({
         newSha = res.sha256
       }
 
+      // First, so that leaving at this moment cannot bring the saved draft back.
+      pendingDraftRef.current = null
       clearDraftFromStorage(buildDraftStorageKey(route.projectId, route.slug, kind))
       dispatchEditor({ type: 'SAVE_SUCCESS', newSha256: newSha, savedContent: draftContent })
       pushToast({
@@ -307,7 +319,7 @@ export function TaskWorkspace({
       updateTaskRoute({ mode: 'read' })
     } catch (err: any) {
       const apiErr = err as ApiError
-      if (apiErr?.status === 409 || apiErr?.code === 'CAS_CONFLICT') {
+      if (apiErr?.code === 'CAS_CONFLICT') {
         await onReloadDetail()
         dispatchEditor({
           type: 'SAVE_CONFLICT',
@@ -343,7 +355,7 @@ export function TaskWorkspace({
             description: 'Streaming live output in the Runs dock.',
             tone: 'info'
           })
-          onOpenRunsDock()
+          openRunsDock()
         } else if (successMsg) {
           pushToast({ title: successMsg, tone: 'success' })
         }
@@ -357,7 +369,7 @@ export function TaskWorkspace({
         setBusyAction(false)
       }
     },
-    [route.slug, route.projectId, onReloadDetail, onOpenRunsDock]
+    [route.slug, route.projectId, onReloadDetail, openRunsDock]
   )
 
   const handleToggleArchive = useCallback(
@@ -458,7 +470,7 @@ export function TaskWorkspace({
   }
   const openBoard = (patch: Partial<TaskRoute> = {}) => {
     if (!confirmLeaveDirtyEditor()) return
-    dispatchEditor({ type: 'DISCARD' })
+    closeEditor()
     updateTaskRoute({ doc: 'dag', mode: 'read', ...patch })
   }
   const openDoctor = () =>
@@ -505,7 +517,7 @@ export function TaskWorkspace({
         openDoctor()
         break
       case 'watch-live':
-        onOpenRunsDock()
+        openRunsDock()
         break
     }
   }
@@ -544,7 +556,7 @@ export function TaskWorkspace({
         void runAction('plan', undefined, 'Planning batch started')
         break
       case 'watch-live':
-        onOpenRunsDock()
+        openRunsDock()
         break
       case 'answer-clarify':
         updateTaskRoute({ clarify: true }, { replace: false })
@@ -633,7 +645,7 @@ export function TaskWorkspace({
     }
   }
 
-  if (loading && !detail) {
+  if (!detail && error === null) {
     return (
       <div className="flex h-full items-center justify-center p-8 text-xs text-fg-muted">
         Loading workspace…
@@ -644,9 +656,11 @@ export function TaskWorkspace({
   if (!detail || !catalog) {
     return (
       <div className="p-6">
-        <div className="rounded-2xl border border-danger-border/40 bg-danger-bg p-5 text-xs text-danger-fg">
-          {error ?? 'Could not load task details.'}
-        </div>
+        <LoadNotice
+          title="Could not load this task"
+          detail={error}
+          onRetry={() => void onReloadDetail()}
+        />
       </div>
     )
   }
@@ -738,7 +752,10 @@ export function TaskWorkspace({
             slug={route.slug}
             onReloadDetail={onReloadDetail}
             onWorktreeRemoved={() => {
-              navigate({ kind: 'home', projectId: route.projectId }, { replace: true })
+              patchRoute(
+                { kind: 'task', projectId: route.projectId, slug: route.slug },
+                { kind: 'home' }
+              )
             }}
           />
         )}
@@ -752,6 +769,17 @@ export function TaskWorkspace({
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Task Header: Stepper + NextAction + Secondary Action Bar */}
         <div className="shrink-0 space-y-3.5 border-b border-hairline bg-canvas px-5 py-4">
+          {error !== null &&
+            (notFound ? (
+              <LoadNotice
+                title="This task no longer exists on disk"
+                detail="Your unsaved edits are still here. Copy them if you need them."
+                onRetry={() => void onReloadDetail()}
+              />
+            ) : (
+              <RefreshNotice detail={error} onRetry={() => void onReloadDetail()} />
+            ))}
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <LifecycleStepper state={detail.state} />
             <ProvenancePopover detail={detail} />
@@ -918,7 +946,7 @@ export function TaskWorkspace({
           compactViewport={compactViewport}
           onSelectPrimary={(key) => {
             if (!confirmLeaveDirtyEditor()) return
-            dispatchEditor({ type: 'DISCARD' })
+            closeEditor()
             updateTaskRoute({
               doc: key,
               mode: mode === 'edit' ? 'read' : mode
@@ -934,13 +962,13 @@ export function TaskWorkspace({
             if (nextMode === 'edit' && primaryDoc.editableKind) {
               startEditingDoc(primaryDoc.editableKind)
             } else {
-              dispatchEditor({ type: 'DISCARD' })
+              closeEditor()
               updateTaskRoute({ mode: nextMode })
             }
           }}
           onQuickCompare={(preset: QuickComparePreset) => {
             if (!confirmLeaveDirtyEditor()) return
-            dispatchEditor({ type: 'DISCARD' })
+            closeEditor()
             updateTaskRoute({
               doc: preset.leftKey,
               cmp: preset.rightKey,
@@ -976,7 +1004,7 @@ export function TaskWorkspace({
             onSaveEditor={handleSaveEditor}
             onCancelEditor={() => {
               if (!confirmLeaveDirtyEditor()) return
-              dispatchEditor({ type: 'DISCARD' })
+              closeEditor()
               updateTaskRoute({ mode: 'read' })
             }}
             onRebaseEditor={() => {
@@ -1166,7 +1194,7 @@ export function TaskWorkspace({
         detail={detail}
         onSubmitted={(continued) => {
           void onReloadDetail()
-          if (continued) onOpenRunsDock()
+          if (continued) openRunsDock()
         }}
       />
     </div>

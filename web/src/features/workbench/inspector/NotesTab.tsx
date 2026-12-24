@@ -23,6 +23,7 @@ export function NotesTab({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!text.trim()) return
+    const sent = text
     setSubmitting(true)
     try {
       const res = await addTaskNote({
@@ -31,7 +32,8 @@ export function NotesTab({
         text: text.trim(),
         scope
       })
-      setText('')
+      // What was typed while the note was being saved belongs to the next one.
+      setText((current) => (current === sent ? '' : current))
       pushToast({
         title: `Added ${res.note.id}`,
         description: 'Note saved to 00-notes.json without launching any agent runs.',

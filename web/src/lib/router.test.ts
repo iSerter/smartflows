@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { formatRoute, parseRoute, type Route } from './router'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { formatRoute, parseRoute, patchRoute, type Route } from './router'
 
 describe('hash router parseRoute / formatRoute', () => {
   it('round-trips every route shape cleanly', () => {
@@ -64,5 +64,42 @@ describe('hash router parseRoute / formatRoute', () => {
       kind: 'settings',
       projectId: 'proj'
     })
+  })
+})
+
+describe('patchRoute', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  function at(route: Route): { hash: string } {
+    const location = { hash: formatRoute(route), pathname: '/', search: '' }
+    vi.stubGlobal('window', {
+      location,
+      history: {
+        replaceState: (_: unknown, __: string, url: string) => {
+          location.hash = url.slice(url.indexOf('#'))
+        }
+      }
+    })
+    return location
+  }
+  const task: Route = { kind: 'task', projectId: 'p1', slug: 'a', doc: 'master', runsOpen: true }
+
+  it('changes the current URL and keeps what it does not name', () => {
+    const location = at(task)
+    // The page has moved on within the task since the caller looked at the route.
+    patchRoute({ kind: 'task', projectId: 'p1', slug: 'a' }, { mode: 'read' })
+    expect(parseRoute(location.hash)).toEqual({ ...task, mode: 'read' })
+    patchRoute({ kind: 'task', projectId: 'p1', slug: 'a' }, { kind: 'home' }, { replace: false })
+    expect(parseRoute(location.hash)).toEqual({ kind: 'home', projectId: 'p1', runsOpen: true })
+  })
+
+  it.each<[string, Parameters<typeof patchRoute>[0]]>([
+    ['another task', { projectId: 'p1', kind: 'task', slug: 'b' }],
+    ['another repository', { projectId: 'p2', kind: 'task', slug: 'a' }],
+    ['another view', { projectId: 'p1', kind: 'home' }]
+  ])('does nothing when the user has moved on from %s', (_, expected) => {
+    const location = at(task)
+    patchRoute(expected, { mode: 'edit' })
+    expect(parseRoute(location.hash)).toEqual(task)
   })
 })

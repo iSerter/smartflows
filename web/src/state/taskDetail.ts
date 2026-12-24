@@ -1,138 +1,31 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { fetchTaskDetail, type ApiError, type FullTaskDetail } from '../api'
+import { useQuery } from '@tanstack/react-query'
+import { useCallback } from 'react'
+import type { ApiError, FullTaskDetail } from '../api'
+import { errorMessage, taskQuery } from './queries'
+import { liveSync } from './sync'
 
-export interface TaskDetailSnapshot {
+export interface TaskDetail {
+  /** Null until the task has loaded once. An error can come with data from before. */
   detail: FullTaskDetail | null
-  loading: boolean
-  refreshing: boolean
   error: string | null
+  /** The server says that the task does not exist. Any other failure may be temporary. */
   notFound: boolean
+  refreshing: boolean
+  reload: () => Promise<void>
 }
 
-export type FetchTaskDetailFn = (
-  slug: string,
-  projectId: string,
-  signal: AbortSignal
-) => Promise<FullTaskDetail>
-
-/**
- * Pure controller encapsulating AbortController + monotonic sequence guards
- * so out-of-order responses can NEVER overwrite a newer `(projectId, slug)` view.
- */
-export class TaskDetailController {
-  private seq = 0
-  private activeController: AbortController | null = null
-  private currentKey = ''
-  private state: TaskDetailSnapshot = {
-    detail: null,
-    loading: false,
-    refreshing: false,
-    error: null,
-    notFound: false
-  }
-  private readonly onChange: (next: TaskDetailSnapshot) => void
-  private readonly fetcher: FetchTaskDetailFn
-
-  constructor(onChange: (next: TaskDetailSnapshot) => void, fetcher: FetchTaskDetailFn = fetchTaskDetail) {
-    this.onChange = onChange
-    this.fetcher = fetcher
-  }
-
-  private emit(patch: Partial<TaskDetailSnapshot>): void {
-    this.state = { ...this.state, ...patch }
-    this.onChange(this.state)
-  }
-
-  getState(): TaskDetailSnapshot {
-    return this.state
-  }
-
-  abort(): void {
-    this.activeController?.abort()
-    this.activeController = null
-  }
-
-  async load(projectId: string, slug: string): Promise<void> {
-    this.activeController?.abort()
-    const key = `${projectId}::${slug}`
-    const isSameTask =
-      this.currentKey === key &&
-      this.state.detail !== null &&
-      this.state.detail.projectId === projectId &&
-      this.state.detail.manifest?.slug === slug
-
-    this.currentKey = key
-    const ac = new AbortController()
-    this.activeController = ac
-    const mySeq = ++this.seq
-
-    if (isSameTask) {
-      this.emit({ refreshing: true, notFound: false })
-    } else {
-      // Stale-while-revalidate: keep last-good detail behind a progress hairline until new one commits
-      this.emit({ loading: this.state.detail === null, refreshing: true, error: null, notFound: false })
-    }
-
-    try {
-      const detail = await this.fetcher(slug, projectId, ac.signal)
-      if (ac.signal.aborted || mySeq !== this.seq || this.currentKey !== key) {
-        return
-      }
-      this.emit({
-        detail,
-        loading: false,
-        refreshing: false,
-        error: null,
-        notFound: false
-      })
-    } catch (err: any) {
-      if (ac.signal.aborted || mySeq !== this.seq || this.currentKey !== key) {
-        return
-      }
-      const apiErr = err as ApiError
-      const is404 = apiErr?.status === 404
-      this.emit({
-        loading: false,
-        refreshing: false,
-        error: apiErr?.message ?? String(err),
-        notFound: is404
-      })
-    }
-  }
-}
-
-export function useTaskDetail(projectId: string, slug: string | null) {
-  const [snap, setSnap] = useState<TaskDetailSnapshot>({
-    detail: null,
-    loading: Boolean(slug),
-    refreshing: false,
-    error: null,
-    notFound: false
+export function useTaskDetail(authReady: boolean, pid: string, slug: string | null): TaskDetail {
+  const query = useQuery({
+    ...taskQuery(pid, slug ?? ''),
+    enabled: authReady && pid !== '' && slug !== null
   })
-
-  const controllerRef = useRef<TaskDetailController | null>(null)
-  if (!controllerRef.current) {
-    controllerRef.current = new TaskDetailController(setSnap)
-  }
-
-  const reload = useCallback(async () => {
-    if (!projectId || !slug) return
-    await controllerRef.current!.load(projectId, slug)
-  }, [projectId, slug])
-
-  useEffect(() => {
-    if (!projectId || !slug) {
-      controllerRef.current?.abort()
-      return
-    }
-    void controllerRef.current!.load(projectId, slug)
-    return () => {
-      controllerRef.current?.abort()
-    }
-  }, [projectId, slug])
-
   return {
-    ...snap,
-    reload
+    detail: query.data ?? null,
+    error: errorMessage(query.error),
+    notFound: (query.error as ApiError | null)?.code === 'TASK_NOT_FOUND',
+    refreshing: query.isFetching,
+    reload: useCallback(async () => {
+      if (slug !== null) await liveSync.refetchTask(pid, slug)
+    }, [pid, slug])
   }
 }

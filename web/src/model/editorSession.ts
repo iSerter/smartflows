@@ -180,6 +180,13 @@ export function editorSessionReducer(
   }
 }
 
+/** The text that would be lost with the editor, or null if everything is saved. */
+export function unsavedDraft(state: EditorSessionState): string | null {
+  const unsaved =
+    state.status === 'dirty' || state.status === 'conflict' || state.status === 'saving'
+  return unsaved && state.draftContent !== state.baseContent ? state.draftContent : null
+}
+
 export function buildDraftStorageKey(
   projectId: string,
   slug: string,

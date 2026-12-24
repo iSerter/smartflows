@@ -8,14 +8,24 @@ import { RegisterRepoSheet } from '../features/home/RegisterRepoSheet'
 import { RunsPanel } from '../features/runs/RunsPanel'
 import { SettingsView } from '../features/settings/SettingsView'
 import { TaskWorkspace } from '../features/workbench/TaskWorkspace'
-import { navigate, useRoute, type Route } from '../lib/router'
+import {
+  isAtRoute,
+  navigate,
+  patchRoute,
+  useRoute,
+  type Route,
+  type RoutePatch
+} from '../lib/router'
 import { useTheme } from '../lib/theme'
 import { getBadgePresentation } from '../model/taskPresentation'
-import { liveEventsStore } from '../state/liveEvents'
 import { useProjectData } from '../state/projectData'
+import { projectsQuery, queryClient, useLoadingBar } from '../state/queries'
 import { sessionStore, useSessionState } from '../state/session'
+import { liveSync } from '../state/sync'
 import { useTaskDetail } from '../state/taskDetail'
+import { useLiveSync } from '../state/useLiveSync'
 import { Sheet, ToastProvider, pushToast } from '../ui'
+import { LoadNotice } from './LoadNotice'
 import { RunsDock } from './RunsDock'
 import { Sidebar } from './Sidebar'
 import { ReauthOverlaySheet } from './SignInSheet'
@@ -51,24 +61,41 @@ export function AppShell() {
   const [registerRepoOpen, setRegisterRepoOpen] = useState(false)
 
   const dirtyRef = useRef(false)
-  const handleDirtyChange = useCallback((dirty: boolean) => {
-    dirtyRef.current = dirty
+  const [dirty, setDirty] = useState(false)
+  const handleDirtyChange = useCallback((next: boolean) => {
+    dirtyRef.current = next
+    setDirty(next)
   }, [])
 
-  const safeNavigate = useCallback((next: Route, opts?: { replace?: boolean }) => {
-    if (
-      dirtyRef.current &&
-      !window.confirm('You have unsaved changes. Leave this view anyway?')
-    ) {
-      return
-    }
-    navigate(next, opts)
-  }, [])
+  const mayLeave = useCallback(
+    () =>
+      !dirtyRef.current ||
+      window.confirm('You have unsaved changes. Leave this view anyway?'),
+    []
+  )
+
+  const safeNavigate = useCallback(
+    (next: Route) => {
+      if (mayLeave()) navigate(next)
+    },
+    [mayLeave]
+  )
+
+  /** For work that ends with a new page. Stays if the user has moved on in the meantime. */
+  const leaveAfterWait = useCallback(
+    (from: Route | null, patch: RoutePatch) => {
+      if (from && isAtRoute(from) && mayLeave()) patchRoute(from, patch, { replace: false })
+    },
+    [mayLeave]
+  )
 
   const activeProjectId =
     parsedRoute?.projectId || session.defaultProjectId || ''
 
-  const projectData = useProjectData(session.status === 'authenticated', activeProjectId)
+  const authReady = session.status === 'authenticated'
+  useLiveSync()
+  const loadingBarVisible = useLoadingBar()
+  const projectData = useProjectData(authReady, activeProjectId)
 
   // Redirect empty / unknown project routes to a valid project Home
   useEffect(() => {
@@ -99,72 +126,27 @@ export function AppShell() {
   ])
 
   const openTaskSlug = parsedRoute?.kind === 'task' ? parsedRoute.slug : null
-  const taskDetail = useTaskDetail(activeProjectId, openTaskSlug)
+  const taskDetail = useTaskDetail(authReady, activeProjectId, openTaskSlug)
 
-  // Navigate back to Home with notice when a deep-linked task returns 404
+  // A deleted task leads back to Home, but never away from unsaved edits. An answer from an
+  // earlier visit does not count while a new request is on its way.
+  const taskGone = taskDetail.notFound && !taskDetail.refreshing
   useEffect(() => {
-    if (parsedRoute?.kind === 'task' && taskDetail.notFound && activeProjectId) {
-      pushToast({
-        title: `Task '${parsedRoute.slug}' not found`,
-        description: 'Returned to repository Home.',
-        tone: 'attention'
-      })
-      navigate({ kind: 'home', projectId: activeProjectId }, { replace: true })
-    }
-  }, [parsedRoute, taskDetail.notFound, activeProjectId])
-
-  // Keep refs for persistent SSE store callbacks (EventSource NEVER recreates on project switch!)
-  const activeProjectRef = useRef(activeProjectId)
-  activeProjectRef.current = activeProjectId
-  const openSlugRef = useRef(openTaskSlug)
-  openSlugRef.current = openTaskSlug
-  const refreshProjectDataRef = useRef(projectData.refreshProjectData)
-  refreshProjectDataRef.current = projectData.refreshProjectData
-  const reloadDetailRef = useRef(taskDetail.reload)
-  reloadDetailRef.current = taskDetail.reload
-  const projectsRef = useRef(projectData.projects)
-  projectsRef.current = projectData.projects
-
-  useEffect(() => {
-    liveEventsStore.setCallbacks({
-      getActiveProjectId: () => activeProjectRef.current,
-      getOpenTaskSlug: () => openSlugRef.current,
-      onRefetchTasks: (pid) => {
-        void refreshProjectDataRef.current(pid, { background: true })
-      },
-      onRefetchTaskDetail: () => {
-        void reloadDetailRef.current()
-      },
-      onErrorToast: (pid, slug, reason) => {
-        const projName = projectsRef.current.find((p) => p.id === pid)?.name
-        pushToast({
-          title: `Background run failed (${slug})`,
-          description: projName ? `[${projName}] ${reason}` : reason,
-          tone: 'danger',
-          durationMs: 8000
-        })
-      },
-      onUnauthorized: () => {
-        sessionStore.requireReauth()
-      }
+    if (openTaskSlug === null || !taskGone || dirty) return
+    pushToast({
+      title: `Task '${openTaskSlug}' not found`,
+      description: 'Returned to repository Home.',
+      tone: 'attention'
     })
-  }, [])
-
-  useEffect(() => {
-    if (session.status !== 'authenticated' || session.reauthRequired) return
-    liveEventsStore.start()
-    void liveEventsStore.refreshRuns()
-    return () => {
-      liveEventsStore.stop()
-    }
-  }, [session.status, session.reauthRequired])
+    navigate({ kind: 'home', projectId: activeProjectId }, { replace: true })
+  }, [openTaskSlug, taskGone, dirty, activeProjectId])
 
   const activeProject = projectData.projects.find((p) => p.id === activeProjectId)
   const activeTaskSummary = openTaskSlug
-    ? projectData.tasks.find((t) => t.slug === openTaskSlug)
+    ? projectData.tasks?.find((t) => t.slug === openTaskSlug)
     : undefined
 
-  const attentionCount = projectData.tasks.filter(
+  const attentionCount = (projectData.tasks ?? []).filter(
     (t) => getBadgePresentation(t.state.badge).needsHumanAttention
   ).length
 
@@ -175,13 +157,7 @@ export function AppShell() {
   const toggleRunsDock = useCallback(
     (nextOpen: boolean) => {
       if (!parsedRoute || parsedRoute.kind === 'runs') return
-      navigate(
-        {
-          ...parsedRoute,
-          runsOpen: nextOpen ? true : undefined
-        },
-        { replace: true }
-      )
+      patchRoute(parsedRoute, { runsOpen: nextOpen ? true : undefined })
     },
     [parsedRoute]
   )
@@ -192,7 +168,7 @@ export function AppShell() {
 
   const handleStartPlanning = useCallback(
     async (slug: string) => {
-      if (!activeProjectId) return
+      if (!parsedRoute) return
       try {
         await triggerTaskAction({
           slug,
@@ -204,11 +180,8 @@ export function AppShell() {
           description: `Streaming agents for ${slug}.`,
           tone: 'info'
         })
-        void projectData.refreshProjectData(activeProjectId, { background: true })
-        navigate(
-          { kind: 'task', projectId: activeProjectId, slug, runsOpen: true },
-          { replace: false }
-        )
+        void liveSync.refetchTask(activeProjectId, slug)
+        leaveAfterWait(parsedRoute, { kind: 'task', slug, runsOpen: true })
       } catch (err: any) {
         pushToast({
           title: 'Could not start planning',
@@ -217,7 +190,7 @@ export function AppShell() {
         })
       }
     },
-    [activeProjectId, projectData]
+    [activeProjectId, parsedRoute, leaveAfterWait]
   )
 
   const handleResolveTask = useCallback(
@@ -229,7 +202,7 @@ export function AppShell() {
           projectId: activeProjectId,
           action
         })
-        await projectData.refreshProjectData(activeProjectId, { background: true })
+        await liveSync.refetchTask(activeProjectId, slug)
         if (action === 'reopen') {
           pushToast({
             title: `Reopened ${slug}`,
@@ -248,9 +221,7 @@ export function AppShell() {
                 slug,
                 projectId: activeProjectId,
                 action: 'reopen'
-              }).then(() =>
-                projectData.refreshProjectData(activeProjectId, { background: true })
-              )
+              }).then(() => liveSync.refetchTask(activeProjectId, slug))
             }
           })
         }
@@ -262,24 +233,16 @@ export function AppShell() {
         })
       }
     },
-    [activeProjectId, projectData]
+    [activeProjectId]
   )
 
-  const handleRemovedProject = useCallback(
-    async (removedId: string) => {
-      const updated = await projectData.refreshProjects()
-      if (removedId === activeProjectId) {
-        const nextPid =
-          updated.defaultProjectId ||
-          updated.projects.find((p) => p.id !== removedId)?.id ||
-          ''
-        if (nextPid) {
-          navigate({ kind: 'home', projectId: nextPid }, { replace: true })
-        }
-      }
-    },
-    [activeProjectId, projectData]
-  )
+  const handleRemovedProject = useCallback(async (removedId: string) => {
+    await liveSync.refetchProjects()
+    const list = queryClient.getQueryData(projectsQuery().queryKey)
+    const nextPid =
+      list?.defaultProjectId || list?.projects.find((p) => p.id !== removedId)?.id
+    if (nextPid) patchRoute({ projectId: removedId }, { kind: 'home', projectId: nextPid })
+  }, [])
 
   const sidebarNode = (
     <Sidebar
@@ -287,7 +250,9 @@ export function AppShell() {
       activeKind={routeKind}
       activeSlug={openTaskSlug}
       tasks={projectData.tasks}
-      tasksKnown={!projectData.error && projectData.unreadableTasks.length === 0}
+      tasksError={projectData.tasksError}
+      hasUnreadableTasks={projectData.unreadableTasks.length > 0}
+      onRetryTasks={projectData.retryTasks}
       projectUnavailable={projectData.projectUnavailable}
       onSelectHome={() => {
         setMobileSidebarOpen(false)
@@ -332,7 +297,7 @@ export function AppShell() {
                 activeTask={activeTaskSummary}
                 attentionCount={attentionCount}
                 criticalAlertCount={projectData.criticalCount}
-                loadingBarVisible={projectData.refreshing || taskDetail.refreshing}
+                loadingBarVisible={loadingBarVisible}
                 themePref={themePref}
                 onThemeChange={setThemePref}
                 onToggleSidebar={() => {
@@ -379,18 +344,29 @@ export function AppShell() {
 
                 {/* Main Content + Bottom Runs Dock */}
                 <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                  {projectData.projectsError !== null && (
+                    <LoadNotice
+                      className="m-4 shrink-0"
+                      title={
+                        projectData.projectsLoaded
+                          ? 'Could not refresh the repository list. Showing the last loaded state.'
+                          : 'Could not load the repository list'
+                      }
+                      detail={projectData.projectsError}
+                      onRetry={projectData.retryProjects}
+                    />
+                  )}
                   <main className="flex-1 min-h-0 overflow-y-auto">
                     {routeKind === 'home' && (
                       <HomeView
                         project={activeProject}
                         tasks={projectData.tasks}
                         unreadableTasks={projectData.unreadableTasks}
+                        tasksError={projectData.tasksError}
+                        onRetryTasks={projectData.retryTasks}
                         alerts={projectData.alerts}
-                        onRefreshAlerts={() => {
-                          if (activeProjectId) {
-                            void projectData.refreshAlerts(activeProjectId)
-                          }
-                        }}
+                        alertsError={projectData.alertsError}
+                        onRefreshAlerts={projectData.recheckAlerts}
                         onOpenTask={(slug) =>
                           safeNavigate({ kind: 'task', projectId: activeProjectId, slug })
                         }
@@ -411,21 +387,16 @@ export function AppShell() {
 
                     {routeKind === 'task' && parsedRoute?.kind === 'task' && (
                       <TaskWorkspace
+                        key={`${parsedRoute.projectId}::${parsedRoute.slug}`}
                         route={parsedRoute}
                         detail={taskDetail.detail}
-                        loading={taskDetail.loading}
                         error={taskDetail.error}
+                        notFound={taskDetail.notFound}
                         compactViewport={compactViewport}
                         wideViewport={wideViewport}
                         inspectorOpen={inspectorOpen}
                         onInspectorOpenChange={setInspectorOpen}
-                        onReloadDetail={async () => {
-                          await Promise.all([
-                            taskDetail.reload(),
-                            projectData.refreshProjectData(activeProjectId, { background: true })
-                          ])
-                        }}
-                        onOpenRunsDock={handleOpenRunsDock}
+                        onReloadDetail={taskDetail.reload}
                         onDirtyChange={handleDirtyChange}
                       />
                     )}
@@ -453,6 +424,7 @@ export function AppShell() {
 
                     {routeKind === 'settings' && parsedRoute?.kind === 'settings' && (
                       <SettingsView
+                        key={activeProjectId}
                         projectId={activeProjectId}
                         activeTab={parsedRoute.tab ?? 'doctor'}
                         onSelectTab={(tab) =>
@@ -461,11 +433,7 @@ export function AppShell() {
                             { replace: true }
                           )
                         }
-                        onConfigSaved={async () => {
-                          await projectData.refreshProjectData(activeProjectId, {
-                            background: true
-                          })
-                        }}
+                        onConfigSaved={() => liveSync.refetchProject(activeProjectId)}
                         onDirtyChange={handleDirtyChange}
                       />
                     )}
@@ -517,10 +485,10 @@ export function AppShell() {
                 projectId={activeProjectId}
                 config={projectData.config}
                 onCreated={(slug, launched) => {
-                  void projectData.refreshProjectData(activeProjectId, { background: true })
-                  navigate({
+                  void liveSync.refetchTask(activeProjectId, slug)
+                  // This function is the one from the click, so the user may have moved on.
+                  leaveAfterWait(parsedRoute, {
                     kind: 'task',
-                    projectId: activeProjectId,
                     slug,
                     ...(launched ? { runsOpen: true } : {})
                   })
@@ -531,22 +499,16 @@ export function AppShell() {
                 open={registerRepoOpen}
                 onOpenChange={setRegisterRepoOpen}
                 onRegistered={(proj) => {
-                  void projectData.refreshProjects()
-                  safeNavigate({ kind: 'home', projectId: proj.id })
+                  void liveSync.refetchProjects().then(() => {
+                    leaveAfterWait(parsedRoute, { kind: 'home', projectId: proj.id })
+                  })
                 }}
               />
 
               {/* Draft-preserving 401 re-authentication overlay */}
               <ReauthOverlaySheet
                 open={session.reauthRequired}
-                onAuthenticated={(defaultPid) => {
-                  sessionStore.markAuthenticated(defaultPid)
-                  liveEventsStore.start()
-                  void liveEventsStore.refreshRuns()
-                  if (activeProjectId) {
-                    void projectData.refreshProjectData(activeProjectId, { background: true })
-                  }
-                }}
+                onAuthenticated={(defaultPid) => void sessionStore.markAuthenticated(defaultPid)}
               />
             </div>
           </ToastProvider>
