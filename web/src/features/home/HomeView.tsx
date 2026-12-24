@@ -56,7 +56,8 @@ export function HomeView({
   onOpenNewTask,
   onStartPlanning,
   onOpenRuns,
-  onResolveTask
+  onResolveTask,
+  isBusy
 }: {
   project: ProjectEntry | undefined
   /** Null until the list has loaded. */
@@ -71,9 +72,11 @@ export function HomeView({
   onOpenTask: (slug: string) => void
   onOpenClarify: (slug: string) => void
   onOpenNewTask: () => void
-  onStartPlanning: (slug: string) => void
+  onStartPlanning: (task: TaskSummaryItem) => void
   onOpenRuns: () => void
-  onResolveTask?: (slug: string, action: 'complete' | 'cancel' | 'reopen') => void
+  onResolveTask: (task: TaskSummaryItem, action: 'complete' | 'cancel' | 'reopen') => void
+  /** True while an action of this task is on its way. */
+  isBusy: (slug: string) => boolean
 }) {
   const tasks = loadedTasks ?? []
   const attentionTasks = tasks.filter((t) => getBadgePresentation(t.state.badge).needsHumanAttention)
@@ -119,20 +122,19 @@ export function HomeView({
   }
 
   const handleCardCta = (item: TaskSummaryItem) => {
-    const next = deriveNextAction(item.state, item.manifest)
+    const next = deriveNextAction(item.state, item.manifest, item.activity)
     if (next.action === 'answer-clarify') {
       onOpenClarify(item.slug)
     } else if (next.action === 'watch-live') {
       onOpenRuns()
     } else if (next.action === 'start-planning') {
-      onStartPlanning(item.slug)
+      onStartPlanning(item)
     } else {
       onOpenTask(item.slug)
     }
   }
 
   const renderTaskOverflowMenu = (item: TaskSummaryItem) => {
-    if (!onResolveTask) return null
     const isCompleted = item.state.badge === 'COMPLETED'
     const isCancelled = item.state.badge === 'CANCELLED'
     return (
@@ -142,6 +144,7 @@ export function HomeView({
             variant="ghost"
             size="sm"
             aria-label={`Task actions for ${item.slug}`}
+            disabled={isBusy(item.slug)}
             className="px-2"
           >
             <MoreHorizontal className="h-4 w-4" />
@@ -149,13 +152,13 @@ export function HomeView({
         </MenuTrigger>
         <MenuContent align="end">
           {!isCompleted && (
-            <MenuItem onSelect={() => onResolveTask(item.slug, 'complete')}>
+            <MenuItem onSelect={() => onResolveTask(item, 'complete')}>
               <CheckCircle2 className="h-3.5 w-3.5 text-success-fg" />
               <span>Mark as completed</span>
             </MenuItem>
           )}
           {(isCompleted || isCancelled) && (
-            <MenuItem onSelect={() => onResolveTask(item.slug, 'reopen')}>
+            <MenuItem onSelect={() => onResolveTask(item, 'reopen')}>
               <RotateCcw className="h-3.5 w-3.5" />
               <span>Reopen task</span>
             </MenuItem>
@@ -163,7 +166,7 @@ export function HomeView({
           {!isCancelled && (
             <MenuItem
               destructive
-              onSelect={() => onResolveTask(item.slug, 'cancel')}
+              onSelect={() => onResolveTask(item, 'cancel')}
             >
               <XCircle className="h-3.5 w-3.5" />
               <span>Cancel task</span>
@@ -359,7 +362,7 @@ export function HomeView({
               <div className="grid gap-4 md:grid-cols-2">
                 {attentionTasks.map((item) => {
                   const pres = getBadgePresentation(item.state.badge)
-                  const next = deriveNextAction(item.state, item.manifest)
+                  const next = deriveNextAction(item.state, item.manifest, item.activity)
                   return (
                     <div
                       key={item.slug}
@@ -394,6 +397,7 @@ export function HomeView({
                           <Button
                             variant={next.tone === 'danger' ? 'danger' : 'primary'}
                             size="sm"
+                            disabled={isBusy(item.slug)}
                             onClick={() => handleCardCta(item)}
                           >
                             <span>{next.ctaLabel}</span>
@@ -416,7 +420,7 @@ export function HomeView({
             <div className="overflow-hidden rounded-2xl border border-hairline bg-surface shadow-sf-sm divide-y divide-hairline">
               {tasks.map((item) => {
                 const pres = getBadgePresentation(item.state.badge)
-                const next = deriveNextAction(item.state, item.manifest)
+                const next = deriveNextAction(item.state, item.manifest, item.activity)
                 return (
                   <div
                     key={item.slug}
@@ -458,7 +462,8 @@ export function HomeView({
                         <Button
                           variant="secondary"
                           size="sm"
-                          onClick={() => onStartPlanning(item.slug)}
+                          disabled={isBusy(item.slug)}
+                          onClick={() => onStartPlanning(item)}
                         >
                           Start planning
                         </Button>

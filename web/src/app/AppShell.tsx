@@ -1,7 +1,7 @@
 import { LazyMotion, MotionConfig, domAnimation } from 'motion/react'
 import { Tooltip as RadixTooltip } from 'radix-ui'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { triggerTaskAction } from '../api'
+import type { TaskSummaryItem } from '../api'
 import { HomeView } from '../features/home/HomeView'
 import { NewTaskSheet } from '../features/home/NewTaskSheet'
 import { RegisterRepoSheet } from '../features/home/RegisterRepoSheet'
@@ -18,6 +18,7 @@ import {
 } from '../lib/router'
 import { useTheme } from '../lib/theme'
 import { getBadgePresentation } from '../model/taskPresentation'
+import { useTaskAction } from '../state/actions'
 import { useProjectData } from '../state/projectData'
 import { projectsQuery, queryClient, useLoadingBar } from '../state/queries'
 import { sessionStore, useSessionState } from '../state/session'
@@ -166,75 +167,56 @@ export function AppShell() {
     toggleRunsDock(true)
   }, [toggleRunsDock])
 
-  const handleStartPlanning = useCallback(
-    async (slug: string) => {
-      if (!parsedRoute) return
-      try {
-        await triggerTaskAction({
-          slug,
-          projectId: activeProjectId,
-          action: 'plan'
-        })
+  const { run, isBusy } = useTaskAction()
+
+  const handleStartPlanning = (task: TaskSummaryItem) => {
+    void run({
+      projectId: activeProjectId,
+      slug: task.slug,
+      action: 'plan',
+      token: task.activity.token,
+      failure: 'Could not start planning',
+      onAccepted: () => {
         pushToast({
           title: 'Planning started',
-          description: `Streaming agents for ${slug}.`,
+          description: `Streaming agents for ${task.slug}.`,
           tone: 'info'
         })
-        void liveSync.refetchTask(activeProjectId, slug)
-        leaveAfterWait(parsedRoute, { kind: 'task', slug, runsOpen: true })
-      } catch (err: any) {
-        pushToast({
-          title: 'Could not start planning',
-          description: err?.message ?? String(err),
-          tone: 'danger'
-        })
+        leaveAfterWait(parsedRoute, { kind: 'task', slug: task.slug, runsOpen: true })
       }
-    },
-    [activeProjectId, parsedRoute, leaveAfterWait]
-  )
+    })
+  }
 
-  const handleResolveTask = useCallback(
-    async (slug: string, action: 'complete' | 'cancel' | 'reopen') => {
-      if (!activeProjectId) return
-      try {
-        await triggerTaskAction({
-          slug,
-          projectId: activeProjectId,
-          action
+  const handleResolveTask = (
+    { slug, activity }: TaskSummaryItem,
+    action: 'complete' | 'cancel' | 'reopen'
+  ) => {
+    const base = { projectId: activeProjectId, slug, token: activity.token }
+    const reopen = {
+      ...base,
+      action: 'reopen',
+      failure: `Could not reopen ${slug}`
+    }
+    if (action === 'reopen') {
+      void run({
+        ...reopen,
+        onAccepted: () => void pushToast({ title: `Reopened ${slug}`, tone: 'info' })
+      })
+      return
+    }
+    void run({
+      ...base,
+      action,
+      failure: `Could not ${action} ${slug}`,
+      onAccepted: () =>
+        void pushToast({
+          title: action === 'complete' ? `Marked ${slug} as completed` : `Cancelled ${slug}`,
+          tone: action === 'complete' ? 'success' : 'neutral',
+          actionLabel: 'Undo',
+          onAction: () => void run(reopen)
         })
-        await liveSync.refetchTask(activeProjectId, slug)
-        if (action === 'reopen') {
-          pushToast({
-            title: `Reopened ${slug}`,
-            tone: 'info'
-          })
-        } else {
-          pushToast({
-            title:
-              action === 'complete'
-                ? `Marked ${slug} as completed`
-                : `Cancelled ${slug}`,
-            tone: action === 'complete' ? 'success' : 'neutral',
-            actionLabel: 'Undo',
-            onAction: () => {
-              void triggerTaskAction({
-                slug,
-                projectId: activeProjectId,
-                action: 'reopen'
-              }).then(() => liveSync.refetchTask(activeProjectId, slug))
-            }
-          })
-        }
-      } catch (err: any) {
-        pushToast({
-          title: `Could not ${action} ${slug}`,
-          description: err?.message ?? String(err),
-          tone: 'danger'
-        })
-      }
-    },
-    [activeProjectId]
-  )
+    })
+  }
 
   const handleRemovedProject = useCallback(async (removedId: string) => {
     await liveSync.refetchProjects()
@@ -379,9 +361,10 @@ export function AppShell() {
                           })
                         }
                         onOpenNewTask={() => setNewTaskOpen(true)}
-                        onStartPlanning={(slug) => void handleStartPlanning(slug)}
+                        onStartPlanning={handleStartPlanning}
                         onOpenRuns={handleOpenRunsDock}
-                        onResolveTask={(slug, action) => void handleResolveTask(slug, action)}
+                        onResolveTask={handleResolveTask}
+                        isBusy={(slug) => isBusy(activeProjectId, slug)}
                       />
                     )}
 
@@ -480,6 +463,7 @@ export function AppShell() {
 
               {/* Global Slide-over Sheets */}
               <NewTaskSheet
+                key={`new-task-${activeProjectId}`}
                 open={newTaskOpen}
                 onOpenChange={setNewTaskOpen}
                 projectId={activeProjectId}

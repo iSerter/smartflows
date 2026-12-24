@@ -1,7 +1,9 @@
 import { AlertTriangle } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
-import { previewBatchApi, type BatchCostPreviewDto, type FullTaskDetail } from '../../../api'
+import type { FullTaskDetail } from '../../../api'
 import { Button, Sheet } from '../../../ui'
+import { AgentOptions } from './AgentPicker'
+import { useBatchPreview } from './BatchPreviewBox'
 
 /** What to build. Empty for everything that remains. */
 export interface ImplementScope {
@@ -41,9 +43,8 @@ export function ImplementSheet({
 }) {
   const [builder, setBuilder] = useState('')
   const [note, setNote] = useState('')
-  const [confirmed, setConfirmed] = useState(false)
-  const [preview, setPreview] = useState<BatchCostPreviewDto | null>(null)
-  const [previewError, setPreviewError] = useState<string | null>(null)
+  /** What the user has agreed to. Another builder or sandbox needs a new confirmation. */
+  const [confirmedFor, setConfirmedFor] = useState<string | null>(null)
 
   const open = scope !== null
   const { wave, subtaskId, fresh } = scope ?? {}
@@ -52,27 +53,22 @@ export function ImplementSheet({
     if (!open) return
     setBuilder('')
     setNote('')
-    setConfirmed(false)
+    setConfirmedFor(null)
   }, [open, slug, wave, subtaskId, fresh])
 
-  useEffect(() => {
-    if (!open) return
-    const ac = new AbortController()
-    setPreview(null)
-    setPreviewError(null)
-    previewBatchApi(
-      { slug, projectId, action: 'implement', wave, subtaskId, ...(builder ? { builder } : {}) },
-      ac.signal
-    ).then(
-      (res) => !ac.signal.aborted && setPreview(res.preview),
-      (err) => !ac.signal.aborted && setPreviewError(err?.message ?? String(err))
-    )
-    return () => ac.abort()
-  }, [open, slug, projectId, wave, subtaskId, builder])
+  const { preview, error: previewError } = useBatchPreview(open, projectId, {
+    slug,
+    action: 'implement',
+    wave,
+    subtaskId,
+    ...(builder ? { builder } : {})
+  })
 
   const agents: Record<string, { provider?: string; model?: string }> = detail.config?.agents ?? {}
   const backend: string = detail.config?.implementation?.sandbox?.backend ?? 'auto'
   const unsafe = backend === 'unsafe-local'
+  const offer = JSON.stringify([builder, unsafe])
+  const confirmed = confirmedFor === offer
   const least = preview?.minRuns ?? preview?.totalPlannedRuns
   const most = preview?.maxRuns ?? preview?.totalPlannedRuns
 
@@ -173,11 +169,7 @@ export function ImplementSheet({
             className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-fg focus:border-accent focus:outline-none"
           >
             <option value="">As configured</option>
-            {Object.entries(agents).map(([id, a]) => (
-              <option key={id} value={id}>
-                {id} ({a.provider}:{a.model})
-              </option>
-            ))}
+            <AgentOptions agents={agents} selected={builder} />
           </select>
         </div>
 
@@ -201,7 +193,7 @@ export function ImplementSheet({
             type="checkbox"
             className="mt-0.5"
             checked={confirmed}
-            onChange={(e) => setConfirmed(e.target.checked)}
+            onChange={(e) => setConfirmedFor(e.target.checked ? offer : null)}
           />
           <span>
             {unsafe

@@ -1,9 +1,23 @@
 import { Sparkles } from 'lucide-react'
-import React, { useEffect, useState } from 'react'
+import React from 'react'
 import { submitClarificationsApi, type FullTaskDetail } from '../../api'
+import { useForm } from '../../model/formDefaults'
+import { useTaskAction } from '../../state/actions'
 import { Button, CollapsibleSection, RadioCards, Sheet, StatusPill, pushToast } from '../../ui'
 
 const OTHER_SENTINEL = '__sf_other__'
+
+interface Answer {
+  choice: string
+  other: string
+}
+
+function defaultAnswer(q: any): Answer {
+  const existing = q.answer?.trim()
+  return existing && !(q.options ?? []).includes(existing)
+    ? { choice: OTHER_SENTINEL, other: existing }
+    : { choice: existing || q.defaultOption || q.options?.[0] || '', other: '' }
+}
 
 export function ClarifySheet({
   open,
@@ -21,62 +35,45 @@ export function ClarifySheet({
   onSubmitted: (continued: boolean) => void
 }) {
   const questions: any[] = detail?.records.clarifications?.questions ?? []
-  const [selected, setSelected] = useState<Record<string, string>>({})
-  const [otherText, setOtherText] = useState<Record<string, string>>({})
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  // By question, so that a new question adds a field and keeps the answers to the others.
+  const [answers, change] = useForm<Record<string, Answer>>(
+    open,
+    Object.fromEntries(questions.map((q) => [q.id, defaultAnswer(q)])),
+    {}
+  )
+  const { run, isBusy } = useTaskAction()
+  const submitting = isBusy(projectId, slug)
 
-  useEffect(() => {
-    if (!open) return
-    const nextSel: Record<string, string> = {}
-    const nextOther: Record<string, string> = {}
-    for (const q of questions) {
-      const existing = q.answer?.trim()
-      if (existing && !(q.options ?? []).includes(existing)) {
-        nextSel[q.id] = OTHER_SENTINEL
-        nextOther[q.id] = existing
-      } else {
-        nextSel[q.id] = existing || q.defaultOption || q.options?.[0] || ''
-        nextOther[q.id] = ''
-      }
-    }
-    setSelected(nextSel)
-    setOtherText(nextOther)
-    setError(null)
-  }, [open, slug, questions.length])
-
-  const handleSubmit = async (continuePlan: boolean) => {
-    setSubmitting(true)
-    setError(null)
-    try {
-      const answers: Record<string, string> = {}
-      for (const q of questions) {
-        if (selected[q.id] === OTHER_SENTINEL && (otherText[q.id] ?? '').trim()) {
-          answers[q.id] = otherText[q.id]!.trim()
-        } else {
-          answers[q.id] = selected[q.id] || q.defaultOption || q.options?.[0] || ''
-        }
-      }
-      await submitClarificationsApi({
-        slug,
-        projectId,
-        answers,
-        continuePlan
+  const handleSubmit = (continuePlan: boolean) => {
+    if (!detail) return
+    const texts = Object.fromEntries(
+      questions.map((q) => {
+        const { choice, other } = answers[q.id]!
+        if (choice !== OTHER_SENTINEL) return [q.id, choice]
+        return [q.id, other.trim() || q.defaultOption || q.options?.[0] || '']
       })
-      pushToast({
-        title: continuePlan ? 'Answers saved — planning resumed' : 'Answers saved',
-        description: continuePlan
-          ? 'Blind plan proposals and cross-reviews are now streaming.'
-          : 'Clarification answers saved without launching agents.',
-        tone: continuePlan ? 'info' : 'success'
-      })
-      onOpenChange(false)
-      onSubmitted(continuePlan)
-    } catch (err: any) {
-      setError(err?.message ?? String(err))
-    } finally {
-      setSubmitting(false)
-    }
+    )
+    void run({
+      projectId,
+      slug,
+      action: 'clarify',
+      payload: { continuePlan },
+      token: detail.activity.token,
+      failure: 'Could not save the answers',
+      send: (expectedActivity) =>
+        submitClarificationsApi({ slug, projectId, answers: texts, continuePlan, expectedActivity }),
+      onAccepted: () => {
+        pushToast({
+          title: continuePlan ? 'Answers saved — planning resumed' : 'Answers saved',
+          description: continuePlan
+            ? 'Blind plan proposals and cross-reviews are now streaming.'
+            : 'Clarification answers saved without launching agents.',
+          tone: continuePlan ? 'info' : 'success'
+        })
+        onOpenChange(false)
+        onSubmitted(continuePlan)
+      }
+    })
   }
 
   return (
@@ -94,14 +91,14 @@ export function ClarifySheet({
           <Button
             variant="secondary"
             disabled={submitting || questions.length === 0}
-            onClick={() => void handleSubmit(false)}
+            onClick={() => handleSubmit(false)}
           >
             Save only
           </Button>
           <Button
             variant="primary"
             disabled={submitting || questions.length === 0}
-            onClick={() => void handleSubmit(true)}
+            onClick={() => handleSubmit(true)}
           >
             <Sparkles className="h-3.5 w-3.5" />
             <span>{submitting ? 'Saving…' : 'Save & continue planning'}</span>
@@ -110,12 +107,6 @@ export function ClarifySheet({
       }
     >
       <div className="space-y-5">
-        {error && (
-          <div className="rounded-xl border border-danger-border/40 bg-danger-bg px-3.5 py-2.5 text-xs text-danger-fg">
-            {error}
-          </div>
-        )}
-
         {questions.length === 0 ? (
           <div className="rounded-2xl border border-hairline bg-surface-subtle/50 p-8 text-center text-xs text-fg-secondary">
             No pending clarification questions for this task.
@@ -160,9 +151,9 @@ export function ClarifySheet({
 
                 <RadioCards
                   ariaLabel={q.question}
-                  value={selected[q.id] ?? q.defaultOption ?? ''}
-                  onValueChange={(val) =>
-                    setSelected((prev) => ({ ...prev, [q.id]: val }))
+                  value={answers[q.id]!.choice}
+                  onValueChange={(choice) =>
+                    change({ [q.id]: { ...answers[q.id]!, choice } })
                   }
                   options={options}
                 />
@@ -170,13 +161,11 @@ export function ClarifySheet({
                 <input
                   type="text"
                   placeholder="Type a custom answer (automatically selects Other)…"
-                  value={otherText[q.id] ?? ''}
+                  value={answers[q.id]!.other}
                   onChange={(e) => {
-                    const text = e.target.value
-                    setOtherText((prev) => ({ ...prev, [q.id]: text }))
-                    if (text.trim()) {
-                      setSelected((prev) => ({ ...prev, [q.id]: OTHER_SENTINEL }))
-                    }
+                    const other = e.target.value
+                    const choice = other.trim() ? OTHER_SENTINEL : answers[q.id]!.choice
+                    change({ [q.id]: { choice, other } })
                   }}
                   className="h-10 w-full rounded-xl border border-hairline bg-surface px-3.5 text-sm text-fg placeholder:text-fg-muted focus:border-accent focus:outline-none"
                 />

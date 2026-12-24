@@ -1,87 +1,66 @@
+import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle } from 'lucide-react'
-import React, { useEffect, useRef, useState } from 'react'
-import { previewBatchApi, type BatchCostPreviewDto } from '../../../api'
+import React, { useEffect, useState } from 'react'
+import type { BatchCostPreviewDto } from '../../../api'
+import { errorMessage, previewQuery, type PreviewParams } from '../../../state/queries'
 
-export function useActionPreview(params: {
+const PREVIEW_DELAY_MS = 200
+
+/** The server's count for exactly these parameters, or null until it has arrived. */
+export function useBatchPreview(
+  enabled: boolean,
+  projectId: string,
+  params: PreviewParams
+): { preview: BatchCostPreviewDto | null; error: string | null } {
+  const key = JSON.stringify([enabled, projectId, params])
+  const [settledKey, setSettledKey] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setSettledKey(key), PREVIEW_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [key])
+
+  const query = useQuery({
+    ...previewQuery(projectId, params),
+    enabled: enabled && projectId !== '' && settledKey === key,
+    // The count depends on the config and the task, so an old answer is no help.
+    gcTime: 0
+  })
+  return { preview: query.data ?? null, error: errorMessage(query.error) }
+}
+
+export function useActionPreview({
+  enabled,
+  projectId,
+  clientEstimateRuns,
+  confirmThreshold,
+  ...params
+}: PreviewParams & {
   enabled: boolean
-  slug: string
   projectId: string
-  action: 'plan' | 'propose' | 'review' | 'master' | 'split'
-  agents?: string[]
-  reviewsPerPlan?: number | 'all-peers'
-  autoReview?: boolean
-  preset?: string
-  skipInitialSynthesis?: boolean
   clientEstimateRuns: number
   confirmThreshold: number
 }) {
-  const [preview, setPreview] = useState<BatchCostPreviewDto | null>(null)
-  const [isEstimate, setIsEstimate] = useState(true)
-  const abortRef = useRef<AbortController | null>(null)
+  const { preview } = useBatchPreview(enabled, projectId, params)
+  const totalRuns = preview?.totalPlannedRuns ?? clientEstimateRuns
+  const threshold = preview?.confirmThreshold ?? confirmThreshold
+  const requiresConfirmation = preview?.requiresConfirmation ?? totalRuns > threshold
 
-  const agentsKey = (params.agents ?? []).join(',')
-
+  // The user confirms the number on screen, so another number needs another confirmation.
+  const [confirmedRuns, setConfirmedRuns] = useState<number | null>(null)
   useEffect(() => {
-    if (!params.enabled || !params.projectId) return
-    const timer = setTimeout(() => {
-      abortRef.current?.abort()
-      const ac = new AbortController()
-      abortRef.current = ac
-
-      void previewBatchApi(
-        {
-          slug: params.slug || '_new',
-          projectId: params.projectId,
-          action: params.action,
-          ...(params.agents && params.agents.length > 0 ? { agents: params.agents } : {}),
-          ...(params.reviewsPerPlan !== undefined ? { reviewsPerPlan: params.reviewsPerPlan } : {}),
-          ...(params.autoReview !== undefined ? { autoReview: params.autoReview } : {}),
-          ...(params.preset ? { preset: params.preset } : {}),
-          ...(params.skipInitialSynthesis !== undefined
-            ? { skipInitialSynthesis: params.skipInitialSynthesis }
-            : {})
-        },
-        ac.signal
-      )
-        .then((res) => {
-          if (ac.signal.aborted) return
-          setPreview(res.preview)
-          setIsEstimate(false)
-        })
-        .catch(() => {
-          if (ac.signal.aborted) return
-          setPreview(null)
-          setIsEstimate(true)
-        })
-    }, 200)
-
-    return () => {
-      clearTimeout(timer)
-      abortRef.current?.abort()
-    }
-  }, [
-    params.enabled,
-    params.slug,
-    params.projectId,
-    params.action,
-    agentsKey,
-    params.reviewsPerPlan,
-    params.autoReview,
-    params.preset,
-    params.skipInitialSynthesis
-  ])
-
-  const totalRuns = preview?.totalPlannedRuns ?? params.clientEstimateRuns
-  const threshold = preview?.confirmThreshold ?? params.confirmThreshold
-  const requiresConfirmation =
-    preview?.requiresConfirmation ?? totalRuns > threshold
+    if (!enabled) setConfirmedRuns(null)
+  }, [enabled])
+  const confirmed = confirmedRuns === totalRuns
 
   return {
     preview,
-    isEstimate,
+    isEstimate: preview === null,
     totalRuns,
     threshold,
-    requiresConfirmation
+    requiresConfirmation,
+    confirmed,
+    onConfirmedChange: (checked: boolean) => setConfirmedRuns(checked ? totalRuns : null),
+    needsConfirmation: requiresConfirmation && !confirmed
   }
 }
 
@@ -93,15 +72,7 @@ export function BatchPreviewBox({
   requiresConfirmation,
   confirmed,
   onConfirmedChange
-}: {
-  preview: BatchCostPreviewDto | null
-  isEstimate: boolean
-  totalRuns: number
-  threshold: number
-  requiresConfirmation: boolean
-  confirmed: boolean
-  onConfirmedChange: (checked: boolean) => void
-}) {
+}: Omit<ReturnType<typeof useActionPreview>, 'needsConfirmation'>) {
   return (
     <div className="rounded-xl border border-hairline bg-surface-subtle/60 p-3.5 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">

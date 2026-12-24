@@ -176,6 +176,26 @@ describe('taskPresentation & deriveNextAction', () => {
     expect(runningBeatsWorkbench.action).toBe('watch-live')
   })
 
+  it('offers to watch a conflict merge instead of resolving the conflict twice', () => {
+    const state = makeState({
+      badge: 'RUNNING',
+      conflict: {
+        target: '02-master-plan.md',
+        expectedSha256: 'a',
+        humanSha256: 'b',
+        candidatePath: 'c.md',
+        detectedAt: '2026-01-01T00:00:00.000Z'
+      }
+    })
+    const during = (action: string) =>
+      deriveNextAction(state, undefined, {
+        token: 't',
+        operations: [{ id: 'op-1', action, startedAt: '2026-01-01T00:00:00.000Z' }]
+      }).action
+    expect(during('resolve-conflict')).toBe('watch-live')
+    expect(during('review')).toBe('resolve-conflict')
+  })
+
   it('handles master/no-master, APPROVED canSplit, and stale-brief chip overlay', () => {
     const noMaster = deriveNextAction(makeState({ badge: 'WORKBENCH_READY', activeProposalCount: 2 }))
     expect(noMaster.action).toBe('synthesize-master')

@@ -1,14 +1,26 @@
-import { AlertTriangle, Sparkles } from 'lucide-react'
-import React, { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  createTaskApi,
-  previewBatchApi,
-  triggerTaskAction,
-  type BatchCostPreviewDto
-} from '../../api'
-import { cn } from '../../lib/cn'
-import { familyColorClass } from '../../lib/format'
+import { Sparkles } from 'lucide-react'
+import React, { useRef, useState } from 'react'
+import { createTaskApi } from '../../api'
+import { useForm } from '../../model/formDefaults'
+import { useTaskAction } from '../../state/actions'
+import { queryClient, tasksQuery } from '../../state/queries'
 import { Button, Sheet, pushToast } from '../../ui'
+import { AgentPicker } from '../workbench/sheets/AgentPicker'
+import { BatchPreviewBox, useActionPreview } from '../workbench/sheets/BatchPreviewBox'
+
+type Preset = 'plan-standard' | 'plan-deep'
+
+interface PlanForm {
+  preset: Preset
+  agents: string[]
+}
+
+function formDefaults(config: any): PlanForm {
+  return {
+    preset: config?.preset === 'plan-deep' ? 'plan-deep' : 'plan-standard',
+    agents: config?.planning?.proposals?.agents ?? ['claude-opus', 'agy-gemini']
+  }
+}
 
 export function NewTaskSheet({
   open,
@@ -23,156 +35,117 @@ export function NewTaskSheet({
   config: any
   onCreated: (slug: string, launched: boolean) => void
 }) {
-  const defaultPlanners: string[] = useMemo(
-    () => config?.planning?.proposals?.agents ?? ['claude-opus', 'agy-gemini'],
-    [config]
-  )
-  const allAgentIds = useMemo(() => Object.keys(config?.agents ?? {}), [config])
+  const configuredAgents: Record<string, any> = config?.agents ?? {}
+  const allAgentIds = Object.keys(configuredAgents)
 
   const [slug, setSlug] = useState('')
-  const [preset, setPreset] = useState<'plan-standard' | 'plan-deep'>(
-    config?.preset === 'plan-deep' ? 'plan-deep' : 'plan-standard'
-  )
-  const [selectedAgents, setSelectedAgents] = useState<string[]>(defaultPlanners)
   const [briefContent, setBriefContent] = useState(
     '# Problem & Goal\n\nDescribe what we are building, key constraints, and acceptance criteria.\n'
   )
+  const [form, change] = useForm(open, config ? formDefaults(config) : null, formDefaults(null))
+  const { preset, agents } = form
+  /** Set when the task exists but planning did not start, so that a retry does not create it again. */
+  const [created, setCreated] = useState<{ slug: string; token: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [preview, setPreview] = useState<BatchCostPreviewDto | null>(null)
-  const [previewIsEstimate, setPreviewIsEstimate] = useState(true)
-  const [confirmAck, setConfirmAck] = useState(false)
+  const workingRef = useRef(false)
+  const { run } = useTaskAction()
 
-  const previewAbortRef = useRef<AbortController | null>(null)
+  // Decides about the confirmation until the server's preview arrives.
+  const planners = Math.max(1, agents.length)
+  const configuredReviews = config?.planning?.crossReview?.reviewsPerProposal
+  const reviewsEach =
+    preset === 'plan-deep'
+      ? Math.max(1, planners - 1)
+      : typeof configuredReviews === 'number'
+        ? configuredReviews
+        : 1
+  const reviewsPerPlan = preset === 'plan-deep' ? ('all-peers' as const) : 1
+  const preview = useActionPreview({
+    enabled: open && agents.length > 0,
+    projectId,
+    slug: slug.trim(),
+    action: 'plan',
+    preset,
+    agents,
+    reviewsPerPlan,
+    clientEstimateRuns:
+      (config?.planning?.clarify?.enabled ? 1 : 0) + planners + planners * reviewsEach,
+    confirmThreshold: config?.safety?.confirmBatchAboveRuns ?? 10
+  })
 
-  useEffect(() => {
-    if (!open) return
-    setSelectedAgents(defaultPlanners)
-    setPreset(config?.preset === 'plan-deep' ? 'plan-deep' : 'plan-standard')
-    setConfirmAck(false)
-    setError(null)
-  }, [open, config, defaultPlanners])
+  const finish = (taskSlug: string, launched: boolean) => {
+    setSlug('')
+    setCreated(null)
+    onOpenChange(false)
+    onCreated(taskSlug, launched)
+  }
 
-  // Instant client-side estimate shown while server preview loads or if preview fails
-  const clientEstimate = useMemo(() => {
-    const n = Math.max(1, selectedAgents.length)
-    const clarifyRun = config?.planning?.clarify?.enabled ? 1 : 0
-    const revPerPlan =
-      preset === 'plan-deep'
-        ? Math.max(1, n - 1)
-        : typeof config?.planning?.crossReview?.reviewsPerProposal === 'number'
-          ? config.planning.crossReview.reviewsPerProposal
-          : 1
-    const total = clarifyRun + n + n * revPerPlan
-    const threshold = config?.safety?.confirmBatchAboveRuns ?? 10
-    return {
-      totalPlannedRuns: total,
-      requiresConfirmation: total > threshold,
-      confirmThreshold: threshold
+  const handleOpenChange = (next: boolean) => {
+    if (!next) {
+      setError(null)
+      // The name belongs to a task now.
+      if (created) setSlug('')
+      setCreated(null)
     }
-  }, [selectedAgents, preset, config])
+    onOpenChange(next)
+  }
 
-  useEffect(() => {
-    if (!open || !projectId || selectedAgents.length === 0) return
-    setConfirmAck(false)
-
-    const timer = setTimeout(() => {
-      previewAbortRef.current?.abort()
-      const ac = new AbortController()
-      previewAbortRef.current = ac
-
-      void previewBatchApi(
-        {
-          slug: slug.trim() || '_new',
-          projectId,
-          action: 'plan',
-          preset,
-          agents: selectedAgents,
-          reviewsPerPlan: preset === 'plan-deep' ? 'all-peers' : 1
-        },
-        ac.signal
-      )
-        .then((res) => {
-          if (ac.signal.aborted) return
-          setPreview(res.preview)
-          setPreviewIsEstimate(false)
+  const startPlanning = async (task: { slug: string; token: string }) => {
+    const outcome = await run({
+      projectId,
+      slug: task.slug,
+      action: 'plan',
+      payload: { agents, reviewsPerPlan },
+      token: task.token,
+      failure: 'Could not start planning',
+      onAccepted: () => {
+        pushToast({
+          title: 'Planning batch started',
+          description: `Streaming ${preview.totalRuns} planned run(s) for ${task.slug}.`,
+          tone: 'info'
         })
-        .catch(() => {
-          if (ac.signal.aborted) return
-          setPreview(null)
-          setPreviewIsEstimate(true)
-        })
-    }, 200)
-
-    return () => {
-      clearTimeout(timer)
-      previewAbortRef.current?.abort()
-    }
-  }, [open, projectId, slug, preset, selectedAgents])
-
-  const effectiveTotal = preview?.totalPlannedRuns ?? clientEstimate.totalPlannedRuns
-  const needsConfirmation =
-    preview?.requiresConfirmation ?? clientEstimate.requiresConfirmation
-  const confirmThreshold =
-    preview?.confirmThreshold ?? clientEstimate.confirmThreshold
-
-  const toggleAgent = (id: string) => {
-    setSelectedAgents((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    )
+        finish(task.slug, true)
+      }
+    })
+    if (outcome !== 'failed') return
+    // The failed start has loaded the tasks again, and the next click refers to that state.
+    const now = queryClient
+      .getQueryData(tasksQuery(projectId).queryKey)
+      ?.tasks.find((t) => t.slug === task.slug)
+    setCreated({ slug: task.slug, token: now?.activity.token ?? task.token })
   }
 
   const handleSubmit = async (sendToPlanning: boolean) => {
+    if (workingRef.current) return
     if (!slug.trim()) {
       setError('Enter a task slug (for example, 03-auth-refactor).')
       return
     }
-    if (sendToPlanning && selectedAgents.length === 0) {
-      setError('Select at least one planning agent.')
-      return
-    }
-    if (sendToPlanning && needsConfirmation && !confirmAck) {
-      setError(`Confirm launching ${effectiveTotal} agent runs before continuing.`)
-      return
-    }
-
+    workingRef.current = true
     setBusy(true)
     setError(null)
     try {
-      const created = await createTaskApi({
-        projectId,
-        slug: slug.trim(),
-        preset,
-        briefContent
-      })
+      let task = created
+      if (!task) {
+        const res = await createTaskApi({ projectId, slug: slug.trim(), preset, briefContent })
+        task = { slug: res.slug, token: res.activity.token }
+        setCreated(task)
+      }
       if (sendToPlanning) {
-        await triggerTaskAction({
-          slug: created.slug,
-          projectId,
-          action: 'plan',
-          payload: {
-            agents: selectedAgents,
-            reviewsPerPlan: preset === 'plan-deep' ? 'all-peers' : 1
-          }
-        })
-        pushToast({
-          title: 'Planning batch started',
-          description: `Streaming ${effectiveTotal} planned run(s) for ${created.slug}.`,
-          tone: 'info'
-        })
+        await startPlanning(task)
       } else {
         pushToast({
           title: 'Draft task created',
-          description: `Created tasks/${created.slug}/00-task-brief.md.`,
+          description: `Created tasks/${task.slug}/00-task-brief.md.`,
           tone: 'success'
         })
+        finish(task.slug, false)
       }
-      setSlug('')
-      onOpenChange(false)
-      onCreated(created.slug, sendToPlanning)
     } catch (err: any) {
       setError(err?.message ?? String(err))
     } finally {
+      workingRef.current = false
       setBusy(false)
     }
   }
@@ -180,13 +153,13 @@ export function NewTaskSheet({
   return (
     <Sheet
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={handleOpenChange}
       size="lg"
       title="New Planning Task"
       description="Create a task brief and optionally launch blind multi-agent planning with cross-reviews."
       footer={
         <>
-          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
+          <Button variant="ghost" onClick={() => handleOpenChange(false)} disabled={busy}>
             Cancel
           </Button>
           <Button
@@ -194,19 +167,15 @@ export function NewTaskSheet({
             disabled={busy}
             onClick={() => void handleSubmit(false)}
           >
-            Create brief only
+            {created && !busy ? 'Open the task' : 'Create brief only'}
           </Button>
           <Button
             variant="primary"
-            disabled={
-              busy ||
-              selectedAgents.length === 0 ||
-              (needsConfirmation && !confirmAck)
-            }
+            disabled={busy || agents.length === 0 || preview.needsConfirmation}
             onClick={() => void handleSubmit(true)}
           >
             <Sparkles className="h-3.5 w-3.5" />
-            <span>{busy ? 'Starting…' : 'Create & start planning'}</span>
+            <span>{busy ? 'Starting…' : created ? 'Start planning' : 'Create & start planning'}</span>
           </Button>
         </>
       }
@@ -215,6 +184,16 @@ export function NewTaskSheet({
         {error && (
           <div className="rounded-xl border border-danger-border/40 bg-danger-bg px-3.5 py-2.5 text-xs text-danger-fg">
             {error}
+          </div>
+        )}
+
+        {created && !busy && (
+          <div
+            role="status"
+            className="rounded-xl border border-attention-border/40 bg-attention-bg px-3.5 py-2.5 text-xs text-attention-fg"
+          >
+            The task {created.slug} was created, but planning has not started. You can start it here
+            or open the task.
           </div>
         )}
 
@@ -228,6 +207,7 @@ export function NewTaskSheet({
               type="text"
               placeholder="e.g. 03-realtime-sync"
               value={slug}
+              disabled={created !== null}
               onChange={(e) => setSlug(e.target.value)}
               className="h-10 w-full rounded-xl border border-hairline bg-canvas px-3.5 text-sm text-fg placeholder:text-fg-muted focus:border-accent focus:outline-none"
             />
@@ -240,14 +220,14 @@ export function NewTaskSheet({
             <select
               id="new-task-preset"
               value={preset}
+              disabled={created !== null}
               onChange={(e) => {
-                const next = e.target.value as 'plan-standard' | 'plan-deep'
-                setPreset(next)
-                if (next === 'plan-deep' && allAgentIds.length >= 3) {
-                  setSelectedAgents(allAgentIds.slice(0, 3))
-                } else {
-                  setSelectedAgents(defaultPlanners)
-                }
+                const next = e.target.value as Preset
+                const deep = next === 'plan-deep' && allAgentIds.length >= 3
+                change({
+                  preset: next,
+                  agents: deep ? allAgentIds.slice(0, 3) : formDefaults(config).agents
+                })
               }}
               className="h-10 w-full rounded-xl border border-hairline bg-canvas px-3.5 text-sm text-fg focus:border-accent focus:outline-none"
             >
@@ -259,34 +239,12 @@ export function NewTaskSheet({
 
         <div className="space-y-2">
           <div className="text-sm font-medium text-fg">Blind planning agents</div>
-          <div className="flex flex-wrap gap-2">
-            {allAgentIds.map((id) => {
-              const ag = config?.agents?.[id]
-              const active = selectedAgents.includes(id)
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => toggleAgent(id)}
-                  className={cn(
-                    'inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] transition-colors cursor-pointer',
-                    active
-                      ? 'border-brand bg-accent-tint text-fg font-medium'
-                      : 'border-hairline bg-canvas text-fg-secondary hover:bg-surface-subtle'
-                  )}
-                >
-                  <span
-                    className={cn('h-2 w-2 rounded-full', familyColorClass(ag?.family))}
-                    aria-hidden="true"
-                  />
-                  <span>{id}</span>
-                  <span className="text-xs text-fg-muted">
-                    {ag?.provider}:{ag?.model}
-                  </span>
-                </button>
-              )
-            })}
-          </div>
+          <AgentPicker
+            agents={configuredAgents}
+            selected={agents}
+            onChange={(next) => change({ agents: next })}
+            describe={(agent) => `${agent.provider}:${agent.model}`}
+          />
         </div>
 
         <div className="space-y-1.5">
@@ -297,55 +255,13 @@ export function NewTaskSheet({
             id="new-task-brief"
             rows={8}
             value={briefContent}
+            disabled={created !== null}
             onChange={(e) => setBriefContent(e.target.value)}
             className="w-full rounded-xl border border-hairline bg-canvas p-3.5 font-mono text-[13px] leading-relaxed text-fg focus:border-accent focus:outline-none"
           />
         </div>
 
-        {/* Server-backed Batch Cost Preview */}
-        <div className="rounded-xl border border-hairline bg-surface-subtle/60 p-3.5 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-fg">
-              Planned batch:{' '}
-              <span className="tabular-nums">{effectiveTotal} subscription CLI run(s)</span>
-            </span>
-            <span className="text-[11px] text-fg-muted">
-              {previewIsEstimate ? 'client estimate' : 'server preview'}
-            </span>
-          </div>
-
-          {preview && Object.keys(preview.byAgent).length > 0 && (
-            <div className="flex flex-wrap gap-1.5 text-[11px] text-fg-secondary">
-              {Object.entries(preview.byAgent).map(([agent, count]) => (
-                <span
-                  key={agent}
-                  className="rounded-md border border-hairline bg-surface px-2 py-0.5 tabular-nums"
-                >
-                  {agent}: {count}
-                </span>
-              ))}
-            </div>
-          )}
-
-          {needsConfirmation && (
-            <div className="mt-2 rounded-lg border border-attention-border/40 bg-attention-bg p-3 text-xs text-attention-fg space-y-2">
-              <div className="flex items-start gap-2 font-medium">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>
-                  This batch exceeds your safety confirmation threshold ({confirmThreshold} runs).
-                </span>
-              </div>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={confirmAck}
-                  onChange={(e) => setConfirmAck(e.target.checked)}
-                />
-                <span>I confirm launching {effectiveTotal} planned agent runs.</span>
-              </label>
-            </div>
-          )}
-        </div>
+        <BatchPreviewBox {...preview} />
       </div>
     </Sheet>
   )

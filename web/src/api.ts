@@ -424,6 +424,7 @@ export async function submitClarificationsApi(params: {
   answers: Record<string, string>
   continuePlan?: boolean
   projectId?: string
+  expectedActivity?: string
 }): Promise<{ continued: boolean }> {
   return apiFetch(`/api/tasks/${encodeURIComponent(params.slug)}/clarify`, {
     method: 'POST',
@@ -461,6 +462,7 @@ export async function triggerTaskAction(params: {
   action: string
   payload?: Record<string, unknown>
   projectId?: string
+  expectedActivity?: string
 }): Promise<any> {
   return apiFetch(
     `/api/tasks/${encodeURIComponent(params.slug)}/actions/${encodeURIComponent(params.action)}`,
@@ -468,7 +470,8 @@ export async function triggerTaskAction(params: {
       method: 'POST',
       body: JSON.stringify({
         ...(params.payload ?? {}),
-        projectId: params.projectId
+        projectId: params.projectId,
+        expectedActivity: params.expectedActivity
       })
     }
   )

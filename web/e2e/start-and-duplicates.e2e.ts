@@ -37,7 +37,7 @@ describe('a run that is started once', () => {
     await expectVisible(ui.button(task, 'Start planning'))
   })
 
-  it.fails('is shown everywhere within a second and followed to the end', async () => {
+  it('is shown everywhere within a second and followed to the end', async () => {
     await ui.button(task, 'Start planning').click()
     await expectVisible(watchLive(task), 1_000)
     await expectVisible(running(home), 1_000)
@@ -56,7 +56,7 @@ describe('a run that is started once', () => {
     await expectVisible(ui.row(home, SLUG).getByText('Plans ready'))
   })
 
-  it.fails('shows a failing run without a reload', async () => {
+  it('shows a failing run without a reload', async () => {
     await h.action(h.alpha, SLUG, 'plan')
     await expectVisible(running(home), 1_000)
     await expectVisible(watchLive(task), 1_000)
@@ -66,7 +66,7 @@ describe('a run that is started once', () => {
     await expectVisible(ui.button(task, 'Start planning'), 2_000)
   })
 
-  it.fails('shows a cancelled run without a reload', async () => {
+  it('shows a cancelled run without a reload', async () => {
     await h.action(h.alpha, SLUG, 'plan')
     await expectVisible(running(home), 1_000)
     await h.agents.waiting('propose', 2)
@@ -87,7 +87,7 @@ describe('an accidental second start', () => {
     await expectVisible(ui.button(stale, 'Start planning'))
   })
 
-  it.fails('does nothing on a double click', async () => {
+  it('does nothing on a double click', async () => {
     await ui.row(page, SLUG).getByRole('button', { name: 'Start planning' }).dblclick()
     await h.agents.waiting('propose', 2)
     await finishBatch()
@@ -95,7 +95,7 @@ describe('an accidental second start', () => {
     expect(h.agents.count('propose')).toBe(2)
   })
 
-  it.fails('is refused in a second tab that does not know about the run', async () => {
+  it('is refused in a second tab that does not know about the run', async () => {
     await ui.row(page, SLUG).getByRole('button', { name: 'Start planning' }).click()
     await h.agents.waiting('propose', 2)
     await ui.button(stale, 'Start planning').click()
@@ -105,7 +105,7 @@ describe('an accidental second start', () => {
     expect(h.agents.count('propose')).toBe(2)
   })
 
-  it.fails('is refused in a stale tab after the batch has finished', async () => {
+  it('is refused in a stale tab after the batch has finished', async () => {
     await ui.row(page, SLUG).getByRole('button', { name: 'Start planning' }).click()
     await h.agents.waiting('propose', 2)
     await finishBatch()
@@ -114,6 +114,16 @@ describe('an accidental second start', () => {
     await expectVisible(ui.button(stale, 'Synthesize master plan'), 2_000)
     expect(h.agents.count('propose')).toBe(2)
   })
+})
+
+it('shows an error when an undo fails', async () => {
+  const page = await h.signIn()
+  await ui.row(page, SLUG).getByRole('button', { name: `Task actions for ${SLUG}` }).click()
+  await page.getByRole('menuitem', { name: 'Cancel task' }).click()
+  await expectVisible(ui.row(page, SLUG).getByText('Cancelled'))
+  h.net.fail(/\/actions\/reopen$/)
+  await page.getByRole('button', { name: 'Undo' }).click()
+  await expectVisible(page.getByText(`Could not reopen ${SLUG}`))
 })
 
 describe('additional proposals', () => {
@@ -132,7 +142,7 @@ describe('additional proposals', () => {
   })
   const launch = (tab: Page) => ui.dialog(tab).getByRole('button', { name: 'Launch proposals' })
 
-  it.fails('start once when two tabs with the same state start them', async () => {
+  it('start once when two tabs with the same state start them', async () => {
     await Promise.all(tabs.map((tab) => launch(tab).click()))
     await expect
       .poll(async () => {

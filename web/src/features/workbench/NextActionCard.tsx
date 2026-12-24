@@ -1,22 +1,20 @@
 import { ArrowRight, RotateCcw } from 'lucide-react'
 import React from 'react'
-import type { EvaluatedTaskStateDto } from '../../api'
+import type { FullTaskDetail } from '../../api'
 import { cn } from '../../lib/cn'
 import { deriveNextAction, type NextActionKind } from '../../model/taskPresentation'
 import { Button, StatusPill } from '../../ui'
 
 export function NextActionCard({
-  state,
-  manifest,
+  detail,
   busy,
   onTriggerNextAction
 }: {
-  state: EvaluatedTaskStateDto
-  manifest: any
+  detail: FullTaskDetail
   busy?: boolean
   onTriggerNextAction: (action: NextActionKind) => void
 }) {
-  const plan = deriveNextAction(state, manifest)
+  const plan = deriveNextAction(detail.state, detail.manifest, detail.activity)
 
   const containerTone =
     plan.tone === 'danger'

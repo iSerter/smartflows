@@ -1,5 +1,5 @@
 import { CheckCircle2, XCircle } from 'lucide-react'
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import type { FullTaskDetail } from '../../../api'
 import { shortSha } from '../../../lib/format'
 import {
@@ -34,7 +34,8 @@ export function ApproveSheet({
 }) {
   const { state, config } = detail
   const [ackStale, setAckStale] = useState(false)
-  const [confirmedSplit, setConfirmedSplit] = useState(false)
+  // What was acknowledged for an earlier state says nothing about this one.
+  useEffect(() => setAckStale(false), [open])
 
   const checklist = useMemo(
     () => buildApprovalChecklist(state, ackStale),
@@ -72,7 +73,7 @@ export function ApproveSheet({
           {state.canSplit && (
             <Button
               variant="secondary"
-              disabled={busy || (splitPreview.requiresConfirmation && !confirmedSplit)}
+              disabled={busy || splitPreview.needsConfirmation}
               onClick={() => void onSplitOnly()}
             >
               Run split only
@@ -92,7 +93,7 @@ export function ApproveSheet({
             disabled={
               busy ||
               !checklist.canApprove ||
-              (splitPreview.requiresConfirmation && !confirmedSplit)
+              splitPreview.needsConfirmation
             }
             onClick={() =>
               void onApprove({ split: true, acknowledgeStaleBrief: ackStale })
@@ -193,11 +194,7 @@ export function ApproveSheet({
         {detail.records.taskGraph && <SubtaskSizingNotice graph={detail.records.taskGraph} />}
 
         {(checklist.canApprove || state.canSplit) && (
-          <BatchPreviewBox
-            {...splitPreview}
-            confirmed={confirmedSplit}
-            onConfirmedChange={setConfirmedSplit}
-          />
+          <BatchPreviewBox {...splitPreview} />
         )}
       </div>
     </Sheet>

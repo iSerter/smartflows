@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react'
+import React from 'react'
 import type { FullTaskDetail } from '../../../api'
-import { cn } from '../../../lib/cn'
-import { familyColorClass } from '../../../lib/format'
+import { useForm } from '../../../model/formDefaults'
 import { Button, Sheet } from '../../../ui'
+import { AgentPicker } from './AgentPicker'
 import { BatchPreviewBox, useActionPreview } from './BatchPreviewBox'
 
 export function ReviewSheet({
@@ -23,26 +23,16 @@ export function ReviewSheet({
   onLaunch: (payload: Record<string, unknown>) => Promise<void>
 }) {
   const { config, state, manifest } = detail
-  const allAgentIds = Object.keys(config?.agents ?? {})
-
-  const [target, setTarget] = useState('master')
-  const [rubric, setRubric] = useState('builtin:plan-sufficiency')
-  const [selectedAgents, setSelectedAgents] = useState<string[]>([])
-  const [notes, setNotes] = useState('')
-  const [confirmed, setConfirmed] = useState(false)
-
-  useEffect(() => {
-    if (!open) return
-    const firstProposal = manifest.proposals.find((s: any) => s.status === 'active')?.id
-    const defaultTarget = state.masterPlanState.exists ? 'master' : (firstProposal ?? 'P01')
-    setTarget(defaultTarget)
-    setRubric(
-      state.masterPlanState.exists ? 'builtin:plan-sufficiency' : 'builtin:cross-review'
-    )
-    setSelectedAgents([])
-    setNotes('')
-    setConfirmed(false)
-  }, [open, slug, state.masterPlanState.exists])
+  const hasMaster = state.masterPlanState.exists
+  const firstProposal = manifest.proposals.find((s: any) => s.status === 'active')?.id
+  const defaults = {
+    target: (hasMaster ? 'master' : (firstProposal ?? 'P01')) as string,
+    rubric: hasMaster ? 'builtin:plan-sufficiency' : 'builtin:cross-review',
+    agents: [] as string[],
+    notes: ''
+  }
+  const [form, change] = useForm(open, defaults, defaults)
+  const { target, rubric, agents: selectedAgents, notes } = form
 
   const prev = useActionPreview({
     enabled: open,
@@ -53,11 +43,6 @@ export function ReviewSheet({
     clientEstimateRuns: Math.max(1, selectedAgents.length),
     confirmThreshold: config?.safety?.confirmBatchAboveRuns ?? 10
   })
-
-  const toggle = (id: string) =>
-    setSelectedAgents((cur) =>
-      cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
-    )
 
   return (
     <Sheet
@@ -73,7 +58,7 @@ export function ReviewSheet({
           </Button>
           <Button
             variant="primary"
-            disabled={busy || (prev.requiresConfirmation && !confirmed)}
+            disabled={busy || prev.needsConfirmation}
             onClick={() =>
               void onLaunch({
                 target,
@@ -97,7 +82,7 @@ export function ReviewSheet({
             <select
               id="review-target"
               value={target}
-              onChange={(e) => setTarget(e.target.value)}
+              onChange={(e) => change({ target: e.target.value })}
               className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
             >
               {state.masterPlanState.exists && (
@@ -120,7 +105,7 @@ export function ReviewSheet({
               type="text"
               list="sf-builtin-rubrics"
               value={rubric}
-              onChange={(e) => setRubric(e.target.value)}
+              onChange={(e) => change({ rubric: e.target.value })}
               className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
             />
             <datalist id="sf-builtin-rubrics">
@@ -138,28 +123,11 @@ export function ReviewSheet({
               (leave empty to auto-pick cross-family reviewer)
             </span>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {allAgentIds.map((id) => {
-              const ag = config.agents[id]
-              const active = selectedAgents.includes(id)
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => toggle(id)}
-                  className={cn(
-                    'inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition-colors cursor-pointer',
-                    active
-                      ? 'border-accent bg-accent/10 text-fg font-medium'
-                      : 'border-hairline bg-canvas text-fg-secondary hover:bg-surface-subtle'
-                  )}
-                >
-                  <span className={cn('h-2 w-2 rounded-full', familyColorClass(ag?.family))} />
-                  <span>{id}</span>
-                </button>
-              )
-            })}
-          </div>
+          <AgentPicker
+            agents={config?.agents ?? {}}
+            selected={selectedAgents}
+            onChange={(agents) => change({ agents })}
+          />
         </div>
 
         <div className="space-y-1.5">
@@ -171,16 +139,12 @@ export function ReviewSheet({
             rows={2}
             placeholder="Optional focus area or constraints…"
             value={notes}
-            onChange={(e) => setNotes(e.target.value)}
+            onChange={(e) => change({ notes: e.target.value })}
             className="w-full rounded-xl border border-hairline bg-canvas p-2.5 text-xs text-fg focus:border-accent focus:outline-none"
           />
         </div>
 
-        <BatchPreviewBox
-          {...prev}
-          confirmed={confirmed}
-          onConfirmedChange={setConfirmed}
-        />
+        <BatchPreviewBox {...prev} />
       </div>
     </Sheet>
   )

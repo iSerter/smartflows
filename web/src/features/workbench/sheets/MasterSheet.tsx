@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react'
+import React from 'react'
 import type { FullTaskDetail } from '../../../api'
+import { useForm } from '../../../model/formDefaults'
 import { Button, Sheet, Switch } from '../../../ui'
+import { AgentOptions } from './AgentPicker'
 import { BatchPreviewBox, useActionPreview } from './BatchPreviewBox'
 
 export function MasterSheet({
@@ -24,18 +26,13 @@ export function MasterSheet({
   const allAgentIds = Object.keys(config?.agents ?? {})
   const exists = state.masterPlanState.exists
 
-  const [agent, setAgent] = useState(config?.planning?.synthesis?.agent ?? allAgentIds[0] ?? '')
-  const [onlyPasses, setOnlyPasses] = useState(false)
-  const [notes, setNotes] = useState('')
-  const [confirmed, setConfirmed] = useState(false)
-
-  useEffect(() => {
-    if (!open) return
-    setAgent(config?.planning?.synthesis?.agent ?? allAgentIds[0] ?? '')
-    setOnlyPasses(false)
-    setNotes('')
-    setConfirmed(false)
-  }, [open, slug])
+  const defaults = {
+    agent: (config?.planning?.synthesis?.agent ?? allAgentIds[0] ?? '') as string,
+    onlyPasses: false,
+    notes: ''
+  }
+  const [form, change] = useForm(open, defaults, defaults)
+  const { agent, onlyPasses, notes } = form
 
   const passCount = (config?.planning?.masterReviewPasses ?? []).length
   const estimate = (onlyPasses ? 0 : 2) + passCount
@@ -65,7 +62,7 @@ export function MasterSheet({
           </Button>
           <Button
             variant="primary"
-            disabled={busy || (prev.requiresConfirmation && !confirmed)}
+            disabled={busy || prev.needsConfirmation}
             onClick={() =>
               void onLaunch({
                 agent: agent || undefined,
@@ -93,14 +90,10 @@ export function MasterSheet({
           <select
             id="master-agent"
             value={agent}
-            onChange={(e) => setAgent(e.target.value)}
+            onChange={(e) => change({ agent: e.target.value })}
             className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
           >
-            {allAgentIds.map((id) => (
-              <option key={id} value={id}>
-                {id} ({config.agents[id]?.provider}:{config.agents[id]?.model})
-              </option>
-            ))}
+            <AgentOptions agents={config?.agents ?? {}} selected={agent} />
           </select>
         </div>
 
@@ -115,7 +108,7 @@ export function MasterSheet({
               </div>
               <Switch
                 checked={onlyPasses}
-                onCheckedChange={setOnlyPasses}
+                onCheckedChange={(next) => change({ onlyPasses: next })}
                 ariaLabel="Re-run review passes only"
               />
             </label>
@@ -131,16 +124,12 @@ export function MasterSheet({
             rows={3}
             placeholder="Optional direction for synthesis or leave blank…"
             value={notes}
-            onChange={(e) => setNotes(e.target.value)}
+            onChange={(e) => change({ notes: e.target.value })}
             className="w-full rounded-xl border border-hairline bg-canvas p-2.5 text-xs text-fg focus:border-accent focus:outline-none"
           />
         </div>
 
-        <BatchPreviewBox
-          {...prev}
-          confirmed={confirmed}
-          onConfirmedChange={setConfirmed}
-        />
+        <BatchPreviewBox {...prev} />
       </div>
     </Sheet>
   )

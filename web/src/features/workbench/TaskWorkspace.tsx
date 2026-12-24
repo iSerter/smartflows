@@ -18,7 +18,6 @@ import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } 
 import {
   saveTaskBrief,
   saveTaskMasterPlan,
-  triggerTaskAction,
   type ApiError,
   type FullTaskDetail
 } from '../../api'
@@ -62,6 +61,7 @@ import {
   Tooltip,
   pushToast
 } from '../../ui'
+import { useTaskAction } from '../../state/actions'
 import { ClarifySheet } from '../clarify/ClarifySheet'
 import { DocumentBar } from './DocumentBar'
 import { EscalationBanner } from './EscalationBanner'
@@ -112,7 +112,8 @@ export function TaskWorkspace({
   const [activeSheet, setActiveSheet] = useState<
     null | 'propose' | 'review' | 'master' | 'approve' | 'conflict'
   >(null)
-  const [busyAction, setBusyAction] = useState(false)
+  const { run, isBusy } = useTaskAction()
+  const busyAction = isBusy(route.projectId, route.slug)
   const [buildScope, setBuildScope] = useState<ImplementScope | null>(null)
   const [diffTarget, setDiffTarget] = useState<DiffTarget | null>(null)
   const [acknowledging, setAcknowledging] = useState<
@@ -335,20 +336,25 @@ export function TaskWorkspace({
     }
   }, [editorSession, route.projectId, route.slug, onReloadDetail, updateTaskRoute])
 
-  const runAction = useCallback(
-    async (action: string, payload?: Record<string, unknown>, successMsg?: string) => {
-      setBusyAction(true)
-      try {
-        const res = await triggerTaskAction({
-          slug: route.slug,
-          projectId: route.projectId,
-          action,
-          payload
-        })
+  const token = detail?.activity.token ?? ''
+  const target = { projectId: route.projectId, slug: route.slug, token }
+
+  const runAction = async (
+    action: string,
+    payload?: Record<string, unknown>,
+    successMsg?: string
+  ): Promise<void> => {
+    await run({
+      ...target,
+      action,
+      payload,
+      // These can run for several subtasks or escalations at once.
+      target: [payload?.subtaskId, payload?.escalationId].filter(Boolean).join() || undefined,
+      failure: `Action failed (${action})`,
+      onAccepted: (res) => {
         setActiveSheet(null)
         setBuildScope(null)
         setAcknowledging(null)
-        await onReloadDetail()
         if (res?.queued) {
           pushToast({
             title: successMsg ?? `Started ${action}`,
@@ -359,60 +365,32 @@ export function TaskWorkspace({
         } else if (successMsg) {
           pushToast({ title: successMsg, tone: 'success' })
         }
-      } catch (err: any) {
-        pushToast({
-          title: `Action failed (${action})`,
-          description: err?.message ?? String(err),
-          tone: 'danger'
-        })
-      } finally {
-        setBusyAction(false)
       }
-    },
-    [route.slug, route.projectId, onReloadDetail, openRunsDock]
-  )
+    })
+  }
 
-  const handleToggleArchive = useCallback(
-    (item: DocCatalogItem) => {
-      if (!item.proposalId) return
-      const wasInactive = item.proposalStatus === 'inactive'
-      const action = wasInactive ? 'restore-proposal' : 'archive-proposal'
-      const undoAction = wasInactive ? 'archive-proposal' : 'restore-proposal'
-      void (async () => {
-        try {
-          await triggerTaskAction({
-            slug: route.slug,
-            projectId: route.projectId,
-            action,
-            payload: { proposalId: item.proposalId }
-          })
-          await onReloadDetail()
-          pushToast({
-            title: wasInactive
-              ? `Restored ${item.proposalId}`
-              : `Archived ${item.proposalId}`,
-            tone: 'neutral',
-            actionLabel: 'Undo',
-            onAction: () => {
-              void triggerTaskAction({
-                slug: route.slug,
-                projectId: route.projectId,
-                action: undoAction,
-                payload: { proposalId: item.proposalId }
-              }).then(() => onReloadDetail())
-            }
-          })
-        } catch (err: any) {
-          pushToast({
-            title: 'Update failed',
-            description: err?.message ?? String(err),
-            tone: 'danger'
-          })
-        }
-      })()
-    },
-    [route.slug, route.projectId, onReloadDetail]
-  )
+  const handleToggleArchive = (item: DocCatalogItem) => {
+    const { proposalId } = item
+    if (!proposalId) return
+    const wasInactive = item.proposalStatus === 'inactive'
+    const setArchived = (archived: boolean, onAccepted?: () => void) =>
+      void run({
+        ...target,
+        action: archived ? 'archive-proposal' : 'restore-proposal',
+        payload: { proposalId },
+        target: proposalId,
+        failure: `Could not ${archived ? 'archive' : 'restore'} ${proposalId}`,
+        onAccepted
+      })
+    setArchived(!wasInactive, () =>
+      pushToast({
+        title: wasInactive ? `Restored ${proposalId}` : `Archived ${proposalId}`,
+        tone: 'neutral',
+        actionLabel: 'Undo',
+        onAction: () => setArchived(wasInactive)
+      })
+    )
+  }
 
   const focusHeading = useCallback(
     (targetHeading: string, forceMaster: boolean) => {
@@ -579,53 +557,38 @@ export function TaskWorkspace({
         updateTaskRoute({ doc: 'dag', mode: 'read' })
         break
       case 'reopen-task':
-        void handleResolutionChange('reopen')
+        handleResolutionChange('reopen')
         break
     }
   }
 
-  const handleResolutionChange = useCallback(
-    async (action: 'complete' | 'cancel' | 'reopen') => {
-      setBusyAction(true)
-      try {
-        await triggerTaskAction({
-          slug: route.slug,
-          projectId: route.projectId,
-          action
-        })
-        await onReloadDetail()
-        if (action === 'reopen') {
-          pushToast({
+  const handleResolutionChange = (action: 'complete' | 'cancel' | 'reopen') => {
+    const reopen = { ...target, action: 'reopen', failure: 'Could not reopen task' }
+    if (action === 'reopen') {
+      void run({
+        ...reopen,
+        onAccepted: () =>
+          void pushToast({
             title: 'Task reopened',
             description: 'Restored computed readiness state.',
             tone: 'info'
           })
-        } else {
-          pushToast({
-            title: action === 'complete' ? 'Marked as completed' : 'Task cancelled',
-            tone: action === 'complete' ? 'success' : 'neutral',
-            actionLabel: 'Undo',
-            onAction: () => {
-              void triggerTaskAction({
-                slug: route.slug,
-                projectId: route.projectId,
-                action: 'reopen'
-              }).then(() => onReloadDetail())
-            }
-          })
-        }
-      } catch (err: any) {
-        pushToast({
-          title: `Could not ${action} task`,
-          description: err?.message ?? String(err),
-          tone: 'danger'
+      })
+      return
+    }
+    void run({
+      ...target,
+      action,
+      failure: `Could not ${action} task`,
+      onAccepted: () =>
+        void pushToast({
+          title: action === 'complete' ? 'Marked as completed' : 'Task cancelled',
+          tone: action === 'complete' ? 'success' : 'neutral',
+          actionLabel: 'Undo',
+          onAction: () => void run(reopen)
         })
-      } finally {
-        setBusyAction(false)
-      }
-    },
-    [route.slug, route.projectId, onReloadDetail]
-  )
+    })
+  }
 
   const handleFixChecklist = (target: ChecklistFixTarget) => {
     switch (target.kind) {
@@ -786,8 +749,7 @@ export function TaskWorkspace({
           </div>
 
           <NextActionCard
-            state={detail.state}
-            manifest={detail.manifest}
+            detail={detail}
             busy={busyAction}
             onTriggerNextAction={handleNextAction}
           />
@@ -910,14 +872,14 @@ export function TaskWorkspace({
                 <MenuSeparator />
 
                 {detail.state.badge !== 'COMPLETED' && (
-                  <MenuItem onSelect={() => void handleResolutionChange('complete')}>
+                  <MenuItem onSelect={() => handleResolutionChange('complete')}>
                     <CheckCircle2 className="h-3.5 w-3.5 text-success-fg" />
                     <span>Mark as completed</span>
                   </MenuItem>
                 )}
 
                 {(detail.state.badge === 'COMPLETED' || detail.state.badge === 'CANCELLED') && (
-                  <MenuItem onSelect={() => void handleResolutionChange('reopen')}>
+                  <MenuItem onSelect={() => handleResolutionChange('reopen')}>
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>Reopen task</span>
                   </MenuItem>
@@ -926,7 +888,7 @@ export function TaskWorkspace({
                 {detail.state.badge !== 'CANCELLED' && (
                   <MenuItem
                     destructive
-                    onSelect={() => void handleResolutionChange('cancel')}
+                    onSelect={() => handleResolutionChange('cancel')}
                   >
                     <XCircle className="h-3.5 w-3.5" />
                     <span>Cancel task</span>
@@ -1193,7 +1155,6 @@ export function TaskWorkspace({
         projectId={route.projectId}
         detail={detail}
         onSubmitted={(continued) => {
-          void onReloadDetail()
           if (continued) openRunsDock()
         }}
       />

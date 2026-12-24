@@ -7,8 +7,9 @@ export default defineConfig({
     environment: 'node',
     testTimeout: 45_000,
     hookTimeout: 45_000,
-    // Every worker runs its own browser and servers.
+    // Every worker runs its own browser and servers. More of them slow each other down, and
+    // several tests check that a change shows within a second.
     pool: 'forks',
-    poolOptions: { forks: { maxForks: 4 } }
+    poolOptions: { forks: { maxForks: 2 } }
   }
 })

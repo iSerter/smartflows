@@ -1,5 +1,6 @@
 import type {
   PauseReasonWire,
+  TaskActivityWire,
   TaskLifecycleBadge,
   TaskOriginWire
 } from '../../../src/schemas/wireTypes'
@@ -345,9 +346,23 @@ export interface NextActionPlan {
  * Deterministic System-1 next action derivation.
  * Explicit precedence: CONFLICT > NEEDS_CLARIFICATION (unanswered > 0) > IMPLEMENTING > RUNNING > badge-specific.
  */
+function watchRuns(state: EvaluatedTaskStateDto, secondaryChips: SecondaryGateChip[]): NextActionPlan {
+  const count = Math.max(1, state.inFlightRuns.length)
+  return {
+    action: 'watch-live',
+    title: `${count} agent ${count === 1 ? 'run' : 'runs'} in progress`,
+    ctaLabel: 'Watch live',
+    reason:
+      'Agents are actively streaming output. Open the Runs dock to watch tool calls or cancel an individual run.',
+    tone: 'info',
+    secondaryChips
+  }
+}
+
 export function deriveNextAction(
   state: EvaluatedTaskStateDto,
-  manifest?: { proposals?: Array<{ blindnessViolated?: boolean; status?: string }> }
+  manifest?: { proposals?: Array<{ blindnessViolated?: boolean; status?: string }> },
+  activity?: TaskActivityWire
 ): NextActionPlan {
   const secondaryChips: SecondaryGateChip[] = []
 
@@ -399,8 +414,11 @@ export function deriveNextAction(
     }
   }
 
-  // 1. Highest precedence: CONFLICT
+  // 1. Highest precedence: CONFLICT, unless agents are already merging both versions
   if (state.conflict || state.badge === 'CONFLICT') {
+    if (activity?.operations.some((op) => op.action === 'resolve-conflict')) {
+      return watchRuns(state, secondaryChips)
+    }
     if (state.unansweredClarificationsCount > 0) {
       secondaryChips.push({
         id: 'clarify-pending',
@@ -468,16 +486,7 @@ export function deriveNextAction(
 
   // 4. Fourth precedence: RUNNING (in-flight runs active)
   if (state.inFlightRuns.length > 0 || state.badge === 'RUNNING') {
-    const count = Math.max(1, state.inFlightRuns.length)
-    return {
-      action: 'watch-live',
-      title: `${count} agent ${count === 1 ? 'run' : 'runs'} in progress`,
-      ctaLabel: 'Watch live',
-      reason:
-        'Agents are actively streaming output. Open the Runs dock to watch tool calls or cancel an individual run.',
-      tone: 'info',
-      secondaryChips
-    }
+    return watchRuns(state, secondaryChips)
   }
 
   // 5. Badge-specific branches
