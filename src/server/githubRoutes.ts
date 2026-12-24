@@ -7,7 +7,7 @@ import { collectAlertsForProject } from '../engine/configLoader'
 import type { HeadlessProbeResult } from '../engine/headless'
 import { removeTaskWorktree, type GitAsyncRunner } from '../engine/taskWorktrees'
 import { computeRepoId } from '../engine/utils'
-import type { SmartFlowsEngine } from '../engine/workflows'
+import type { SmartFlowsEngine, SmartFlowsLiveEvent } from '../engine/workflows'
 import { gitForWorktreeRemoval, type GithubPollerManager } from '../github/manager'
 import { TriggerRequestSchema, type GhAuthStatus } from '../github/types'
 import {
@@ -15,6 +15,7 @@ import {
   type AlertsResponseWire,
   type DoctorAlert
 } from '../schemas/wireTypes'
+import { errorResponse } from './errors'
 import type { ProjectsRegistry } from './projectsRegistry'
 
 const ALERTS_CACHE_TTL_MS = 5 * 60_000
@@ -29,6 +30,7 @@ export interface GithubRoutesDeps {
     engine: SmartFlowsEngine
   }
   getGithubManager: () => GithubPollerManager | null
+  broadcast: (projectId: string, event: SmartFlowsLiveEvent) => void
   clock?: () => number
   ghAuthProbe?: () => Promise<GhAuthStatus>
   headlessProbe?: () => Promise<HeadlessProbeResult>
@@ -114,8 +116,8 @@ export function registerGithubRoutes(
         cached
       }
       return c.json(payload)
-    } catch (err: any) {
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 500)
+    } catch (err) {
+      return errorResponse(c, err, 500)
     }
   })
 
@@ -218,6 +220,7 @@ export function registerGithubRoutes(
       return c.json({ ok: false, reason: res.reason, error: res.detail }, status)
     }
 
+    if (res.removed) deps.broadcast(projectId, { type: 'project-updated' })
     return c.json({ ok: true, removed: res.removed })
   })
 

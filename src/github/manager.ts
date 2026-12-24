@@ -438,7 +438,7 @@ export class GithubPollerManager {
     if (!rt) return 0
     const idx = readIndex({ homeDir: this.opts.homeDir, parentRepoId: rt.parentRepoId })
     if (idx.entries.length === 0) return 0
-    const { engine } = this.opts.getEngineForProject(projectId)
+    const { engine } = rt
     let count = 0
     for (const entry of idx.entries) {
       try {

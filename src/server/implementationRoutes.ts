@@ -1,4 +1,3 @@
-import fs from 'node:fs'
 import path from 'node:path'
 import type { Context, Hono } from 'hono'
 import { z } from 'zod'
@@ -8,6 +7,7 @@ import { HardenedGit } from '../engine/implementation/gitPlumbing'
 import { ImplementRefusedError, findUncommittedOwnedPaths, requireApprovedGraph } from '../engine/implementation/preflight'
 import type { CheckResult, ImplementResult } from '../engine/implementation/service'
 import {
+  CommandConflictError,
   evaluateCommandConflict,
   loadLiveRuns,
   loadManifest,
@@ -21,7 +21,7 @@ import {
   SandboxBackendSchema,
   type EffectiveSmartFlowsConfig
 } from '../schemas/config'
-import { toIssues } from '../schemas/zodIssues'
+import { errorResponse, errorText, parseRequest, readJsonBody, RequestError } from './errors'
 
 export interface ImplementationRoutesDeps {
   getEngineForProject: (projectId?: string, repoRootOverride?: string) => {
@@ -32,35 +32,6 @@ export interface ImplementationRoutesDeps {
   isShuttingDown: () => boolean
 }
 
-class RequestError extends Error {
-  constructor(
-    message: string,
-    readonly status: 400 | 404 | 503
-  ) {
-    super(message)
-  }
-}
-
-const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
-
-export function parseRequest<S extends z.ZodTypeAny>(schema: S, value: unknown): z.output<S> {
-  const parsed = schema.safeParse(value)
-  if (parsed.success) return parsed.data
-  const issues = toIssues(parsed.error).map((i) => (i.path ? `${i.path}: ${i.message}` : i.message))
-  throw new RequestError(`Invalid request: ${issues.join('; ')}`, 400)
-}
-
-/** Unlike the planning actions, broken JSON is refused: `{}` would start a full run. */
-async function readBody(c: Context): Promise<unknown> {
-  const text = await c.req.text()
-  if (!text.trim()) return {}
-  try {
-    return JSON.parse(text)
-  } catch {
-    throw new RequestError('The request body is not valid JSON.', 400)
-  }
-}
-
 async function answer(
   c: Context,
   fallbackStatus: 400 | 500,
@@ -69,23 +40,8 @@ async function answer(
   try {
     return c.json({ ok: true, ...(await handle()) })
   } catch (err) {
-    const status =
-      err instanceof RequestError
-        ? err.status
-        : err instanceof ImplementRefusedError
-          ? 409
-          : fallbackStatus
-    return c.json({ ok: false, error: errorText(err) }, status)
+    return errorResponse(c, err, fallbackStatus)
   }
-}
-
-/** Checked first, because taking a lock would create the directory of an unknown task. */
-function requireTaskDir(engine: SmartFlowsEngine, slug: string): string {
-  const taskDir = engine.getTaskDir(slug)
-  if (!fs.existsSync(path.join(taskDir, 'data', 'manifest.json'))) {
-    throw new RequestError(`Task '${slug}' was not found.`, 404)
-  }
-  return taskDir
 }
 
 // ── Bodies ─────────────────────────────────────────────────────────────
@@ -163,7 +119,7 @@ async function refuseEarly(
   command: 'implement' | 'check',
   options: ImplementOptions | CheckOptions
 ): Promise<void> {
-  const taskDir = requireTaskDir(engine, options.slug)
+  const taskDir = await engine.requireTask(options.slug)
   const config = engine.getConfig()
   const { graph } = requireApprovedGraph(taskDir, config)
   const { wave, subtaskId } = options
@@ -184,20 +140,7 @@ async function refuseEarly(
   }
   await reapStaleInFlightRuns(taskDir)
   const conflict = evaluateCommandConflict(command, loadLiveRuns(taskDir))
-  if (conflict.decision === 'block') throw new ImplementRefusedError(conflict.reason)
-}
-
-/** The other routes fall back to the default project, which must not get a build by mistake. */
-function findProject(
-  deps: ImplementationRoutesDeps,
-  projectId?: string,
-  repoRoot?: string
-): ReturnType<ImplementationRoutesDeps['getEngineForProject']> {
-  const found = deps.getEngineForProject(projectId, repoRoot)
-  if (projectId && !repoRoot && found.projectId !== projectId) {
-    throw new RequestError(`Unknown project '${projectId}'.`, 404)
-  }
-  return found
+  if (conflict.decision === 'block') throw new CommandConflictError(conflict.reason)
 }
 
 // ── Preview ────────────────────────────────────────────────────────────
@@ -213,7 +156,7 @@ export async function loadImplementationPreview(params: {
   const { engine, slug, config, options } = params
   if (params.action === 'check' || !config.implementation.enabled) return options
   requireKnownAgent(config, options.builder)
-  const taskDir = requireTaskDir(engine, slug)
+  const taskDir = await engine.requireTask(slug)
   const { taskGraph } = loadManifest(taskDir)
   const graph =
     taskGraph && readJsonIfExists(path.join(taskDir, taskGraph.path), TaskGraphArtifactSchema)
@@ -263,10 +206,10 @@ export function registerImplementationRoutes(app: Hono, deps: ImplementationRout
     app.post(`/api/tasks/:slug/actions/${command}`, (c) =>
       answer(c, 400, async () => {
         const slug = c.req.param('slug')!
-        const body = await readBody(c)
+        const body = await readJsonBody(c, {})
         const { target, options: parsed } = parseAction(schema, body)
         const options = { ...parsed, slug } as unknown as O
-        const { engine, projectId } = findProject(deps, target.projectId, target.repoRoot)
+        const { engine, projectId } = deps.getEngineForProject(target.projectId, target.repoRoot)
         await refuseEarly(engine, command, options)
         if (deps.isShuttingDown()) throw new RequestError('The server is shutting down.', 503)
         const work = run(engine, options)
@@ -311,10 +254,10 @@ export function registerImplementationRoutes(app: Hono, deps: ImplementationRout
     app.post(`/api/tasks/:slug/actions/${action}`, (c) =>
       answer(c, 400, async () => {
         const slug = c.req.param('slug')!
-        const body = await readBody(c)
+        const body = await readJsonBody(c, {})
         const { target, options } = parseAction(schema, body)
-        const { engine } = findProject(deps, target.projectId, target.repoRoot)
-        requireTaskDir(engine, slug)
+        const { engine } = deps.getEngineForProject(target.projectId, target.repoRoot)
+        await engine.requireTask(slug)
         return { result: await run(engine, slug, options) }
       })
     )
@@ -332,8 +275,8 @@ export function registerImplementationRoutes(app: Hono, deps: ImplementationRout
   app.get('/api/tasks/:slug/implementation', (c) =>
     answer(c, 500, async () => {
       const slug = c.req.param('slug')
-      const { engine } = findProject(deps, c.req.query('projectId'))
-      requireTaskDir(engine, slug)
+      const { engine } = deps.getEngineForProject(c.req.query('projectId'))
+      await engine.requireTask(slug)
       return engine.getImplementation(slug)
     })
   )
@@ -343,8 +286,8 @@ export function registerImplementationRoutes(app: Hono, deps: ImplementationRout
       const slug = c.req.param('slug')
       const subtaskId = c.req.query('subtask')
       if (!subtaskId) throw new RequestError('The `subtask` query parameter is missing.', 400)
-      const { engine } = findProject(deps, c.req.query('projectId'))
-      requireTaskDir(engine, slug)
+      const { engine } = deps.getEngineForProject(c.req.query('projectId'))
+      await engine.requireTask(slug)
       try {
         // The engine only accepts IDs from the task graph, and applies its own size cap.
         return await engine.getImplementationDiff(slug, subtaskId)

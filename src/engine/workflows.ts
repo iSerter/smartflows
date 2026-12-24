@@ -98,7 +98,8 @@ import {
   reapStaleInFlightRuns,
   registerInFlightCommand,
   saveManifestUnsafe,
-  withTaskLock
+  withTaskLock,
+  type RegisteredRunLease
 } from './locks'
 import {
   assignCrossReviewers,
@@ -191,6 +192,14 @@ export type SmartFlowsLiveEvent =
       reason: string
       scopeId?: string
     }
+  /** Something about the task changed. Says nothing about its state, and never syncs to GitHub. */
+  | {
+      type: 'task-activity'
+      taskSlug: string
+      reason: string
+    }
+  | { type: 'project-updated' }
+  | { type: 'projects-updated' }
 
 export class CasConflictError extends Error {
   readonly code = 'CAS_CONFLICT' as const
@@ -200,6 +209,16 @@ export class CasConflictError extends Error {
     super(message)
     this.name = 'CasConflictError'
     this.currentSha256 = currentSha256
+  }
+}
+
+/** Neither the manifest nor the brief exists. Any other read failure is a different error. */
+export class TaskNotFoundError extends Error {
+  readonly code = 'TASK_NOT_FOUND' as const
+
+  constructor(slug: string, taskDir: string) {
+    super(`Task '${slug}' does not exist at ${taskDir}`)
+    this.name = 'TaskNotFoundError'
   }
 }
 
@@ -614,14 +633,7 @@ export class SmartFlowsEngine {
       }
     }
     const taskDir = path.join(this.repoRoot, config.tasksDir, cleanSlug)
-    if (!fs.existsSync(path.join(taskDir, 'data', 'manifest.json'))) {
-      // Support adopting pre-existing task folders that already have `00-task-brief.md`
-      if (fs.existsSync(path.join(taskDir, '00-task-brief.md'))) {
-        await this.adoptExistingTaskFolder(cleanSlug, config)
-      } else {
-        throw new Error(`Task '${cleanSlug}' does not exist at ${taskDir}`)
-      }
-    }
+    await this.requireTask(cleanSlug, config)
     await reapStaleInFlightRuns(taskDir)
     const manifest = loadManifest(taskDir)
     const implementation = await readImplementationState(
@@ -636,6 +648,22 @@ export class SmartFlowsEngine {
       implementation: implementation?.state
     })
     return { manifest, state, config, taskDir }
+  }
+
+  /**
+   * Returns the directory of an existing task, and adopts a folder that only has a brief.
+   * Every write calls this before its first lock, because the lock creates the directory.
+   */
+  async requireTask(slug: string, config = this.getConfig()): Promise<string> {
+    const cleanSlug = sanitizeSlug(slug)
+    const taskDir = this.getTaskDir(cleanSlug, config)
+    if (!fs.existsSync(path.join(taskDir, 'data', 'manifest.json'))) {
+      if (!fs.existsSync(path.join(taskDir, '00-task-brief.md'))) {
+        throw new TaskNotFoundError(cleanSlug, taskDir)
+      }
+      await this.adoptExistingTaskFolder(cleanSlug, config)
+    }
+    return taskDir
   }
 
   private async adoptExistingTaskFolder(
@@ -810,9 +838,9 @@ export class SmartFlowsEngine {
       const loc = this.resolveTaskLocation(slug, config)
       if (loc.kind === 'worktree') return loc.engine.addHumanNote(params)
     }
-    const taskDir = this.getTaskDir(slug, config)
+    const taskDir = await this.requireTask(slug, config)
 
-    return withTaskLock(taskDir, () => {
+    const added = await withTaskLock(taskDir, () => {
       const notesPath = path.join(taskDir, 'data', '00-notes.json')
       const current: NotesArtifact =
         readJsonIfExists(notesPath, NotesArtifactSchema) ?? { version: 1, notes: [] }
@@ -830,6 +858,8 @@ export class SmartFlowsEngine {
       writeTextAtomic(path.join(taskDir, '00-notes.md'), renderNotesMarkdown(current))
       return note
     })
+    this.emitTaskActivity(slug, 'Note added')
+    return added
   }
 
   /**
@@ -848,7 +878,7 @@ export class SmartFlowsEngine {
       const loc = this.resolveTaskLocation(cleanSlug, config)
       if (loc.kind === 'worktree') return loc.engine.updateBrief(cleanSlug, newBriefMarkdown, opts)
     }
-    const taskDir = this.getTaskDir(cleanSlug, config)
+    const taskDir = await this.requireTask(cleanSlug, config)
     return withTaskLock(taskDir, () => {
       const manifest = loadManifest(taskDir)
       const briefAbs = path.join(taskDir, manifest.brief.path)
@@ -882,7 +912,7 @@ export class SmartFlowsEngine {
       const loc = this.resolveTaskLocation(cleanSlug, config)
       if (loc.kind === 'worktree') return loc.engine.saveHumanMasterPlanEdit(params)
     }
-    const taskDir = this.getTaskDir(cleanSlug, config)
+    const taskDir = await this.requireTask(cleanSlug, config)
     return withTaskLock(taskDir, () => {
       const manifest = loadManifest(taskDir)
       const masterAbs = path.join(taskDir, '02-master-plan.md')
@@ -956,7 +986,7 @@ export class SmartFlowsEngine {
         return loc.engine.runPlanBatch({ ...params, includeWorkingTree: false })
       }
     }
-    const taskDir = this.getTaskDir(slug, config)
+    const taskDir = await this.requireTask(slug, config)
     const includeWorkingTree = this.isWorktreeDelegate
       ? false
       : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
@@ -1077,7 +1107,7 @@ export class SmartFlowsEngine {
       detections
     })
 
-    const lease = await registerInFlightCommand({
+    const lease = await this.startCommand(slug, {
       taskDir,
       command: 'clarify',
       agents: [resolved.agentId]
@@ -1170,7 +1200,7 @@ export class SmartFlowsEngine {
       const loc = this.resolveTaskLocation(slug, config)
       if (loc.kind === 'worktree') return loc.engine.answerClarifications(params)
     }
-    const taskDir = this.getTaskDir(slug, config)
+    const taskDir = await this.requireTask(slug, config)
 
     const updated = await withTaskLock(taskDir, () => {
       const clarPath = path.join(taskDir, 'data', '00-clarifications.json')
@@ -1233,7 +1263,7 @@ export class SmartFlowsEngine {
         return loc.engine.runPropose({ ...params, includeWorkingTree: false })
       }
     }
-    const taskDir = this.getTaskDir(slug, config)
+    const taskDir = await this.requireTask(slug, config)
     const includeWorkingTree = this.isWorktreeDelegate
       ? false
       : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
@@ -1341,7 +1371,7 @@ export class SmartFlowsEngine {
       }
     })
 
-    const lease = await registerInFlightCommand({
+    const lease = await this.startCommand(slug, {
       taskDir,
       command: 'propose',
       agents: allocated.slots.map((s) => s.agentId),
@@ -1611,7 +1641,7 @@ export class SmartFlowsEngine {
         return loc.engine.runReview({ ...params, includeWorkingTree: false })
       }
     }
-    const taskDir = this.getTaskDir(slug, config)
+    const taskDir = await this.requireTask(slug, config)
     const includeWorkingTree = this.isWorktreeDelegate
       ? false
       : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
@@ -1670,7 +1700,7 @@ export class SmartFlowsEngine {
         reviewerIds = paired.map((p) => p.reviewerAgentId)
       }
 
-      const lease = await registerInFlightCommand({
+      const lease = await this.startCommand(slug, {
         taskDir,
         command: 'review-proposal',
         targetId,
@@ -1874,7 +1904,7 @@ export class SmartFlowsEngine {
 
     const shouldRegisterLease = !params.passId // When called inside `runMaster`, `master` already owns the lease
     const lease = shouldRegisterLease
-      ? await registerInFlightCommand({
+      ? await this.startCommand(slug, {
           taskDir,
           command: 'review-master',
           targetId: '02-master-plan.md',
@@ -2108,7 +2138,7 @@ export class SmartFlowsEngine {
         return loc.engine.runMaster({ ...params, includeWorkingTree: false })
       }
     }
-    const taskDir = this.getTaskDir(slug, config)
+    const taskDir = await this.requireTask(slug, config)
     const includeWorkingTree = this.isWorktreeDelegate
       ? false
       : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
@@ -2133,7 +2163,7 @@ export class SmartFlowsEngine {
 
     let expectedTargetSha256 = sha256FileIfExists(path.join(taskDir, '02-master-plan.md'))
 
-    const lease = await registerInFlightCommand({
+    const lease = await this.startCommand(slug, {
       taskDir,
       command: 'master',
       agents: [synthResolved.agentId],
@@ -2631,9 +2661,9 @@ export class SmartFlowsEngine {
       const loc = this.resolveTaskLocation(slug, config)
       if (loc.kind === 'worktree') return loc.engine.runApprove(params)
     }
-    const taskDir = this.getTaskDir(slug, config)
+    const taskDir = await this.requireTask(slug, config)
 
-    const lease = await registerInFlightCommand({
+    const lease = await this.startCommand(slug, {
       taskDir,
       command: 'approve'
     })
@@ -2764,7 +2794,7 @@ export class SmartFlowsEngine {
         return loc.engine.runSplit({ ...params, includeWorkingTree: false })
       }
     }
-    const taskDir = this.getTaskDir(slug, config)
+    const taskDir = await this.requireTask(slug, config)
     const includeWorkingTree = this.isWorktreeDelegate
       ? false
       : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
@@ -2788,7 +2818,7 @@ export class SmartFlowsEngine {
       detections
     })
 
-    const lease = await registerInFlightCommand({
+    const lease = await this.startCommand(slug, {
       taskDir,
       command: 'split',
       agents: [decomposer.agentId],
@@ -2977,7 +3007,7 @@ export class SmartFlowsEngine {
         return loc.engine.setProposalStatus(cleanSlug, proposalId, status)
       }
     }
-    const taskDir = this.getTaskDir(cleanSlug, config)
+    const taskDir = await this.requireTask(cleanSlug, config)
     const targetId = proposalId.toUpperCase()
 
     await withTaskLock(taskDir, () => {
@@ -3011,14 +3041,7 @@ export class SmartFlowsEngine {
       const loc = this.resolveTaskLocation(cleanSlug, config)
       if (loc.kind === 'worktree') return loc.engine.setTaskResolution(params)
     }
-    const taskDir = this.getTaskDir(cleanSlug, config)
-    if (!fs.existsSync(path.join(taskDir, 'data', 'manifest.json'))) {
-      if (fs.existsSync(path.join(taskDir, '00-task-brief.md'))) {
-        await this.adoptExistingTaskFolder(cleanSlug, config)
-      } else {
-        throw new Error(`Task '${cleanSlug}' does not exist at ${taskDir}`)
-      }
-    }
+    const taskDir = await this.requireTask(cleanSlug, config)
 
     if (params.status === 'COMPLETED' || params.status === 'CANCELLED') {
       this.cancelTaskRuns(cleanSlug)
@@ -3078,7 +3101,7 @@ export class SmartFlowsEngine {
       const loc = this.resolveTaskLocation(slug, config)
       if (loc.kind === 'worktree') return loc.engine.resolveConflict(params)
     }
-    const taskDir = this.getTaskDir(slug, config)
+    const taskDir = await this.requireTask(slug, config)
     const manifestBefore = loadManifest(taskDir)
     const conflict = manifestBefore.conflict
     if (!conflict) {
@@ -3280,13 +3303,21 @@ export class SmartFlowsEngine {
     return { engine, env: engine.implementationEnv(cleanSlug, config) }
   }
 
+  private async requireImplementationOwner(
+    slug: string
+  ): Promise<{ engine: SmartFlowsEngine; env: ImplementationEnv }> {
+    const owner = this.implementationOwner(slug)
+    await owner.engine.requireTask(slug)
+    return owner
+  }
+
   /** Holds one lease and one abort controller for a command that opens sandboxes. */
   private async withSandboxCommand<T>(
     command: 'implement' | 'check',
     env: ImplementationEnv,
     run: (env: ImplementationEnv, host: { leaseRunId: string; signal: AbortSignal }) => Promise<T>
   ): Promise<T> {
-    const lease = await registerInFlightCommand({ taskDir: env.taskDir, command })
+    const lease = await this.startCommand(env.slug, { taskDir: env.taskDir, command })
     const ac = new AbortController()
     const ids = new Set([lease.runId])
     this.activeAborts.set(lease.runId, ac)
@@ -3386,10 +3417,11 @@ export class SmartFlowsEngine {
 
   /** Asks a live run, in this or another process, to stop after its current step. */
   async stopImplementation(slug: string): Promise<{ stopping: boolean }> {
-    const { taskDir } = this.implementationOwner(slug).env
+    const { slug: cleanSlug, taskDir } = (await this.requireImplementationOwner(slug)).env
     await reapStaleInFlightRuns(taskDir)
     if (!loadLiveRuns(taskDir).some((r) => r.command === 'implement')) return { stopping: false }
     writeStopRequest(taskDir, this.userLabel())
+    this.emitTaskActivity(cleanSlug, 'Stop requested')
     return { stopping: true }
   }
 
@@ -3400,7 +3432,7 @@ export class SmartFlowsEngine {
     rationale: string
     by?: string
   }): Promise<EvaluatedTaskState> {
-    const { taskDir } = this.implementationOwner(params.slug).env
+    const { taskDir } = (await this.requireImplementationOwner(params.slug)).env
     await dismissEscalation({
       taskDir,
       id: params.escalationId,
@@ -3417,7 +3449,7 @@ export class SmartFlowsEngine {
     paths?: string[]
     by?: string
   }): Promise<EvaluatedTaskState & { decision: DecisionRecord }> {
-    const { env } = this.implementationOwner(params.slug)
+    const { env } = await this.requireImplementationOwner(params.slug)
     const { subtaskId, paths, by = this.userLabel() } = params
     const decision = await acknowledgeProtectedPaths(env, { subtaskId, paths, by })
     const state = await this.afterDecision(params.slug, `Accepted protected paths of ${subtaskId}`)
@@ -3428,14 +3460,14 @@ export class SmartFlowsEngine {
     slug: string
     by?: string
   }): Promise<EvaluatedTaskState & { decision: DecisionRecord }> {
-    const { env } = this.implementationOwner(params.slug)
+    const { env } = await this.requireImplementationOwner(params.slug)
     const decision = await acknowledgeBaseline(env, params.by ?? this.userLabel())
     const state = await this.afterDecision(params.slug, 'Accepted the failing baseline')
     return { ...state, decision }
   }
 
   async getImplementation(slug: string): Promise<ImplementationDetail> {
-    const { env } = this.implementationOwner(slug)
+    const { env } = await this.requireImplementationOwner(slug)
     await reapStaleInFlightRuns(env.taskDir)
     return describeRecords(
       await readImplementationState(env, loadManifest(env.taskDir), loadLiveRuns(env.taskDir))
@@ -3734,6 +3766,29 @@ export class SmartFlowsEngine {
         }
       }
     }
+  }
+
+  /** Registers the lease of a command, and announces when it starts and when it ends. */
+  private async startCommand(
+    slug: string,
+    params: Parameters<typeof registerInFlightCommand>[0]
+  ): Promise<RegisteredRunLease> {
+    const lease = await registerInFlightCommand(params)
+    this.emitTaskActivity(slug, `${params.command} started`)
+    let ended = false
+    return {
+      ...lease,
+      complete: async (outcome) => {
+        if (ended) return
+        ended = true
+        await lease.complete(outcome)
+        this.emitTaskActivity(slug, `${params.command} ${outcome.status}`)
+      }
+    }
+  }
+
+  private emitTaskActivity(taskSlug: string, reason: string): void {
+    this.onEvent?.({ type: 'task-activity', taskSlug, reason })
   }
 
   private emitTaskUpdated(taskSlug: string, badge: string, reason: string): void {

@@ -265,6 +265,16 @@ const COMMAND_CONFLICT_MATRIX: Record<CommandKind, Record<CommandKind, ConflictC
   }
 }
 
+/** A command was refused because of another one that is still running for the same task. */
+export class CommandConflictError extends Error {
+  readonly code = 'COMMAND_CONFLICT' as const
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'CommandConflictError'
+  }
+}
+
 /**
  * Evaluates the §6.2 Command Conflict Matrix against live `inFlight[]` runs.
  */
@@ -385,7 +395,7 @@ export async function registerInFlightCommand(params: {
       params.force ?? false
     )
     if (conflict.decision === 'block') {
-      throw new Error(conflict.reason)
+      throw new CommandConflictError(conflict.reason)
     }
 
     const runId = params.runId ?? `${params.command}-${Date.now()}-${randomUUID().slice(0, 6)}`

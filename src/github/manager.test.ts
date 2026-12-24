@@ -12,6 +12,7 @@ import { SmartFlowsEngine } from '../engine/workflows'
 import { FakeGhTransport } from './ghTransport'
 import { createGithubManagerIfNeeded, GithubPollerManager } from './manager'
 import { getGithubStateDir, GithubStateStore } from './state'
+import { GateSyncer } from './sync'
 import { createPrimaryRepoWithBareRemote } from './testing/gitFixtures'
 import { GhTransportError } from './types'
 
@@ -396,6 +397,19 @@ describe('GithubPollerManager and implementation', () => {
     expect(t.setHandler.mock.lastCall).toEqual([expect.any(Function)])
     await t.mgr.stopAll()
     expect(t.setHandler.mock.lastCall).toEqual([undefined])
+  })
+
+  it('syncs after a task update, but never after the events that only refresh the UI', async () => {
+    const t = await setup()
+    const enqueue = vi.spyOn(GateSyncer.prototype, 'enqueue').mockResolvedValue({ synced: true })
+    const { projectId } = t
+    t.mgr.onBroadcast({ type: 'task-activity', projectId, taskSlug: SLUG, reason: 'Note added' })
+    t.mgr.onBroadcast({ type: 'project-updated', projectId })
+    t.mgr.onBroadcast({ type: 'projects-updated', projectId })
+    expect(enqueue).not.toHaveBeenCalled()
+    t.mgr.onBroadcast({ type: 'task-updated', projectId, taskSlug: SLUG, badge: 'NEW', reason: 'x' })
+    expect(enqueue).toHaveBeenCalledTimes(1)
+    enqueue.mockRestore()
   })
 
   it('leaves a clean worktree after a synced run', async () => {

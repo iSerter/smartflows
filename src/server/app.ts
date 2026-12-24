@@ -3,11 +3,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { serve } from '@hono/node-server'
-import type { CliAgentRegistry, CliEvent } from '@iserter/cli-agents'
-import { Hono, type Context } from 'hono'
+import type { CliAgentRegistry } from '@iserter/cli-agents'
+import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
+import { z } from 'zod'
 import {
-  ConfigValidationError,
   loadProjectConfig,
   previewBatchCost,
   saveProjectConfig
@@ -23,7 +23,6 @@ import {
 } from '../engine/taskWorktrees'
 import { computeRepoId, getSmartFlowsHomeDir, readJsonIfExists } from '../engine/utils'
 import {
-  CasConflictError,
   SmartFlowsEngine,
   type SmartFlowsEngineOptions,
   type SmartFlowsLiveEvent
@@ -46,15 +45,16 @@ import {
 } from '../schemas/artifacts'
 import type { PresetName } from '../schemas/config'
 import { BUILTIN_PRESETS, resolveEffectiveConfig } from '../schemas/presets'
+import { errorResponse, errorText, parseRequest, ProjectNotFoundError, readJsonBody } from './errors'
 import { registerGithubRoutes } from './githubRoutes'
 import {
   collectPreviewNotes,
   loadImplementationPreview,
-  parseRequest,
   PreviewRequestSchema,
   registerImplementationRoutes
 } from './implementationRoutes'
-import { ProjectsRegistry } from './projectsRegistry'
+import { LiveRuns } from './liveRuns'
+import { ProjectsRegistry, type ProjectEntry } from './projectsRegistry'
 import {
   buildAllowedHostSet,
   constantTimeEquals,
@@ -65,26 +65,10 @@ import {
   issueSessionCookie
 } from './security'
 
+export type { LiveAgentRunSummary } from './liveRuns'
+
 /** Bounds the wait for sandboxes. What is left after it, the next start removes. */
 const ENGINE_SHUTDOWN_TIMEOUT_MS = 10_000
-
-export interface LiveAgentRunSummary {
-  agentRunId: string
-  projectId: string
-  taskSlug: string
-  command: string
-  agentId: string
-  provider: string
-  model: string
-  startedAt: string
-  finishedAt?: string
-  status: 'running' | 'completed' | 'failed'
-  durationMs?: number
-  tokensIn?: number
-  tokensOut?: number
-  errorMessage?: string
-  recentEvents: CliEvent[]
-}
 
 export interface CreateSmartFlowsAppOptions {
   defaultRepoRoot: string
@@ -108,6 +92,22 @@ export interface CreateSmartFlowsAppOptions {
   sandbox?: Pick<SmartFlowsEngineOptions, 'sandboxRegistry' | 'credentialBridge'>
 }
 
+const DocumentBodySchema = z.object({
+  projectId: z.string().optional(),
+  content: z.string(),
+  expectedSha256: z.string().optional()
+})
+const NoteBodySchema = z.object({
+  projectId: z.string().optional(),
+  text: z.string(),
+  scope: z.enum(['global', 'scoped']).optional()
+})
+const ClarifyBodySchema = z.object({
+  projectId: z.string().optional(),
+  answers: z.record(z.string()),
+  continuePlan: z.boolean().optional()
+})
+
 export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   const host = opts.host ?? '127.0.0.1'
   const port = opts.port ?? 4317
@@ -121,7 +121,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   const engines = new Map<string, SmartFlowsEngine>()
   /** Also holds the engines of removed projects, which may still own running sandboxes. */
   const startedEngines = new Set<SmartFlowsEngine>()
-  const liveRuns = new Map<string, LiveAgentRunSummary>()
+  const liveRuns = new LiveRuns()
   const sseSubscribers = new Set<(event: SmartFlowsLiveEvent & { projectId: string }) => void>()
   const broadcastListeners = new Set<(event: SmartFlowsLiveEvent & { projectId: string }) => void>()
   const shutdownAbort = new AbortController()
@@ -161,39 +161,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   }
 
   const broadcast = (projectId: string, ev: SmartFlowsLiveEvent): void => {
-    if (ev.type === 'agent-run-started') {
-      liveRuns.set(ev.agentRunId, {
-        agentRunId: ev.agentRunId,
-        projectId,
-        taskSlug: ev.taskSlug,
-        command: ev.command,
-        agentId: ev.agentId,
-        provider: ev.provider,
-        model: ev.model,
-        startedAt: ev.startedAt,
-        status: 'running',
-        recentEvents: []
-      })
-    } else if (ev.type === 'agent-cli-event') {
-      const rec = liveRuns.get(ev.agentRunId)
-      if (rec) {
-        rec.recentEvents.push(ev.event)
-        if (rec.recentEvents.length > 250) {
-          rec.recentEvents.splice(0, rec.recentEvents.length - 250)
-        }
-      }
-    } else if (ev.type === 'agent-run-finished') {
-      const rec = liveRuns.get(ev.agentRunId)
-      if (rec) {
-        rec.status = ev.ok ? 'completed' : 'failed'
-        rec.finishedAt = new Date().toISOString()
-        rec.durationMs = ev.durationMs
-        rec.tokensIn = ev.tokensIn
-        rec.tokensOut = ev.tokensOut
-        rec.errorMessage = ev.errorMessage
-      }
-    }
-
+    liveRuns.record(projectId, ev)
     const enriched = { ...ev, projectId }
     for (const listener of broadcastListeners) {
       try {
@@ -211,18 +179,33 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     }
   }
 
+  /** Tells the clients when this adds a repository or renames one. */
+  const registerProject = (repoPath: string, name?: string): ProjectEntry => {
+    const known = projectsRegistry.list()
+    const entry = projectsRegistry.register(repoPath, name)
+    if (!known.some((p) => p.id === entry.id && p.name === entry.name)) {
+      broadcast(entry.id, { type: 'projects-updated' })
+    }
+    return entry
+  }
+
+  /** An unknown ID is refused. Falling back would read or change another repository. */
+  const findProject = (projectId: string): ProjectEntry => {
+    const entry =
+      projectId === defaultProject.id ? defaultProject : projectsRegistry.get(projectId)
+    if (!entry) throw new ProjectNotFoundError(projectId)
+    return entry
+  }
+
   const getEngineForProject = (projectId?: string, repoRootOverride?: string): {
     projectId: string
     engine: SmartFlowsEngine
   } => {
-    let entry = repoRootOverride
-      ? projectsRegistry.register(repoRootOverride)
+    const entry = repoRootOverride
+      ? registerProject(repoRootOverride)
       : projectId
-        ? projectsRegistry.get(projectId)
+        ? findProject(projectId)
         : defaultProject
-    if (!entry) {
-      entry = projectsRegistry.list()[0] ?? defaultProject
-    }
 
     let engine = engines.get(entry.id)
     if (!engine) {
@@ -232,7 +215,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         registry: opts.registry,
         lockDir: opts.lockDir ?? path.join(homeDir, 'locks'),
         workRootDir: opts.workRootDir ?? path.join(homeDir, 'work'),
-        onEvent: (ev) => broadcast(entry!.id, ev),
+        onEvent: (ev) => broadcast(entry.id, ev),
         ...opts.sandbox
       })
       engines.set(entry.id, engine)
@@ -318,6 +301,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   }
 
   const app = new Hono()
+  app.onError((err, c) => errorResponse(c, err, 500))
 
   // Global security guard: Host (DNS rebinding) + Origin (browser CSRF)
   app.use('*', createHostAndOriginGuard({ allowedHosts }))
@@ -331,6 +315,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     projectsRegistry,
     getEngineForProject,
     getGithubManager: () => githubManager,
+    broadcast,
     clock: opts.clock,
     ghAuthProbe: opts.ghAuthProbe,
     headlessProbe: opts.headlessProbe,
@@ -377,15 +362,15 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
 
   app.post('/api/projects', async (c) => {
     try {
-      const body = (await c.req.json()) as { path: string; name?: string }
-      const entry = projectsRegistry.register(body.path, body.name)
+      const body = (await readJsonBody(c)) as { path: string; name?: string }
+      const entry = registerProject(body.path, body.name)
       const mgr = ensureGithubManager()
       if (mgr) {
         await mgr.reconcileProject(entry.id)
       }
       return c.json({ ok: true, project: entry })
-    } catch (err: any) {
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    } catch (err) {
+      return errorResponse(c, err, 400)
     }
   })
 
@@ -401,6 +386,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     if (removed) {
       engines.delete(id)
       invalidateAlertsCache(id)
+      broadcast(id, { type: 'projects-updated' })
       if (githubManager) {
         await githubManager.removeProject(id)
       }
@@ -419,20 +405,10 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       const includeUsage = c.req.query('usage') !== 'false'
       const report = await engine.doctor({ includeUsageProbe: includeUsage })
       return c.json({ ok: true, projectId, report })
-    } catch (err: any) {
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 500)
+    } catch (err) {
+      return errorResponse(c, err, 500)
     }
   })
-
-  const configError = (c: Context, err: unknown): Response =>
-    c.json(
-      {
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-        ...(err instanceof ConfigValidationError ? { issues: err.issues } : {})
-      },
-      400
-    )
 
   app.get('/api/config', (c) => {
     try {
@@ -447,7 +423,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         effective: loaded.effective
       })
     } catch (err) {
-      return configError(c, err)
+      return errorResponse(c, err, 400)
     }
   })
 
@@ -455,10 +431,11 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     try {
       const projectId = c.req.query('projectId')
       const { engine, projectId: resolvedProjectId } = getEngineForProject(projectId)
-      const body = (await c.req.json()) as { config: unknown }
+      const body = (await readJsonBody(c)) as { config: unknown }
       const saved = saveProjectConfig(engine.repoRoot, body.config ?? body)
       const reloaded = loadProjectConfig(engine.repoRoot)
       invalidateAlertsCache(resolvedProjectId)
+      broadcast(resolvedProjectId, { type: 'project-updated' })
       const mgr = ensureGithubManager()
       if (mgr) {
         await mgr.reconcileProject(resolvedProjectId)
@@ -470,7 +447,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         effective: saved.effective
       })
     } catch (err) {
-      return configError(c, err)
+      return errorResponse(c, err, 400)
     }
   })
 
@@ -486,29 +463,30 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         ...(origin ? { origin } : {})
       }))
       return c.json({ ok: true, projectId, tasks, unreadable })
-    } catch (err: any) {
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 500)
+    } catch (err) {
+      return errorResponse(c, err, 500)
     }
   })
 
   app.post('/api/tasks', async (c) => {
     try {
-      const body = (await c.req.json()) as {
+      const body = (await readJsonBody(c)) as {
         projectId?: string
         slug: string
         preset?: PresetName
         briefContent?: string
       }
-      const { engine } = getEngineForProject(body.projectId)
+      const { engine, projectId } = getEngineForProject(body.projectId)
       const created = await engine.createTask({
         slug: body.slug,
         preset: body.preset,
         briefContent: body.briefContent
       })
+      broadcast(projectId, { type: 'project-updated' })
       const { state } = await engine.getTaskStatus(created.slug)
       return c.json({ ok: true, slug: created.slug, manifest: created.manifest, state })
-    } catch (err: any) {
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    } catch (err) {
+      return errorResponse(c, err, 400)
     }
   })
 
@@ -606,8 +584,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
           taskGraph
         }
       })
-    } catch (err: any) {
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 404)
+    } catch (err) {
+      return errorResponse(c, err, 500)
     }
   })
 
@@ -615,40 +593,21 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   app.put('/api/tasks/:slug/brief', async (c) => {
     try {
       const slug = c.req.param('slug')
-      const body = (await c.req.json()) as {
-        projectId?: string
-        content: string
-        expectedSha256?: string
-      }
+      const body = parseRequest(DocumentBodySchema, await readJsonBody(c))
       const { engine } = getEngineForProject(body.projectId)
       const res = await engine.updateBrief(slug, body.content, {
         expectedSha256: body.expectedSha256
       })
       return c.json({ ok: true, ...res })
-    } catch (err: any) {
-      if (err instanceof CasConflictError) {
-        return c.json(
-          {
-            ok: false,
-            code: err.code,
-            error: err.message,
-            currentSha256: err.currentSha256
-          },
-          409
-        )
-      }
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    } catch (err) {
+      return errorResponse(c, err, 400)
     }
   })
 
   app.put('/api/tasks/:slug/master-plan', async (c) => {
     try {
       const slug = c.req.param('slug')
-      const body = (await c.req.json()) as {
-        projectId?: string
-        content: string
-        expectedSha256?: string
-      }
+      const body = parseRequest(DocumentBodySchema, await readJsonBody(c))
       const { engine } = getEngineForProject(body.projectId)
       const res = await engine.saveHumanMasterPlanEdit({
         slug,
@@ -656,30 +615,15 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         expectedSha256: body.expectedSha256
       })
       return c.json({ ok: true, ...res })
-    } catch (err: any) {
-      if (err instanceof CasConflictError) {
-        return c.json(
-          {
-            ok: false,
-            code: err.code,
-            error: err.message,
-            currentSha256: err.currentSha256
-          },
-          409
-        )
-      }
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 409)
+    } catch (err) {
+      return errorResponse(c, err, 400)
     }
   })
 
   app.post('/api/tasks/:slug/notes', async (c) => {
     try {
       const slug = c.req.param('slug')
-      const body = (await c.req.json()) as {
-        projectId?: string
-        text: string
-        scope?: 'global' | 'scoped'
-      }
+      const body = parseRequest(NoteBodySchema, await readJsonBody(c))
       const { engine } = getEngineForProject(body.projectId)
       const note = await engine.addHumanNote({
         slug,
@@ -687,19 +631,15 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         scope: body.scope
       })
       return c.json({ ok: true, note })
-    } catch (err: any) {
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    } catch (err) {
+      return errorResponse(c, err, 400)
     }
   })
 
   app.post('/api/tasks/:slug/clarify', async (c) => {
     try {
       const slug = c.req.param('slug')
-      const body = (await c.req.json()) as {
-        projectId?: string
-        answers: Record<string, string>
-        continuePlan?: boolean
-      }
+      const body = parseRequest(ClarifyBodySchema, await readJsonBody(c))
       const { engine, projectId: resolvedProjectId } = getEngineForProject(body.projectId)
       const clarifications = await engine.answerClarifications({
         slug,
@@ -712,19 +652,19 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
             type: 'task-updated',
             taskSlug: slug,
             badge: 'ERROR',
-            reason: err?.message ?? String(err)
+            reason: errorText(err)
           })
         })
       }
       return c.json({ ok: true, clarifications, continued: Boolean(body.continuePlan) })
-    } catch (err: any) {
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    } catch (err) {
+      return errorResponse(c, err, 400)
     }
   })
 
   app.post('/api/tasks/:slug/preview', async (c) => {
     try {
-      const body = parseRequest(PreviewRequestSchema, await c.req.json())
+      const body = parseRequest(PreviewRequestSchema, await readJsonBody(c))
       const { engine } = getEngineForProject(body.projectId)
       const config = body.preset
         ? resolveEffectiveConfig({ ...loadProjectConfig(engine.repoRoot).raw, preset: body.preset })
@@ -756,8 +696,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         )
       }
       return c.json({ ok: true, preview })
-    } catch (err: any) {
-      return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+    } catch (err) {
+      return errorResponse(c, err, 400)
     }
   })
 
@@ -766,10 +706,13 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     const slug = c.req.param('slug')
     const action = c.req.param('action')
     const body = (await c.req.json().catch(() => ({}))) as Record<string, any>
-    const { engine, projectId: resolvedProjectId } = getEngineForProject(
-      body.projectId,
-      body.repoRoot
-    )
+    let target: ReturnType<typeof getEngineForProject>
+    try {
+      target = getEngineForProject(body.projectId, body.repoRoot)
+    } catch (err) {
+      return errorResponse(c, err, 400)
+    }
+    const { engine, projectId: resolvedProjectId } = target
     const wait = body.wait === true
 
     const executeAction = async (): Promise<unknown> => {
@@ -869,8 +812,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       try {
         const result = await executeAction()
         return c.json({ ok: true, result })
-      } catch (err: any) {
-        return c.json({ ok: false, error: err?.message ?? String(err) }, 400)
+      } catch (err) {
+        return errorResponse(c, err, 400)
       }
     }
 
@@ -880,7 +823,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         type: 'task-updated',
         taskSlug: slug,
         badge: 'ERROR',
-        reason: err?.message ?? String(err)
+        reason: errorText(err)
       })
     })
     return c.json({ ok: true, queued: true, slug, action })
@@ -889,11 +832,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   // ── Live Agent Runs & Per-Run Cancel (`-pgid`) ──────────────────────
   app.get('/api/runs', (c) => {
     const projectId = c.req.query('projectId')
-    const slug = c.req.query('slug')
-    const runs = [...liveRuns.values()]
-      .filter((r) => (!projectId || r.projectId === projectId) && (!slug || r.taskSlug === slug))
-      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-      .slice(0, 100)
+    if (projectId) findProject(projectId)
+    const runs = liveRuns.list({ projectId, slug: c.req.query('slug') })
     return c.json({ ok: true, runs })
   })
 
