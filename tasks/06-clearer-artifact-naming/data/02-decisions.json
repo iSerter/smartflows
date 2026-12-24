@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-23T16:28:08.600Z",
+  "targetMasterSha256": "0b07ae8f0fb3fc3487c314aaaaff605ac40841e35c2caba2b435f8b70056b37c",
+  "executiveSummary": "The master plan renames plan suggestions to proposals (PNN), ledgers to findings ledgers, and decomposed tasks to subtasks across files, schemas, config, CLI, API, prompts, Web UI and docs, including the implementation engine per clarifications Q1 and Q2. It lands as one breaking change without aliases or migration. All 17 required findings and must-adopt ideas are adopted. Beyond the rename, it adds five deliberate guards: strict config objects, readable config errors, strict implementation action and preview bodies, an enforced TNN subtask ID format, and exact spec lookup by ID. The main design conflict, the scope of config strictness, is resolved in favor of full strictness to match the published JSON Schema. Numeric sorting for T100 and above is left out because the same comparison is used when overlaps are serialized.",
+  "decisions": [
+    {
+      "id": "D01",
+      "topic": "Reach of the subtask and findings ledger rename",
+      "chosenDesign": "Rename everywhere in one breaking change, including the implementation engine, its records, prompts, API, UI, internal symbols and code-review ledgers.",
+      "rejectedAlternatives": [
+        "Rename only user-facing and persisted names and keep internal symbols",
+        "Rename only the planning and split surface",
+        "Add aliases, dual reads or migration for old names"
+      ],
+      "rationale": "Clarifications Q1 and Q2 ask for the full rename, and the brief accepts breaking changes and forbids compatibility layers. One vocabulary avoids confusion for people and agents.",
+      "sourceIds": [
+        "S02-R01-A02"
+      ]
+    },
+    {
+      "id": "D02",
+      "topic": "Scope of config strictness",
+      "chosenDesign": "Make every fixed-shape Zod object in config.ts strict, and verify this with a parity test from the config root.",
+      "rejectedAlternatives": [
+        "Make only the direct parents of the four renamed keys strict",
+        "Keep non-strict schemas and add special checks for old names"
+      ],
+      "rationale": "The published JSON Schema already forbids unknown keys. Full strictness matches that contract and also catches misplaced old keys, which parent-only strictness would silently drop.",
+      "sourceIds": [
+        "S01-R01-A05",
+        "S01-R01-A06"
+      ]
+    },
+    {
+      "id": "D03",
+      "topic": "Presentation of config validation errors",
+      "chosenDesign": "Convert ZodError to ConfigValidationError in loadProjectConfig and saveProjectConfig using a shared toIssues, and return issues from GET and PUT /api/config.",
+      "rejectedAlternatives": [
+        "Rely on the raw Zod unrecognized_keys error",
+        "Convert errors only in the PUT route, as today"
+      ],
+      "rationale": "The CLI prints err.message, which is a JSON dump for a ZodError. Converting in the loader gives every caller the readable error that the brief requires.",
+      "sourceIds": [
+        "S02-R01-A06",
+        "S01-R01-A01"
+      ]
+    },
+    {
+      "id": "D04",
+      "topic": "Old fields in implementation and preview requests",
+      "chosenDesign": "Use strict merged schemas for implement, check and ack-protected-paths, and a strict PreviewRequestSchema that includes slug.",
+      "rejectedAlternatives": [
+        "Rename the fields and keep schemas that strip unknown keys",
+        "Make every HTTP body strict"
+      ],
+      "rationale": "A stripped taskId would turn a single-subtask request into a full build or a wrong cost preview. Limiting strictness to these endpoints addresses that risk without unrelated API changes.",
+      "sourceIds": [
+        "S02-R01-A05",
+        "S02-R01-F02",
+        "S01-R01-A02",
+        "S01-R01-F01"
+      ]
+    },
+    {
+      "id": "D05",
+      "topic": "Subtask ID format and filenames",
+      "chosenDesign": "Name files subtasks/<id>-<slug>.md and enforce the TNN format in Zod and in the decomposer output JSON Schema.",
+      "rejectedAlternatives": [
+        "Number files by sort position",
+        "Validate the ID only in Zod",
+        "Change the renderer to numeric sorting for T100 and above"
+      ],
+      "rationale": "The ID becomes part of a path, so its format must be safe and match the documented TNN form. Sort order stays because overlap serialization uses the same comparison, and changing only the renderer would make them disagree.",
+      "sourceIds": [
+        "S02-R01-A01"
+      ]
+    },
+    {
+      "id": "D06",
+      "topic": "Commit trailer name",
+      "chosenDesign": "Rename SmartFlows-Task to SmartFlows-Subtask in the strip regex, writer and reader as one coupled change, and document that wave fixes carry a W<N> scope.",
+      "rejectedAlternatives": [
+        "Keep SmartFlows-Task",
+        "Read both trailer names during recovery"
+      ],
+      "rationale": "Clarification Q1 covers the implementation engine. The three places must agree, or landing recovery or forgery stripping would break.",
+      "sourceIds": [
+        "S02-R01-A04",
+        "S02-R01-F01",
+        "S01-R01-A04"
+      ]
+    },
+    {
+      "id": "D07",
+      "topic": "Web UI subtask spec lookup",
+      "chosenDesign": "Match the exact subtasks/<id>- path prefix in a small pure function, and rename the view to SubtaskDagView.",
+      "rejectedAlternatives": [
+        "Keep the slug substring match with an ID fallback",
+        "Keep the TaskDagView name"
+      ],
+      "rationale": "Filenames now carry the ID, so an exact match is reliable and avoids confusing overlapping slugs. The view shows decomposed units, so its name follows the new vocabulary.",
+      "sourceIds": [
+        "S02-R01-A07",
+        "S01-R01-A03"
+      ]
+    },
+    {
+      "id": "D08",
+      "topic": "Completeness checks and upgrade path",
+      "chosenDesign": "Change schemas first, update prompt fixtures with the prompts, run broad residual searches with a manual review, and document the bootstrap and server restart steps.",
+      "rejectedAlternatives": [
+        "Rely on the compiler alone",
+        "Use a narrow list of old names",
+        "Add a CLI and server version handshake"
+      ],
+      "rationale": "The compiler misses strings, prompts, docs and any-typed UI code. The new build cannot read this task's old-name folder, and an old running server would strip subtaskId, so operators need explicit steps.",
+      "sourceIds": [
+        "S02-R01-A03",
+        "S02-R01-A08"
+      ]
+    }
+  ]
+}

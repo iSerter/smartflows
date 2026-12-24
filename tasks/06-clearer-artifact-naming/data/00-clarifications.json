@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-23T15:31:21.088Z",
+  "agentId": "claude-opus",
+  "briefSha256": "cfb2c031a19261f3313d1e73c0a86665080a915def543b29c2dfc5b2381c3693",
+  "questions": [
+    {
+      "id": "Q1",
+      "question": "How far should the Task → Subtask rename reach into the existing implementation engine (`smartflows implement`)? It uses \"task\" for decomposed units in the `--task` flag, the `targetTasks` and `implementation.builder.perTask` config keys, `taskId`/`taskIds` in records and API payloads, builder/reviewer prompts, and the Wave Board UI.",
+      "whyCodeCannotAnswer": "The brief says to use the new terms everywhere, but its relevant-code list omits `src/engine/implementation/` and the implementation CLI, schemas and routes, and it only excludes implementing Phase 3. The code shows where the old term is used, not whether you want this already-shipped surface renamed in this change.",
+      "options": [
+        "Rename everywhere, including implementation: `--subtask`, `targetSubtasks`, `perSubtask`, `subtaskId`, records, API payloads, prompts, UI and internal types",
+        "Rename all user-facing and persisted names (CLI, config, records, API, prompts, UI), but leave purely internal symbols and source filenames such as `taskRunner.ts`",
+        "Rename only the planning and split surface; change the implementation engine only where it must read the new graph and file paths"
+      ],
+      "defaultOption": "Rename everywhere, including implementation: `--subtask`, `targetSubtasks`, `perSubtask`, `subtaskId`, records, API payloads, prompts, UI and internal types",
+      "answer": "Rename everywhere, including implementation: `--subtask`, `targetSubtasks`, `perSubtask`, `subtaskId`, records, API payloads, prompts, UI and internal types",
+      "answeredBy": "human",
+      "answeredAt": "2026-12-23T15:47:31.448Z"
+    },
+    {
+      "id": "Q2",
+      "question": "Should the implementation code-review ledgers (`data/04-implementation/*/ledger-*.json`, and `ledger.json` in the prompts) also be renamed to \"findings ledger\"?",
+      "whyCodeCannotAnswer": "The brief says \"ledger\" alone is unclear, but its rename table covers only the `02-ledger` files. The implementation ledgers appear in neither the rename list nor the keep list, so this is a naming preference.",
+      "options": [
+        "Yes, use `findings-ledger-*.json` and \"findings ledger\" for the implementation ledgers too",
+        "No, rename only the `02-ledger` files and their labels; keep the implementation ledger names"
+      ],
+      "defaultOption": "Yes, use `findings-ledger-*.json` and \"findings ledger\" for the implementation ledgers too",
+      "answer": "Yes, use `findings-ledger-*.json` and \"findings ledger\" for the implementation ledgers too",
+      "answeredBy": "human",
+      "answeredAt": "2026-12-23T15:47:31.448Z"
+    }
+  ]
+}
