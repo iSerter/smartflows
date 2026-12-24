@@ -679,4 +679,79 @@ describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) 
     ).toBe(true)
     expect(JSON.parse(fs.readFileSync(brokenConfig, 'utf-8'))).not.toHaveProperty('planning')
   })
+
+  it('tells pages about changes on disk, but not GitHub, and stays silent when pages read', async () => {
+    fs.writeFileSync(
+      path.join(repoRoot, 'smartflows.json'),
+      JSON.stringify({ version: 1, github: { enabled: true, allowedActors: ['octocat'], repo: 'o/r' } })
+    )
+    const onBroadcast = vi.fn()
+    const manager = {
+      onBroadcast,
+      reconcileAll: async () => {},
+      stopAll: async () => {},
+      getAutomationAlerts: () => []
+    }
+    const handle = await startSmartFlowsServer({
+      defaultRepoRoot: repoRoot,
+      host: '127.0.0.1',
+      port: 0,
+      homeDir,
+      githubManagerFactory: () => manager as never
+    })
+    const base = `http://127.0.0.1:${handle.port}`
+    const headers = {
+      Authorization: `Bearer ${handle.bootstrapToken}`,
+      'Content-Type': 'application/json'
+    }
+    try {
+      await fetch(`${base}/api/tasks`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ slug: '01-watched', briefContent: '# One' })
+      })
+      expect(onBroadcast).toHaveBeenCalled()
+
+      const events: Array<{ type: string; taskSlug?: string }> = []
+      const stream = await fetch(`${base}/api/events`, { headers })
+      void (async () => {
+        const decoder = new TextDecoder()
+        for await (const chunk of stream.body!) {
+          for (const [, data] of decoder.decode(chunk).matchAll(/^data: (.*)$/gm)) {
+            const event = JSON.parse(data!)
+            if (event.type) events.push(event)
+          }
+        }
+      })().catch(() => {})
+      const read = async () => {
+        for (const url of ['/api/tasks', '/api/tasks/01-watched', '/api/config']) {
+          expect((await fetch(`${base}${url}`, { headers })).status).toBe(200)
+        }
+      }
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 1_200))
+      await read()
+      await settle()
+      events.length = 0
+      onBroadcast.mockClear()
+
+      for (let i = 0; i < 3; i++) await read()
+      const taskDir = path.join(repoRoot, 'tasks', '01-watched')
+      fs.mkdirSync(path.join(taskDir, '.smartflows', 'logs'), { recursive: true })
+      fs.appendFileSync(path.join(taskDir, '.smartflows', 'logs', 'run.json'), 'x')
+      await settle()
+      expect(events).toEqual([])
+
+      fs.writeFileSync(path.join(taskDir, '00-task-brief.md'), '# Two')
+      await expect
+        .poll(() => events, { timeout: 3_000 })
+        .toContainEqual(expect.objectContaining({ type: 'task-activity', taskSlug: '01-watched' }))
+      fs.appendFileSync(path.join(repoRoot, 'smartflows.json'), '\n')
+      await expect
+        .poll(() => events, { timeout: 3_000 })
+        .toContainEqual(expect.objectContaining({ type: 'project-updated' }))
+      expect(onBroadcast).not.toHaveBeenCalled()
+    } finally {
+      await handle.close()
+    }
+  })
 })

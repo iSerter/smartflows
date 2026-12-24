@@ -63,6 +63,7 @@ import {
 } from './implementationRoutes'
 import { LiveRuns } from './liveRuns'
 import { runOperation, TaskOperations } from './operations'
+import { ProjectWatcher } from './projectWatcher'
 import { ProjectsRegistry, type ProjectEntry } from './projectsRegistry'
 import {
   buildAllowedHostSet,
@@ -101,6 +102,8 @@ export interface CreateSmartFlowsAppOptions {
   sandbox?: Pick<SmartFlowsEngineOptions, 'sandboxRegistry' | 'credentialBridge'>
   /** How long a request waits for the start of its work. Default: 3 seconds. */
   startLimitMs?: number
+  /** Report changes that other programs make on disk. Default: true. */
+  watchFiles?: boolean
 }
 
 const DocumentBodySchema = z.object({
@@ -158,6 +161,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     activeSseClosers.clear()
     sseSubscribers.clear()
     broadcastListeners.clear()
+    watcher?.close()
     await Promise.all(
       [...startedEngines].map(async (eng) => {
         try {
@@ -172,24 +176,46 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     )
   }
 
-  const broadcast = (projectId: string, ev: SmartFlowsLiveEvent): void => {
-    liveRuns.record(projectId, ev)
-    const enriched = { ...ev, projectId }
-    for (const listener of broadcastListeners) {
+  const deliver = (
+    listeners: Iterable<(event: SmartFlowsLiveEvent & { projectId: string }) => void>,
+    projectId: string,
+    ev: SmartFlowsLiveEvent
+  ): void => {
+    for (const listener of listeners) {
       try {
-        listener(enriched)
+        listener({ ...ev, projectId })
       } catch {
-        /* ignore listener failure */
-      }
-    }
-    for (const sub of sseSubscribers) {
-      try {
-        sub(enriched)
-      } catch {
-        /* ignore subscriber failure */
+        /* One listener must not stop the others. */
       }
     }
   }
+  /** Only open pages hear this. A change on disk must never start a GitHub sync. */
+  const notifyPages = (projectId: string, ev: SmartFlowsLiveEvent): void =>
+    deliver(sseSubscribers, projectId, ev)
+  const broadcast = (projectId: string, ev: SmartFlowsLiveEvent): void => {
+    liveRuns.record(projectId, ev)
+    deliver(broadcastListeners, projectId, ev)
+    notifyPages(projectId, ev)
+  }
+
+  const watcher =
+    opts.watchFiles === false
+      ? null
+      : new ProjectWatcher({
+          homeDir,
+          onChange: (projectId, change) => {
+            if (change.type === 'task') {
+              notifyPages(projectId, {
+                type: 'task-activity',
+                taskSlug: change.slug,
+                reason: 'Changed on disk'
+              })
+              return
+            }
+            if (change.configChanged) invalidateAlertsCache(projectId)
+            notifyPages(projectId, { type: 'project-updated' })
+          }
+        })
 
   const operations = new TaskOperations(broadcast)
   const startLimitMs = opts.startLimitMs ?? 3_000
@@ -403,6 +429,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     const removed = projectsRegistry.remove(id)
     if (removed) {
       engines.delete(id)
+      watcher?.remove(id)
       invalidateAlertsCache(id)
       broadcast(id, { type: 'projects-updated' })
       if (githubManager) {
@@ -431,6 +458,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   app.get('/api/config', (c) => {
     try {
       const { engine, projectId } = getEngineForProject(c.req.query('projectId'))
+      watcher?.noteRead(projectId, engine.repoRoot)
       const loaded = loadProjectConfig(engine.repoRoot)
       return c.json({
         ok: true,
@@ -473,6 +501,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   app.get('/api/tasks', async (c) => {
     try {
       const { engine, projectId } = getEngineForProject(c.req.query('projectId'))
+      watcher?.noteRead(projectId, engine.repoRoot)
       const { statuses, unreadable } = await engine.listTaskStatuses()
       const tasks = statuses.map(({ slug, manifest, state, origin }) => ({
         slug,
@@ -518,6 +547,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     try {
       const slug = c.req.param('slug')
       const { engine, projectId } = getEngineForProject(c.req.query('projectId'))
+      watcher?.noteRead(projectId, engine.repoRoot)
       const { manifest, state, taskDir, config, origin } = await engine.getTaskStatus(slug)
 
       const readTextOpt = (rel?: string): string | null => {
@@ -905,25 +935,19 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   // ── Cookie-Authenticated Native `EventSource` SSE ───────────────────
   app.get('/api/events', (c) => {
     return streamSSE(c, async (stream) => {
-      await stream.writeSSE({
-        event: 'connected',
-        data: JSON.stringify({ connectedAt: new Date().toISOString() })
-      })
-
       const listener = (ev: SmartFlowsLiveEvent & { projectId: string }): void => {
         void stream.writeSSE({
           event: ev.type,
           data: JSON.stringify(ev)
         })
       }
-      sseSubscribers.add(listener)
-
       let closed = shutdownAbort.signal.aborted
       let wakeSleep: (() => void) | undefined
       const cleanup = (): void => {
         if (closed) return
         closed = true
         sseSubscribers.delete(listener)
+        watcher?.clientLeft()
         activeSseClosers.delete(forceClose)
         wakeSleep?.()
       }
@@ -931,9 +955,16 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         cleanup()
         void stream.close().catch(() => {})
       }
-      activeSseClosers.add(forceClose)
-      stream.onAbort(() => {
-        cleanup()
+      if (!closed) {
+        sseSubscribers.add(listener)
+        watcher?.clientJoined()
+        activeSseClosers.add(forceClose)
+        stream.onAbort(cleanup)
+      }
+      // Subscribed first, so that a page which reads on this frame misses nothing.
+      await stream.writeSSE({
+        event: 'connected',
+        data: JSON.stringify({ connectedAt: new Date().toISOString() })
       })
 
       while (!closed && !shutdownAbort.signal.aborted) {

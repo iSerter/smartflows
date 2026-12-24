@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Page } from 'playwright'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { Harness, expectVisible, ui } from './harness'
+import { Harness, expectVisible, focusWindow, ui } from './harness'
 
 /** Changes from an IDE, the API or a `--direct` run reach the open page. */
 
@@ -22,12 +22,12 @@ afterEach(() => h.stop())
 const writeBrief = (text: string): void =>
   fs.writeFileSync(path.join(h.taskDir(h.alpha, SLUG), '00-task-brief.md'), text)
 
-it.fails('shows a brief that was edited on disk', async () => {
+it('shows a brief that was edited on disk', async () => {
   writeBrief('# Edited in an IDE\n')
   await expectVisible(ui.main(page).getByRole('heading', { name: 'Edited in an IDE' }), 3_000)
 })
 
-it.fails('shows a run that was started with --direct', async () => {
+it('shows a run that was started with --direct', async () => {
   const run = h.directEngine(h.alpha).runPropose({ slug: SLUG, agents: ['claude-opus'] })
   const [held] = await h.agents.waiting('propose', 1)
   await expectVisible(ui.button(page, 'Watch live'), 3_000)
@@ -42,7 +42,7 @@ describe('with the notes open', () => {
     await expectVisible(page.getByText('No human notes yet'))
   })
 
-  it.fails('shows a note that was added through the API', async () => {
+  it('shows a note that was added through the API', async () => {
     await h.api('POST', `/api/tasks/${SLUG}/notes`, { projectId: h.alpha.id, text: 'From elsewhere' })
     await expectVisible(page.getByText('From elsewhere'), 3_000)
   })
@@ -54,7 +54,7 @@ describe('with an unsaved draft', () => {
     await page.getByLabel(/^Markdown editor/).fill('# My draft\n')
   })
 
-  it.fails('keeps the draft and shows the conflict when the file changes on disk', async () => {
+  it('keeps the draft and shows the conflict when the file changes on disk', async () => {
     writeBrief('# Edited in an IDE\n')
     await expectVisible(page.getByText('This file changed on disk'), 3_000)
     expect(await page.getByLabel(/^Markdown editor/).inputValue()).toBe('# My draft\n')
@@ -66,4 +66,22 @@ describe('with an unsaved draft', () => {
   })
 })
 
-it.todo('shows a brief edited on disk when the window gets focus and the watcher is off')
+describe('without the file watcher', () => {
+  beforeEach(async () => {
+    await h.stop()
+    h = await Harness.start({ server: { watchFiles: false } })
+    await h.createTask(h.alpha, SLUG, '# The first brief\n')
+    page = await h.signIn()
+    await h.goTo(page, h.task(h.alpha, SLUG))
+    await expectVisible(ui.main(page).getByRole('heading', { name: 'The first brief' }))
+  })
+
+  it('shows a brief edited on disk when the window gets focus', async () => {
+    writeBrief('# Edited in an IDE\n')
+    const edited = ui.main(page).getByRole('heading', { name: 'Edited in an IDE' })
+    await page.waitForTimeout(1_500)
+    expect(await edited.count()).toBe(0)
+    await focusWindow(page)
+    await expectVisible(edited, 3_000)
+  })
+})
