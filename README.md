@@ -71,6 +71,21 @@ smartflows serve
 - `smartflows serve [--print-systemd-unit]` — Launch the cookie-authenticated localhost server and 5-screen React Planning Workbench UI (or print a user `systemd` unit).
 - `smartflows trigger --issue <n> [--comment-id <id> | --event-id <id>]` — Thin CLI trigger for optional RelayRunner dispatch when opt-in GitHub automation is enabled.
 
+## Development
+
+```bash
+pnpm typecheck
+pnpm test                 # Unit and integration tests, with fake agents
+pnpm build
+pnpm test:browser         # The built UI in a real browser, against a real server
+```
+
+If tests time out on a busy machine, limit the workers: `pnpm test --maxWorkers=4 --minWorkers=1`.
+
+`pnpm test:browser` needs a Chromium. Install one with `pnpm exec playwright install chromium`, or set `SMARTFLOWS_TEST_CHROME` to the path of an installed Chrome. The tests use temporary repositories and a temporary home directory, never `~/.smartflows`, and no tokens.
+
+**Before a release**, run `pnpm test:browser` yourself. This repository has no CI, and `prepublishOnly` does not include it. `SMARTFLOWS_IDLE_SECONDS=300 pnpm test:browser web/e2e/idle.e2e.ts` also checks that an open page stays quiet for five minutes.
+
 ## Documentation
 
 - [Developer Quickstart](./docs/dev-guide/quickstart.md) — Prerequisites, global installation (`smartflows install`), `doctor` verification, end-to-end CLI & Web UI walkthrough, host-agent `SKILL.md` usage, and `smartflows.json` preset customization.

@@ -98,6 +98,8 @@ smartflows/
 │       ├── security.ts                # 0600 server.token, HMAC cookie (Secure over HTTPS), Host & Origin guards
 │       ├── projectsRegistry.ts        # Multi-repo switcher persistence (~/.smartflows/projects.json)
 │       ├── implementationRoutes.ts    # Build actions, records and diffs
+│       ├── operations.ts              # Accepted work, activity token, refused starts
+│       ├── projectWatcher.ts          # Changes on disk and from --direct runs
 │       ├── githubRoutes.ts            # /api/alerts, /api/github/status, /api/github/trigger & task sync
 │       └── app.ts                     # Hono REST routes, SSE hub, static dist/web SPA serving
 └── web/src/                           # React 19 + Vite 6 + Tailwind v4 SPA (5 focused views)
@@ -270,6 +272,48 @@ The workflow is in the [Implementation Factory](./implementation-factory.md) gui
   5. Native browser `EventSource('/api/events')` authenticates automatically via the `HttpOnly` cookie with zero `?token=` query leaks.
 - **Single-Runner CLI Delegation (`serverClient.ts`):**
   - When `smartflows serve` is active locally, CLI invocations authenticate via `X-SmartFlows-Token`, register `cwd` in `~/.smartflows/projects.json`, and delegate execution to `serve` so one Node.js process owns `RunQueue`, `$CODEX_HOME`, and live SSE streams.
+
+### 5.1 Live State: Events Only Say What to Load Again
+
+An event never carries state for the page. It names what changed, and the page loads that from the normal API. So a lost or repeated event cannot show wrong data. The one exception is the output of a running agent, which the Runs panel shows directly.
+
+| Event | Loads again |
+|---|---|
+| `agent-cli-event` | Nothing. Agent output for the Runs panel. |
+| `agent-run-started`, `task-activity`, `implementation-updated`, `task-updated` | The task and the task list. With the badge `ERROR`, also the alerts. |
+| `agent-run-finished` | The task, the task list and the alerts |
+| `project-updated` | Everything of the repository, except Doctor and previews |
+| `projects-updated` | The list of repositories |
+
+`task-activity` means "something about this task changed", for example a lease, a note or a file. GitHub sync reacts only to `task-updated` and `agent-run-finished`, so the other types can never start one (`src/github/manager.ts`).
+
+### 5.2 Accepted Work, Activity Token and Start Handshake (`operations.ts`)
+
+- **Operations:** the server records work from the request until its last step ends. Leases in `runtime.json` cover only single steps and begin later. While an operation is active, the routes report the badge `RUNNING` or `IMPLEMENTING`. The engine, the CLI and GitHub sync still see the plain badge.
+- **Activity token:** `GET /api/tasks`, `GET /api/tasks/:slug` and `POST /api/tasks` return `activity: { token, operations }`. The token changes with every start and every result, but not with the brief or notes. The UI sends it back as `expectedActivity`. If it is outdated, the server answers `409 STALE_ACTIVITY` and starts nothing. A client that sends no token, such as the CLI, skips this check.
+- **Second plan:** a second `plan` for the same task is refused with `409 ALREADY_RUNNING`, with or without a token.
+- **Handshake:** a start request is answered when its work has begun or failed, and after 3 seconds at the latest. So a conflict or a missing task is an HTTP error, and the first read after `queued` shows the run.
+- Operations live in memory. A restart ends the work and the record together.
+
+### 5.3 File Watcher (`projectWatcher.ts`)
+
+An IDE, `git` and `smartflows --direct` change files without going through the server. The watcher reports these changes with `fs.watch`, without polling.
+
+- **Allowlist:** `.md` and `.json` files of a task, `.smartflows/runtime.json`, `smartflows.json` and the worktree index. Everything else is ignored. This matters, because every status read creates and deletes `task.lock`. If that counted, each read would cause the next one.
+- **Timing:** changes are grouped per task until 300 ms pass without another one, for 1 second at most.
+- **Delivery:** to open pages only. Saving a file in an IDE never starts a GitHub sync.
+- **Lifetime:** a repository is watched once a page has read it, while a page is connected and for 60 seconds longer.
+- **Fallback:** if recursive watching is not available, or the system runs out of watchers, the repository gets one watcher per directory. If that fails too, the server logs one warning, and changes appear when the window gets focus.
+- `createSmartFlowsApp({ watchFiles: false })` turns it off, for tests.
+
+### 5.4 Client Data (`web/src/state/`)
+
+- **`queries.ts`:** every server answer lives in a TanStack Query cache under a key with its repository and task. A view can therefore never show data of another one, and loading, failed and empty are separate states.
+- **`sync.ts`:** the only place that decides what to load again. It groups events for 250 ms and allows one request in flight per key, plus one that follows it. It also loads everything on screen after each connection and when the window gets focus. A hidden tab waits until it is visible.
+- **`actions.ts`:** all start and undo buttons go through one guard. It blocks a second click at once and stays busy until the page shows the result.
+- **`eventsWorker.ts`:** a `SharedWorker` holds one `/api/events` connection for all tabs, because browsers allow only about six connections per server over HTTP/1.1. Tabs report every 30 seconds that they are alive and are dropped after 3 minutes of silence. A tab that joins or returns loads its data again. After an expired session there is one check for all tabs, and one sign-in is enough.
+- **`tabStream.ts`:** the tab's side. If the worker is missing or does not load, the tab opens its own stream and closes it while hidden.
+- **`sseConnection.ts`:** the connection itself with its reconnect delay and session check. Used by both.
 
 ---
 
