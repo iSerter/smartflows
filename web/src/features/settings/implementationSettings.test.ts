@@ -168,7 +168,7 @@ describe('SandboxSection', () => {
     expect(renderSandbox(undefined)).toContain('older version of SmartFlows')
     const doctor = { overallHealthy: true, agents: [], alerts: [], warnings: [] }
     const html = renderToStaticMarkup(
-      createElement(DoctorTab, { doctor, probing: false, onReprobe: noop })
+      createElement(DoctorTab, { doctor, error: null, probing: false, onReprobe: noop })
     )
     expect(html).toContain('older version of SmartFlows')
   })

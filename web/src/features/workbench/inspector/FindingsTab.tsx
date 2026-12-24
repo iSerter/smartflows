@@ -1,6 +1,8 @@
+import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight, FileCode2, Search } from 'lucide-react'
 import React, { useEffect, useMemo, useState } from 'react'
-import { fetchImplementation, type FullTaskDetail, type ImplementationDetailDto } from '../../../api'
+import type { FullTaskDetail } from '../../../api'
+import { LoadNotice, RefreshNotice } from '../../../app/LoadNotice'
 import {
   buildCodeFindings,
   buildCombinedFindings,
@@ -8,6 +10,7 @@ import {
   summarizeFindings,
   type FindingResolutionFilter
 } from '../../../model/findings'
+import { errorMessage, implementationQuery } from '../../../state/queries'
 import { Button, SegmentedControl, StatusPill, Tooltip } from '../../../ui'
 
 export function FindingsTab({
@@ -31,25 +34,10 @@ export function FindingsTab({
   useEffect(() => setSearch(initialSearch), [initialSearch])
 
   const built = Boolean(detail.state.implementation?.started)
-  const [implementation, setImplementation] = useState<ImplementationDetailDto | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  // `detail` is replaced on every live update, which also reloads the findings.
-  useEffect(() => {
-    if (!built) {
-      setImplementation(null)
-      return
-    }
-    const ac = new AbortController()
-    fetchImplementation(slug, projectId, ac.signal).then(
-      (res) => {
-        if (ac.signal.aborted) return
-        setImplementation(res)
-        setLoadError(null)
-      },
-      (err) => !ac.signal.aborted && setLoadError(err?.message ?? String(err))
-    )
-    return () => ac.abort()
-  }, [built, slug, projectId, detail])
+  const query = useQuery({ ...implementationQuery(projectId, slug), enabled: built })
+  const implementation = built ? query.data : undefined
+  const loadError = built ? errorMessage(query.error) : null
+  const loading = built && !implementation && loadError === null
   const subtaskIds = new Set(detail.state.implementation?.subtasks.map((t) => t.subtaskId))
 
   const allItems = useMemo(
@@ -77,7 +65,9 @@ export function FindingsTab({
       <div className="rounded-2xl border border-hairline bg-canvas p-3.5 space-y-2">
         <div className="flex items-center justify-between text-[13px]">
           <span className="font-semibold text-fg">
-            {summary.total === 0
+            {summary.total === 0 && (loading || loadError !== null)
+              ? 'Findings are not loaded'
+              : summary.total === 0
               ? 'No required findings yet'
               : summary.openCount === 0
                 ? '100% accounted for'
@@ -95,11 +85,17 @@ export function FindingsTab({
         </div>
       </div>
 
-      {loadError && (
-        <p role="alert" className="rounded-xl bg-danger-bg p-3 text-xs text-danger-fg">
-          Could not load the code review findings: {loadError}
-        </p>
-      )}
+      {loadError !== null &&
+        (implementation ? (
+          <RefreshNotice detail={loadError} onRetry={() => void query.refetch()} />
+        ) : (
+          <LoadNotice
+            title="Could not load the code review findings"
+            detail={loadError}
+            onRetry={() => void query.refetch()}
+          />
+        ))}
+      {loading && <p className="text-xs text-fg-muted">Loading the code review findings…</p>}
 
       {/* Filter & Search */}
       <div className="space-y-2">
@@ -135,7 +131,7 @@ export function FindingsTab({
       </div>
 
       {/* Findings list */}
-      {filtered.length === 0 ? (
+      {allItems.length === 0 && (loading || loadError !== null) ? null : filtered.length === 0 ? (
         <div className="rounded-2xl border border-hairline bg-canvas p-6 text-center text-[13px] text-fg-muted">
           {allItems.length === 0
             ? 'Run cross-reviews or master passes to populate findings.'

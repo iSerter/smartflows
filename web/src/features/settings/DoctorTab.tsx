@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import React from 'react'
 import type { DoctorAlert } from '../../../../src/schemas/wireTypes'
+import { LoadNotice, RefreshNotice } from '../../app/LoadNotice'
 import { cn } from '../../lib/cn'
 import { familyColorClass } from '../../lib/format'
 import { alertPresentation, sortAlerts } from '../../model/alertsModel'
@@ -425,10 +426,13 @@ export function SandboxSection({ sandbox }: { sandbox: SandboxReport | undefined
 
 export function DoctorTab({
   doctor,
+  error,
   probing,
   onReprobe
 }: {
   doctor: any | null
+  /** Of the last probe. It can come with a report from before. */
+  error: string | null
   probing: boolean
   onReprobe: () => void
 }) {
@@ -469,7 +473,14 @@ export function DoctorTab({
         </div>
       </div>
 
-      {!doctor && probing ? (
+      {error !== null &&
+        (doctor ? (
+          <RefreshNotice detail={error} onRetry={onReprobe} />
+        ) : (
+          <LoadNotice title="The health check failed" detail={error} onRetry={onReprobe} />
+        ))}
+
+      {!doctor && error !== null ? null : !doctor ? (
         <div className="grid gap-3 md:grid-cols-2">
           {[1, 2, 3, 4].map((n) => (
             <div

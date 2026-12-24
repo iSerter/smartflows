@@ -1,5 +1,5 @@
 import { RotateCcw } from 'lucide-react'
-import React, { useEffect, useState } from 'react'
+import React, { useState } from 'react'
 import { DEFAULT_TARGET_SUBTASKS, type TargetSubtasks } from '../../../../src/schemas/subtaskSizing'
 import { cn } from '../../lib/cn'
 import { editTargetSubtasks, resetRawSlot, type RawConfigObject } from '../../model/settingsModel'
@@ -16,14 +16,12 @@ function TargetSubtasksInput({
   target: TargetSubtasks
   onCommit: (next: TargetSubtasks) => void
 }) {
-  const saved = String(target[bound])
-  const [text, setText] = useState(saved)
-  // Follow changes from outside, such as Reset, a preset change or the other bound.
-  useEffect(() => setText(saved), [saved])
+  // Null while nobody types, so that the field then follows every change from outside.
+  const [text, setText] = useState<string | null>(null)
 
   const commit = () => {
-    const next = editTargetSubtasks(target, bound, text)
-    setText(next ? String(next[bound]) : saved)
+    const next = text === null ? null : editTargetSubtasks(target, bound, text)
+    setText(null)
     // Leaving an unchanged field must not create an override.
     if (next && (next.min !== target.min || next.max !== target.max)) onCommit(next)
   }
@@ -35,7 +33,7 @@ function TargetSubtasksInput({
         type="number"
         min={1}
         step={1}
-        value={text}
+        value={text ?? String(target[bound])}
         onChange={(e) => setText(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => {

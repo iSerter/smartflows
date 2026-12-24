@@ -2,13 +2,20 @@ import { describe, expect, it } from 'vitest'
 import { BUILTIN_PRESETS, resolveEffectiveConfig } from '../../../src/schemas/presets'
 import {
   DEFAULT_IMPLEMENTATION_CONFIG,
+  UNREAD_CONFIG,
   computePreviewEffective,
+  configWasSaved,
+  editConfigText,
   editTargetSubtasks,
   findAgentReferences,
   getGithubDraft,
   getImplementationDraft,
+  hasUnsavedConfig,
+  formatRawConfig,
   isImplementationSlotOverridden,
   resetRawSlot,
+  resolveConfigOnDisk,
+  seeConfigOnDisk,
   setGithubField,
   setImplementationField,
   setImplementationSlot,
@@ -179,5 +186,65 @@ describe('settingsModel', () => {
     expect(
       findAgentReferences('codex', { implementation: { ...implementation, enabled: false } })
     ).toEqual([])
+  })
+})
+
+describe('draft of smartflows.json', () => {
+  const file = (preset: string): RawConfigObject => ({ version: 1, preset })
+  const read = seeConfigOnDisk(UNREAD_CONFIG, file('one'))
+  const edited = editConfigText(read, formatRawConfig(file('mine')))
+
+  it('takes the file when it is read, and a changed file when there are no edits', () => {
+    expect(read).toMatchObject({ raw: file('one'), changedOnDisk: null })
+    const changed = seeConfigOnDisk(read, file('two'))
+    expect(changed).toMatchObject({ raw: file('two'), changedOnDisk: null })
+    expect(hasUnsavedConfig(changed)).toBe(false)
+  })
+
+  it('ignores equal content with a new identity', () => {
+    expect(seeConfigOnDisk(read, file('one'))).toBe(read)
+    expect(seeConfigOnDisk(edited, file('one'))).toBe(edited)
+  })
+
+  it('keeps unsaved edits, even invalid ones, and asks what to do', () => {
+    for (const mine of [edited, editConfigText(read, '{ "version": ')]) {
+      const asked = seeConfigOnDisk(mine, file('two'))
+      expect(asked).toMatchObject({ text: mine.text, changedOnDisk: formatRawConfig(file('two')) })
+
+      const kept = resolveConfigOnDisk(asked, 'keep')
+      expect(kept).toMatchObject({ text: mine.text, changedOnDisk: null })
+      expect(hasUnsavedConfig(kept)).toBe(true)
+      expect(seeConfigOnDisk(kept, file('two'))).toBe(kept)
+      // Another change asks again.
+      expect(seeConfigOnDisk(kept, file('three')).changedOnDisk).not.toBeNull()
+
+      const reloaded = resolveConfigOnDisk(asked, 'reload')
+      expect(reloaded).toMatchObject({ raw: file('two'), changedOnDisk: null })
+      expect(hasUnsavedConfig(reloaded)).toBe(false)
+    }
+  })
+
+  it('stops asking when the change on disk is taken back or equals the edits', () => {
+    const asked = seeConfigOnDisk(edited, file('two'))
+    expect(seeConfigOnDisk(asked, file('one'))).toMatchObject({ text: edited.text, changedOnDisk: null })
+    const same = seeConfigOnDisk(asked, file('mine'))
+    expect(same.changedOnDisk).toBeNull()
+    expect(hasUnsavedConfig(same)).toBe(false)
+  })
+
+  it('makes the own save the new base, before and after the file is read again', () => {
+    const saved = configWasSaved(edited, edited.text, file('mine'))
+    expect(hasUnsavedConfig(saved)).toBe(false)
+    // An answer from before the save must not bring the old content back.
+    expect(seeConfigOnDisk(saved, file('one'))).toBe(saved)
+    const seen = seeConfigOnDisk(saved, file('mine'))
+    expect(seen).toMatchObject({ raw: file('mine'), changedOnDisk: null })
+  })
+
+  it('keeps what was typed while saving', () => {
+    const typing = editConfigText(edited, formatRawConfig(file('newer')))
+    const saved = configWasSaved(typing, edited.text, file('mine'))
+    expect(saved.raw).toEqual(file('newer'))
+    expect(hasUnsavedConfig(saved)).toBe(true)
   })
 })

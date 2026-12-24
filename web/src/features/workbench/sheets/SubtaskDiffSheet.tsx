@@ -1,7 +1,9 @@
+import { useQuery } from '@tanstack/react-query'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { fetchImplementationDiff, type ImplementationDiffDto } from '../../../api'
+import { LoadNotice, RefreshNotice } from '../../../app/LoadNotice'
 import type { DiffLayoutMode } from '../../../lib/router'
 import { parsePatch, type PatchFile } from '../../../model/patchModel'
+import { diffQuery, errorMessage } from '../../../state/queries'
 import { Sheet, StatusPill } from '../../../ui'
 import { DiffView } from '../DiffView'
 
@@ -59,21 +61,13 @@ export function SubtaskDiffSheet({
   slug: string
   projectId: string
 }) {
-  const [result, setResult] = useState<ImplementationDiffDto | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const subtaskId = target?.subtaskId
-
-  useEffect(() => {
-    setResult(null)
-    setError(null)
-    if (!subtaskId) return
-    const ac = new AbortController()
-    fetchImplementationDiff(slug, subtaskId, projectId, ac.signal).then(
-      (res) => !ac.signal.aborted && setResult(res),
-      (err) => !ac.signal.aborted && setError(err?.message ?? String(err))
-    )
-    return () => ac.abort()
-  }, [slug, projectId, subtaskId])
+  const query = useQuery({
+    ...diffQuery(projectId, slug, subtaskId ?? ''),
+    enabled: subtaskId !== undefined
+  })
+  const result = query.data
+  const error = errorMessage(query.error)
 
   const files = useMemo(() => (result ? parsePatch(result.diff) : []), [result])
   const missing = Boolean(result && target?.file && !files.some((f) => f.path === target.file))
@@ -87,12 +81,19 @@ export function SubtaskDiffSheet({
       description={target?.label ? `Finding at ${target.label}` : 'The landed commit, or else the latest build.'}
     >
       <div className="space-y-3">
-        {error && (
-          <p role="alert" className="text-xs text-danger-fg">
-            Could not load the changes: {error}
-          </p>
+        {error !== null &&
+          (result ? (
+            <RefreshNotice detail={error} onRetry={() => void query.refetch()} />
+          ) : (
+            <LoadNotice
+              title="Could not load the changes"
+              detail={error}
+              onRetry={() => void query.refetch()}
+            />
+          ))}
+        {error === null && !result && (
+          <p className="text-xs text-fg-muted">Loading the changes…</p>
         )}
-        {!error && !result && <p className="text-xs text-fg-muted">Loading the changes…</p>}
         {result?.truncated && (
           <p className="rounded-xl border border-attention-border/40 bg-attention-bg p-3 text-xs text-attention-fg">
             This diff is too large to show in full and was cut. Use git to see the rest.

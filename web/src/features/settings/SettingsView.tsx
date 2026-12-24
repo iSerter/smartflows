@@ -1,21 +1,28 @@
+import { useQuery } from '@tanstack/react-query'
 import { Save } from 'lucide-react'
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   ConfigValidationError,
-  fetchConfig,
-  fetchDoctor,
-  fetchPresets,
   saveConfigApi,
   type ConfigValidationIssue
 } from '../../api'
+import { LoadNotice, RefreshNotice } from '../../app/LoadNotice'
 import { cn } from '../../lib/cn'
 import type { SettingsTabId } from '../../lib/router'
 import {
+  UNREAD_CONFIG,
   computePreviewEffective,
+  configWasSaved,
+  editConfigText,
+  formatRawConfig,
+  hasUnsavedConfig,
+  resolveConfigOnDisk,
+  seeConfigOnDisk,
   updateRawPreset,
   validateRawJson,
   type RawConfigObject
 } from '../../model/settingsModel'
+import { configQuery, doctorQuery, errorMessage, presetsQuery } from '../../state/queries'
 import { Button, StatusPill, pushToast } from '../../ui'
 import { AgentsTab } from './AgentsTab'
 import { DoctorTab } from './DoctorTab'
@@ -46,6 +53,8 @@ export function parseConfigIssues(message: string): ConfigValidationIssue[] {
   return reference ? [{ path: reference[1]!, message: `This ${reference[2]!}` }] : []
 }
 
+const NO_PRESETS: Record<string, any> = {}
+
 export function SettingsView({
   projectId,
   activeTab,
@@ -59,75 +68,31 @@ export function SettingsView({
   onConfigSaved: () => Promise<void>
   onDirtyChange: (dirty: boolean) => void
 }) {
-  const [doctor, setDoctor] = useState<any | null>(null)
-  const [probingDoctor, setProbingDoctor] = useState(false)
-  const [presets, setPresets] = useState<Record<string, any>>({})
-  const [configPath, setConfigPath] = useState('')
-  const [savedJson, setSavedJson] = useState('')
-  const [rawDraft, setRawDraft] = useState<RawConfigObject>({ version: 1, preset: 'plan-standard' })
-  const [rawJsonText, setRawJsonText] = useState('')
+  const config = useQuery(configQuery(projectId))
+  const presetList = useQuery(presetsQuery())
+  const doctor = useQuery(doctorQuery(projectId))
+  const presets = presetList.data ?? NO_PRESETS
+
+  const [storedDraft, setDraft] = useState(UNREAD_CONFIG)
+  const draft = config.data ? seeConfigOnDisk(storedDraft, config.data.raw) : storedDraft
+  if (draft !== storedDraft) setDraft(draft)
+  const { raw: rawDraft, text: rawJsonText } = draft
+
   const [saving, setSaving] = useState(false)
-  /** Until the file was read, the draft is a placeholder that must never be saved over it. */
-  const [configLoaded, setConfigLoaded] = useState(false)
-  const [serverError, setServerError] = useState<string | null>(null)
-  const [serverIssues, setServerIssues] = useState<ConfigValidationIssue[]>([])
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saveIssues, setSaveIssues] = useState<ConfigValidationIssue[]>([])
 
-  const abortRef = useRef<AbortController | null>(null)
-
-  const loadConfigAndPresets = useCallback(async () => {
-    abortRef.current?.abort()
-    const ac = new AbortController()
-    abortRef.current = ac
-    setConfigLoaded(false)
-    try {
-      const [cfgRes, preRes] = await Promise.all([
-        fetchConfig(projectId, ac.signal),
-        fetchPresets(ac.signal)
-      ])
-      if (ac.signal.aborted) return
-      setPresets(preRes.presets)
-      setConfigPath(cfgRes.configPath)
-      const pretty = JSON.stringify(cfgRes.raw, null, 2)
-      setRawDraft(cfgRes.raw)
-      setRawJsonText(pretty)
-      setSavedJson(pretty)
-      setConfigLoaded(true)
-      setServerError(null)
-      setServerIssues([])
-    } catch (err: any) {
-      if (!ac.signal.aborted) {
-        setServerIssues(err instanceof ConfigValidationError ? err.issues : [])
-        setServerError(err?.message ?? String(err))
-      }
-    }
-  }, [projectId])
-
-  const probeDoctor = useCallback(async () => {
-    setProbingDoctor(true)
-    try {
-      const res = await fetchDoctor(projectId)
-      setDoctor(res.report)
-    } catch (err: any) {
-      pushToast({
-        title: 'Doctor probe failed',
-        description: err?.message ?? String(err),
-        tone: 'danger'
-      })
-    } finally {
-      setProbingDoctor(false)
-    }
-  }, [projectId])
-
-  useEffect(() => {
-    void loadConfigAndPresets()
-    void probeDoctor()
-    return () => {
-      abortRef.current?.abort()
-    }
-  }, [loadConfigAndPresets, probeDoctor])
+  const configLoaded = draft.seen !== null && presetList.data !== undefined
+  const loadError = config.error ?? presetList.error
+  const reload = () => {
+    void config.refetch()
+    if (presetList.error) void presetList.refetch()
+  }
+  const serverIssues =
+    loadError instanceof ConfigValidationError && !configLoaded ? loadError.issues : saveIssues
 
   const jsonValidation = useMemo(() => validateRawJson(rawJsonText), [rawJsonText])
-  const dirty = rawJsonText !== savedJson
+  const dirty = hasUnsavedConfig(draft)
 
   useEffect(() => {
     onDirtyChange(dirty)
@@ -149,12 +114,12 @@ export function SettingsView({
     [rawDraft, presets]
   )
 
-  const handleVisualChange = (nextRaw: RawConfigObject) => {
-    setRawDraft(nextRaw)
-    setRawJsonText(JSON.stringify(nextRaw, null, 2))
-    setServerError(null)
-    setServerIssues([])
+  const handleTextChange = (text: string) => {
+    setDraft((current) => editConfigText(current, text))
+    setSaveError(null)
+    setSaveIssues([])
   }
+  const handleVisualChange = (nextRaw: RawConfigObject) => handleTextChange(formatRawConfig(nextRaw))
 
   const handleTabSwitch = (target: SettingsTabId) => {
     if (activeTab === 'json' && target !== 'json') {
@@ -166,7 +131,6 @@ export function SettingsView({
         })
         return
       }
-      setRawDraft(jsonValidation.value)
     }
     onSelectTab(target)
   }
@@ -174,17 +138,13 @@ export function SettingsView({
   const handleSave = async () => {
     if (!configLoaded || !jsonValidation.ok || !jsonValidation.value) return
     setSaving(true)
-    setServerError(null)
-    setServerIssues([])
+    setSaveError(null)
+    setSaveIssues([])
     try {
-      const payload = activeTab === 'json' ? jsonValidation.value : rawDraft
-      const res = await saveConfigApi(payload, projectId)
-      const pretty = JSON.stringify(res.raw, null, 2)
-      setRawDraft(res.raw)
-      setRawJsonText(pretty)
-      setSavedJson(pretty)
+      const res = await saveConfigApi(jsonValidation.value, projectId)
+      setDraft((current) => configWasSaved(current, rawJsonText, res.raw))
       await onConfigSaved()
-      void probeDoctor()
+      void doctor.refetch()
       pushToast({
         title: 'Configuration saved',
         description: 'Persisted raw overrides to smartflows.json.',
@@ -193,12 +153,12 @@ export function SettingsView({
     } catch (err: any) {
       const message: string = err?.message ?? String(err)
       if (err instanceof ConfigValidationError) {
-        setServerIssues(err.issues)
-        setServerError(message)
+        setSaveIssues(err.issues)
+        setSaveError(message)
       } else {
         const issues = parseConfigIssues(message)
-        setServerIssues(issues)
-        setServerError(
+        setSaveIssues(issues)
+        setSaveError(
           issues.length > 0
             ? `The configuration was not saved.\n${issues.map((i) => `${i.path || 'smartflows.json'}: ${i.message}`).join('\n')}`
             : message
@@ -220,8 +180,8 @@ export function SettingsView({
             </h1>
             {dirty && <StatusPill label="Unsaved changes" tone="attention" />}
           </div>
-          {configPath && (
-            <p className="font-mono text-[13px] text-fg-muted">{configPath}</p>
+          {config.data && (
+            <p className="font-mono text-[13px] text-fg-muted">{config.data.configPath}</p>
           )}
         </div>
 
@@ -260,20 +220,51 @@ export function SettingsView({
         </div>
       </div>
 
-      {serverError && (
+      {loadError &&
+        (configLoaded ? (
+          <RefreshNotice detail={loadError.message} onRetry={reload} />
+        ) : (
+          <LoadNotice
+            title="Could not read the settings"
+            detail={`${loadError.message}\nIf smartflows.json is invalid, correct it in an editor. Editing here is off until it can be read.`}
+            onRetry={reload}
+          />
+        ))}
+
+      {saveError && (
         <div
           role="alert"
           className="rounded-xl border border-danger-border/40 bg-danger-bg px-4 py-3 text-xs text-danger-fg whitespace-pre-wrap"
         >
-          {serverError}
-          {!configLoaded && (
-            <div className="mt-2 flex flex-wrap items-center gap-3">
-              <span>Correct smartflows.json in an editor, then reload. Editing here is off until it can be read.</span>
-              <Button variant="secondary" size="sm" onClick={() => void loadConfigAndPresets()}>
-                Reload
-              </Button>
-            </div>
-          )}
+          {saveError}
+        </div>
+      )}
+
+      {draft.changedOnDisk !== null && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-attention-border/40 bg-attention-bg px-4 py-3 text-xs text-attention-fg"
+        >
+          <span>
+            <strong>smartflows.json changed on disk.</strong> Your unsaved edits are still here. If
+            you keep and save them, they replace that change.
+          </span>
+          <div className="flex gap-2">
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() => setDraft((current) => resolveConfigOnDisk(current, 'reload'))}
+            >
+              Reload from disk
+            </Button>
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() => setDraft((current) => resolveConfigOnDisk(current, 'keep'))}
+            >
+              Keep my edits
+            </Button>
+          </div>
         </div>
       )}
 
@@ -311,9 +302,10 @@ export function SettingsView({
       <fieldset disabled={!configLoaded && activeTab !== 'doctor'} className="m-0 min-w-0 border-0 p-0">
         {activeTab === 'doctor' && (
           <DoctorTab
-            doctor={doctor}
-            probing={probingDoctor}
-            onReprobe={() => void probeDoctor()}
+            doctor={doctor.data ?? null}
+            error={errorMessage(doctor.error)}
+            probing={doctor.isFetching}
+            onReprobe={() => void doctor.refetch()}
           />
         )}
         {activeTab === 'agents' && (
@@ -360,7 +352,7 @@ export function SettingsView({
             raw={rawDraft}
             effective={effectivePreview}
             serverIssues={serverIssues.filter((i) => i.path.startsWith('github'))}
-            doctor={doctor}
+            doctor={doctor.data ?? null}
             onChangeRaw={handleVisualChange}
           />
         )}
@@ -369,15 +361,7 @@ export function SettingsView({
             jsonText={rawJsonText}
             validation={jsonValidation}
             dirty={dirty}
-            onChangeText={(txt) => {
-              setRawJsonText(txt)
-              setServerError(null)
-              setServerIssues([])
-              const check = validateRawJson(txt)
-              if (check.ok && check.value) {
-                setRawDraft(check.value)
-              }
-            }}
+            onChangeText={handleTextChange}
           />
         )}
       </fieldset>

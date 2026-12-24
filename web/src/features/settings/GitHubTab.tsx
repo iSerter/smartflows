@@ -1,6 +1,8 @@
 import { AlertTriangle, ExternalLink, Plus, RotateCcw, X } from 'lucide-react'
-import React, { useEffect, useMemo, useState } from 'react'
-import { fetchGithubStatus, type ConfigValidationIssue } from '../../api'
+import { useQuery } from '@tanstack/react-query'
+import React, { useMemo, useState } from 'react'
+import type { ConfigValidationIssue } from '../../api'
+import { LoadNotice, RefreshNotice } from '../../app/LoadNotice'
 import {
   getGithubDraft,
   resetRawSlot,
@@ -8,6 +10,7 @@ import {
   validateGithubDraft,
   type RawConfigObject
 } from '../../model/settingsModel'
+import { errorMessage, githubQuery } from '../../state/queries'
 import { Button, StatusPill, Switch } from '../../ui'
 
 function TagListEditor({
@@ -97,22 +100,9 @@ export function GitHubTab({
   doctor?: any | null
   onChangeRaw: (next: RawConfigObject) => void
 }) {
-  const [ghStatus, setGhStatus] = useState<{
-    state?: string
-    repo?: string
-    hostname?: string
-    reason?: string
-  } | null>(null)
-
-  useEffect(() => {
-    const ac = new AbortController()
-    fetchGithubStatus(projectId, ac.signal)
-      .then((res) => {
-        if (!ac.signal.aborted) setGhStatus(res)
-      })
-      .catch(() => {})
-    return () => ac.abort()
-  }, [projectId])
+  const status = useQuery(githubQuery(projectId))
+  const ghStatus = status.data
+  const statusError = errorMessage(status.error)
 
   const draft = useMemo(
     () => getGithubDraft(raw, effective?.github),
@@ -149,6 +139,7 @@ export function GitHubTab({
               label={raw.github ? 'Override' : 'Default (Off)'}
               tone={raw.github ? 'human' : 'neutral'}
             />
+            {!ghStatus && statusError === null && <StatusPill label="Checking the poller…" />}
             {ghStatus?.state && ghStatus.state !== 'disabled' && (
               <StatusPill
                 label={`Poller: ${ghStatus.state}`}
@@ -173,6 +164,17 @@ export function GitHubTab({
             </Button>
           )}
         </div>
+
+        {statusError !== null &&
+          (ghStatus ? (
+            <RefreshNotice detail={statusError} onRetry={() => void status.refetch()} />
+          ) : (
+            <LoadNotice
+              title="Could not load the GitHub status"
+              detail={statusError}
+              onRetry={() => void status.refetch()}
+            />
+          ))}
 
         <label className="flex items-center justify-between rounded-xl border border-hairline bg-canvas px-3 py-2.5 cursor-pointer">
           <div>

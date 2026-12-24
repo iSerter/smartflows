@@ -225,6 +225,75 @@ export function validateRawJson(text: string): JsonValidationResult {
   }
 }
 
+/** The user's edits of `smartflows.json`, next to what the file holds. Texts are compared, never objects. */
+export interface ConfigDraft {
+  text: string
+  /** The last valid config in `text`. */
+  raw: RawConfigObject
+  /** The file content that the edits started from. */
+  base: string
+  /** The file content that was looked at last. Null until the file was read. */
+  seen: string | null
+  /** Another content of the file, which the user has not decided about yet. */
+  changedOnDisk: string | null
+}
+
+/** Until the file was read, this is a placeholder that must never be saved over it. */
+export const UNREAD_CONFIG: ConfigDraft = {
+  text: '',
+  raw: { version: 1, preset: 'plan-standard' },
+  base: '',
+  seen: null,
+  changedOnDisk: null
+}
+
+export const formatRawConfig = (raw: RawConfigObject): string => JSON.stringify(raw, null, 2)
+
+export const hasUnsavedConfig = (draft: ConfigDraft): boolean => draft.text !== draft.base
+
+function takeOver(draft: ConfigDraft, text: string): ConfigDraft {
+  return { ...draft, text, raw: JSON.parse(text), base: text, changedOnDisk: null }
+}
+
+/** Adopts a changed file, unless that would throw away unsaved edits. */
+export function seeConfigOnDisk(draft: ConfigDraft, raw: RawConfigObject): ConfigDraft {
+  const disk = formatRawConfig(raw)
+  if (disk === draft.seen) return draft
+  const next = { ...draft, seen: disk }
+  // The user's own save, or a change that was taken back.
+  if (disk === draft.base) return { ...next, changedOnDisk: null }
+  if (draft.seen === null || !hasUnsavedConfig(draft) || disk === draft.text) {
+    return takeOver(next, disk)
+  }
+  return { ...next, changedOnDisk: disk }
+}
+
+/** An invalid text keeps the last valid config for the other tabs. */
+export function editConfigText(draft: ConfigDraft, text: string): ConfigDraft {
+  const parsed = validateRawJson(text)
+  return { ...draft, text, raw: parsed.value ?? draft.raw }
+}
+
+/** The user's answer to a change on disk. Saving a kept draft overwrites that change. */
+export function resolveConfigOnDisk(draft: ConfigDraft, answer: 'reload' | 'keep'): ConfigDraft {
+  if (draft.changedOnDisk === null) return draft
+  return answer === 'reload'
+    ? takeOver(draft, draft.changedOnDisk)
+    : { ...draft, base: draft.changedOnDisk, changedOnDisk: null }
+}
+
+/** What was saved is the new base. Edits made while it was being saved stay. */
+export function configWasSaved(
+  draft: ConfigDraft,
+  sentText: string,
+  saved: RawConfigObject
+): ConfigDraft {
+  const text = formatRawConfig(saved)
+  return draft.text === sentText
+    ? takeOver(draft, text)
+    : { ...draft, base: text, changedOnDisk: null }
+}
+
 /**
  * Changes ONLY `preset` on the raw config without freezing inherited defaults.
  */
