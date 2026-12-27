@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "slug": "09-local-implementation",
+  "createdAt": "2026-12-27T13:58:08.181Z",
+  "updatedAt": "2026-12-27T14:07:30.516Z",
+  "preset": "plan-standard",
+  "brief": {
+    "path": "00-task-brief.md",
+    "sha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8"
+  },
+  "context": {
+    "path": "data/00-context.json",
+    "sha256": "4f55c91d90cf3f3e737d3888e3a0fa8fb5ba53abe1049470e22ef2549012ceb8",
+    "headSha": "cf81f7b3ba364eafe5f82a64e09556178c2cb512"
+  },
+  "clarifications": {
+    "path": "data/00-clarifications.json",
+    "sha256": "6a26bd23225715cfd359bdc127b812683f1d6573c5b211a637328c082d27c077",
+    "briefSha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8"
+  },
+  "proposals": [],
+  "proposalReviews": [],
+  "masterReviews": []
+}

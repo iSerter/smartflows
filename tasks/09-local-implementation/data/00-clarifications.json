@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-27T14:05:21.133Z",
+  "agentId": "claude-opus",
+  "briefSha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8",
+  "questions": [
+    {
+      "id": "auto-backend-migration",
+      "question": "What should happen in local-by-default SmartFlows to projects whose config says `backend: \"auto\"` or names no backend, and that may be using Docker or Tart today?",
+      "whyCodeCannotAnswer": "The brief makes local the default but forbids silently leaving a sandbox, and leaves the migration open. The code shows that `auto` picks Tart or Docker and that a missing key becomes `auto`. It cannot say how much disruption is acceptable for existing projects.",
+      "options": [
+        "Explicit `auto` keeps meaning sandbox only (Tart or Docker). A missing backend becomes `local`, but a project with earlier sandboxed build records must confirm the change once before its next build",
+        "Explicit `auto` keeps meaning sandbox only. A missing backend becomes `local`, with only the normal one-time local mode notice",
+        "`auto` and a missing backend both become `local`, and any project with earlier sandboxed build records must confirm once",
+        "`auto` uses a sandbox if one is ready and otherwise local mode, and says which one was chosen before each build"
+      ],
+      "defaultOption": "Explicit `auto` keeps meaning sandbox only (Tart or Docker). A missing backend becomes `local`, but a project with earlier sandboxed build records must confirm the change once before its next build",
+      "answer": "Explicit `auto` keeps meaning sandbox only. A missing backend becomes `local`, with only the normal one-time local mode notice",
+      "answeredBy": "human",
+      "answeredAt": "2026-12-27T14:07:29.916Z"
+    },
+    {
+      "id": "github-task-local-opt-in",
+      "question": "What should allow a task that came from a GitHub issue to build in local mode?",
+      "whyCodeCannotAnswer": "The brief requires a sandbox or an extra opt-in, but asks which one it should be. This is a decision about how much risk to accept from issue text written by other people, and nothing in the repository settles it.",
+      "options": [
+        "Either a sandbox, or a project setting that is off by default and allows local builds for all GitHub tasks",
+        "Either a sandbox, or a confirmation by a human for each GitHub task before its first local build",
+        "Either a sandbox, or both the project setting and a confirmation for each task",
+        "Always a sandbox, with no local opt-in for GitHub tasks"
+      ],
+      "defaultOption": "Either a sandbox, or a confirmation by a human for each GitHub task before its first local build",
+      "answer": "Either a sandbox, or a confirmation by a human for each GitHub task before its first local build",
+      "answeredBy": "human",
+      "answeredAt": "2026-12-27T14:07:29.916Z"
+    },
+    {
+      "id": "local-builder-permissions",
+      "question": "How much freedom should builder CLIs get in local mode when they need to run shell commands, such as tests, without a terminal to ask for approval?",
+      "whyCodeCannotAnswer": "The brief rules out `dangerousSkipPermissions` and asks for each CLI's own protection. CLI behaviour can be tested, but if a CLI has no such protection, choosing between broad shell access and a less capable builder is a decision about risk.",
+      "options": [
+        "Use the CLI's own protection where it exists. Otherwise allow file edits and all shell commands through the CLI's permission rules, covered by the one-time notice",
+        "Use the CLI's own protection where it exists. Otherwise allow file edits and only the project's configured checks, setup and subtask verify commands",
+        "Never let builders run shell commands. They only edit files, and SmartFlows runs the checks and returns the output",
+        "Use the CLI's own protection where it exists, and do not offer a CLI without it as a local builder"
+      ],
+      "defaultOption": "Use the CLI's own protection where it exists. Otherwise allow file edits and only the project's configured checks, setup and subtask verify commands",
+      "answer": "Use the CLI's own protection where it exists. Otherwise allow file edits and all shell commands through the CLI's permission rules, covered by the one-time notice",
+      "answeredBy": "human",
+      "answeredAt": "2026-12-27T14:07:29.916Z"
+    }
+  ]
+}

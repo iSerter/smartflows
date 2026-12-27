@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "slug": "08-named-workflows",
+  "createdAt": "2026-12-27T13:54:00.268Z",
+  "updatedAt": "2026-12-27T13:54:00.268Z",
+  "preset": "plan-standard",
+  "brief": {
+    "path": "00-task-brief.md",
+    "sha256": "f6963891c11090f96b4881a3cf60fdc9e2a8c796206374f9ebfa62e9d8525699"
+  },
+  "proposals": [],
+  "proposalReviews": [],
+  "masterReviews": []
+}
