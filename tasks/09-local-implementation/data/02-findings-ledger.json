@@ -1,0 +1,231 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-27T14:46:55.330Z",
+  "targetMasterSha256": "6e8982d9d7aeb247e150f1f9ad9e0e6a2c16e4fb275dcba4198856d4d4426142",
+  "entries": [
+    {
+      "findingId": "P02-R01-A01",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Tie the unsandboxed provider to the selected driver",
+      "resolution": "adopted",
+      "targetHeading": "### Agents, provider guard and Doctor limits",
+      "summaryOfChange": "SandboxedProvider gets a login option and compares it with the driver of the opened session. `host` needs the `local` driver and `staged` needs any other; a mismatch closes the session and throws SandboxUnavailableError."
+    },
+    {
+      "findingId": "P02-R01-A02",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Prove that the primary checkout is unchanged in all three outcomes",
+      "resolution": "adopted",
+      "targetHeading": "### Whole flow with fake agents",
+      "summaryOfChange": "Whole-flow tests compare HEAD, branch, index bytes, stash, status and file hashes of the primary checkout after a successful, a failed and a stopped local build."
+    },
+    {
+      "findingId": "P02-R01-A03",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Keep backend selection strict, with no fallback to local",
+      "resolution": "adopted",
+      "targetHeading": "### Configuration and legacy names",
+      "summaryOfChange": "selectSandbox returns `local` only when requested by name or by default. `auto`, `docker` and `tart` never return it, even when every probe fails, and unit tests cover this."
+    },
+    {
+      "findingId": "P02-R01-A04",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Report known limits of each CLI in Doctor",
+      "resolution": "adopted",
+      "targetHeading": "### Agents, provider guard and Doctor limits",
+      "summaryOfChange": "One LOCAL_CLI_LIMITS constant holds the spike result per CLI and role. detect() refuses blocked roles, Doctor shows the limits, and the docs repeat them."
+    },
+    {
+      "findingId": "P02-R01-A05",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "One engine-level consent gate, stored outside the repository",
+      "resolution": "adopted",
+      "targetHeading": "### Consent contract of each entry point",
+      "summaryOfChange": "findMissingLocalConsent runs after each successful selection in implement, check and artifact hooks, with createOpener as a backstop. Consent is read from the SmartFlows home, outside the repository."
+    },
+    {
+      "findingId": "P02-R01-A06",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "A supervisor process that cleans up when SmartFlows is killed",
+      "resolution": "adopted",
+      "targetHeading": "### Local driver and runner supervisor",
+      "summaryOfChange": "The runner stays a child process, polls its parent PID every second and aborts when it changes. That also ends the separate CLI group through cli-agents. Grace periods are about 6, 8 and 10 seconds."
+    },
+    {
+      "findingId": "P02-R01-A07",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Test the real CLIs first and switch the default last",
+      "resolution": "adopted",
+      "targetHeading": "### Order of work",
+      "summaryOfChange": "The real CLI spike and cli-agents release are step 1. Consent lands in step 3, and switching the default to `local` is step 8, after the real acceptance run."
+    },
+    {
+      "findingId": "P02-R01-A08",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Make context files readable inside the working tree",
+      "resolution": "adopted",
+      "targetHeading": "### Context files",
+      "summaryOfChange": "If the spike shows that any CLI cannot read the external context, the local driver copies it to a session folder in the tree and deletes it before capture. A failed deletion stops the build."
+    },
+    {
+      "findingId": "P02-R01-F01",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "Local processes survive a SIGKILL of SmartFlows, and only folders are reaped",
+      "resolution": "adopted",
+      "targetHeading": "### Local driver and runner supervisor",
+      "summaryOfChange": "The runner's parent watch ends shell and CLI process groups after SmartFlows is killed. A whole-flow test kills SmartFlows while a grandchild sleeps and expects no process and, after doctor, no folder."
+    },
+    {
+      "findingId": "P02-R01-F02",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "Background children of a CLI are not killed when the CLI exits normally",
+      "resolution": "adopted",
+      "targetHeading": "### Local driver and runner supervisor",
+      "summaryOfChange": "cli-agents 0.4.0 kills the CLI's process group when the CLI exits and resolves even if pipes stay open, so run() returns only after the kill and before captureTree."
+    },
+    {
+      "findingId": "P02-R01-F03",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "`check` can run a GitHub task's code on the host without the per-task opt-in",
+      "resolution": "adopted",
+      "targetHeading": "### Consent contract of each entry point",
+      "summaryOfChange": "checkTask uses the same consent check after backend selection. Without consent it runs neither setup nor checks and returns a `local-consent` pause. `check` also gets a `--sandbox` option."
+    },
+    {
+      "findingId": "P02-R01-F04",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "The one-time notice is not enforced by the engine, and `--yes` accepts it",
+      "resolution": "adopted",
+      "targetHeading": "### Consent contract of each entry point",
+      "summaryOfChange": "The engine enforces the notice for every entry point and pauses with `local-consent`. `--yes` confirms only the batch size; consent is recorded only through allowLocalBuild, once per project."
+    },
+    {
+      "findingId": "P02-R01-F05",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "The gate hash uses the configured backend, not the one that ran, and makes existing checks stale",
+      "resolution": "adopted",
+      "targetHeading": "### Re-checking after a switch of environment",
+      "summaryOfChange": "computeGateConfigHash stays unchanged. Checks and the final gate compare the recorded `unsandboxed` value with the selection that really runs, so overrides are classified correctly and old sandbox records still count."
+    },
+    {
+      "findingId": "P02-R01-F06",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "Builder permissions depend on cli-agents behaviour that does not exist yet",
+      "resolution": "adopted",
+      "targetHeading": "### Builder permissions and the `cli-agents` release",
+      "summaryOfChange": "The plan names the exact cli-agents 0.4.0 changes, including `allowCommands` for Antigravity and Claude Code, explains linked development, and makes the human's npm release a condition for using them on main."
+    },
+    {
+      "findingId": "P02-R01-F07",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "Context files lie outside the CLI's working directory",
+      "resolution": "adopted",
+      "targetHeading": "### Context files",
+      "summaryOfChange": "The spike tests reading the external context for each CLI and role. If any CLI cannot read it, the driver provides an ignored in-tree copy that is removed before capture."
+    },
+    {
+      "findingId": "P01-R01-A01",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Store local-mode and GitHub-task consent outside the repo (`~/.smartflows/local-mode/<repoId>.json`), per-project, and never grant it via `--yes`",
+      "resolution": "adopted",
+      "targetHeading": "### Consent store",
+      "summaryOfChange": "Consent is stored per project in ~/.smartflows/local-mode/<repoId>.json, with GitHub confirmations tied to the issue number. An unreadable file counts as no consent, and `--yes` never grants it."
+    },
+    {
+      "findingId": "P01-R01-A02",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Preserve the last run's Docker/Tart backend in `openArtifactGates` for GitHub tasks",
+      "resolution": "adopted",
+      "targetHeading": "### Consent contract of each entry point",
+      "summaryOfChange": "If the configuration says `local` but the last run was sandboxed, openArtifactGates selects that run's backend. If it is unavailable, sync blocks and names it, without falling back to local."
+    },
+    {
+      "findingId": "P01-R01-A03",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Pin `core.hooksPath` explicitly in local hook commits and never write `~/.gitconfig`",
+      "resolution": "adopted",
+      "targetHeading": "### Git settings and hook commits",
+      "summaryOfChange": "Local hook commits always pin core.hooksPath to the discovered hooks. Identity and signing settings go into the throwaway repository's own config, and ~/.gitconfig is never written."
+    },
+    {
+      "findingId": "P01-R01-A04",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Run the real-CLI spike first and defer flipping the default backend to `local` until consent gating is in place",
+      "resolution": "adopted",
+      "targetHeading": "### Order of work",
+      "summaryOfChange": "The spike is step 1, consent gating is step 3 and also covers `unsafe-local`, and the default changes only in step 8. No intermediate step builds locally without consent."
+    },
+    {
+      "findingId": "P01-R01-A05",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Test and guard repair rounds against builder-modified project agent settings",
+      "resolution": "adopted",
+      "targetHeading": "### Agent settings in repair rounds",
+      "summaryOfChange": "Before every local follow-up build, unacknowledged changes to agent settings are restored from the base and reported to the builder. The spike finds further files that can loosen flags, and a test covers the case."
+    },
+    {
+      "findingId": "P01-R01-A06",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Include execution environment class (`local` vs. `sandbox`) in `computeGateConfigHash`",
+      "resolution": "rejected",
+      "rationale": "The hash sees only the configuration, so a `--sandbox` override would be put in the wrong class. Adding an input would also make every existing Docker and Tart check and final gate stale, which NOTE-01 item 3 forbids. The goal is met by comparing the `unsandboxed` value recorded on each check with the environment that really runs."
+    },
+    {
+      "findingId": "P01-R01-F01",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "Copying context into `<tree>/.smartflows-context-<sessionId>/` pollutes `git status`, search tools, and linters",
+      "resolution": "adopted",
+      "targetHeading": "### Context files",
+      "summaryOfChange": "Context stays outside the tree unless the spike proves a copy is needed. A copy holds its own `.gitignore` with `*`, which hides it from git, rg and captureTree, and it is deleted before capture."
+    },
+    {
+      "findingId": "P01-R01-F02",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "Unchanged `computeGateConfigHash` silently reuses local check passes under Docker/Tart and vice versa",
+      "resolution": "adopted",
+      "targetHeading": "### Re-checking after a switch of environment",
+      "summaryOfChange": "evaluateChecks, checkBaseline and the final gate count a result only in its own environment class, so checks run again after a switch. This uses the recorded value instead of the suggested hash change."
+    },
+    {
+      "findingId": "P01-R01-F03",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "`validateSpec` rejects `{ kind: 'host' }` during the `checks` phase unless `driverId` is threaded through",
+      "resolution": "adopted",
+      "targetHeading": "### Host network policy and `validateSpec`",
+      "summaryOfChange": "validateSpec receives the driver ID. `local` accepts only the `host` policy, including for checks, while every other driver refuses `host` and still needs `none` for checks."
+    },
+    {
+      "findingId": "P01-R01-F04",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "`local-consent` pause contract does not match `checkTask`, lazy `openArtifactGates`, or `prepareImplement`",
+      "resolution": "adopted",
+      "targetHeading": "### Consent contract of each entry point",
+      "summaryOfChange": "A table defines the exact result without consent for each entry point, including checkTask's optional pause, the lazy rejection in openArtifactGates, prepareImplement, exit codes, routes and preview. All places that need the new reason are listed."
+    }
+  ]
+}

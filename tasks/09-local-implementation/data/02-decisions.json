@@ -1,0 +1,165 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-27T14:46:55.330Z",
+  "targetMasterSha256": "6e8982d9d7aeb247e150f1f9ad9e0e6a2c16e4fb275dcba4198856d4d4426142",
+  "executiveSummary": "The plan makes local mode the default way to build, using P01 as the base and named parts of P02, as NOTE-01 directs. A thin `local` driver keeps the runner as a child process with the real HOME, and a parent watch cleans up after a SIGKILL. Consent is stored outside the repository, enforced by one engine check with a defined result for each entry point, and never granted by `--yes`. Checks count only in the environment class they really ran in, while existing sandbox results stay valid. Real CLIs are tested first together with a `cli-agents` 0.4.0 release that the human publishes, and the default switches last. Of 25 required items, 24 are adopted and one is rejected: the change to `computeGateConfigHash` (P01-R01-A06), whose goal is met by comparing recorded environments instead. No CLI was run while planning, so builder permissions and context access depend on the spike.",
+  "decisions": [
+    {
+      "id": "D-01",
+      "topic": "How local agents and commands are executed",
+      "chosenDesign": "A thin `local` driver behind the existing sandbox interface starts the guest runner as a child process with the real HOME. SandboxedProvider gets a `login: host` option that is accepted only with the `local` driver.",
+      "rejectedAlternatives": [
+        "P02: run shell and commit requests in process and call the host registry through a new LocalProvider",
+        "Record child process groups and let a later doctor run kill them"
+      ],
+      "rationale": "The runner keeps one implementation of the protocol, hook commits and failure detection, and it can clean up after SmartFlows was killed. In-process code cannot do that. NOTE-01 item 1 asks for this design.",
+      "sourceIds": [
+        "NOTE-01",
+        "P01",
+        "P02-R01",
+        "P01-R01"
+      ]
+    },
+    {
+      "id": "D-02",
+      "topic": "Consent storage and enforcement",
+      "chosenDesign": "One file per project under the SmartFlows home holds the notice and the GitHub confirmations tied to issue numbers. One engine check covers implement, check and artifact hooks, with a defined result for each entry point.",
+      "rejectedAlternatives": [
+        "P02: a machine-wide notice that `--yes` can accept",
+        "P02: a DecisionRecord in the task folder for GitHub tasks"
+      ],
+      "rationale": "Repository content must not be able to grant consent, and scripts that pass `--yes` must not accept host execution that no human saw. A per-project notice also reaches each project that moves away from the implicit `auto`.",
+      "sourceIds": [
+        "NOTE-01",
+        "P01",
+        "P01-R01",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D-03",
+      "topic": "Re-checking after a switch between local mode and a sandbox",
+      "chosenDesign": "Compare the `unsandboxed` value recorded on each check and gate with the environment that really runs. Between runs, use the class of the last run. The gate hash stays unchanged.",
+      "rejectedAlternatives": [
+        "P02: add the configured backend class to computeGateConfigHash",
+        "P01: keep all checks valid across environments"
+      ],
+      "rationale": "The hash ignores `--sandbox`, and changing it would make existing sandbox results stale. Ignoring the environment would let a macOS result count for a Linux container. The needed field already exists on the records.",
+      "sourceIds": [
+        "NOTE-01",
+        "P01-R01",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D-04",
+      "topic": "Legacy `unsafe-local` and `allowUnsafeLocal`",
+      "chosenDesign": "parseRawConfig normalizes both names on every load, save and preset resolution. They stay valid but deprecated in Zod and the JSON schema, and Doctor shows one informational alert.",
+      "rejectedAlternatives": [
+        "P01: remove both names from the schemas",
+        "P02: keep both and map the alias only during selection"
+      ],
+      "rationale": "Only one name reaches the engine and UI, while editors and strict parsing still accept existing files. Rewriting users' files is not needed.",
+      "sourceIds": [
+        "NOTE-01",
+        "P01",
+        "P02",
+        "P01-R01",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D-05",
+      "topic": "Meaning of a missing backend and of `auto`",
+      "chosenDesign": "A missing backend becomes `local` with the one-time notice. Explicit `auto`, `docker` and `tart` stay sandbox only and never fall back to `local`.",
+      "rejectedAlternatives": [
+        "Let `auto` use local mode when no sandbox is ready",
+        "Ask for an extra confirmation in projects with earlier sandboxed builds"
+      ],
+      "rationale": "This follows the answered clarification and the rule that SmartFlows never leaves a chosen sandbox silently.",
+      "sourceIds": [
+        "P01",
+        "P02",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D-06",
+      "topic": "Builder permissions and CLI changes",
+      "chosenDesign": "Use each CLI's own protection where it exists, and otherwise its permission rules for edits and shell commands. Flags go into cli-agents 0.4.0 through `allowCommands`, together with a process group kill on exit.",
+      "rejectedAlternatives": [
+        "Set dangerousSkipPermissions in local mode",
+        "Build CLI flags in the SmartFlows repository",
+        "Allow only the configured check commands"
+      ],
+      "rationale": "In 0.3.1, Antigravity has no command rules in write mode and Claude Code gets no shell access, so builders probably cannot run tests. The clarification allows all shell commands, and NOTE-01 item 7 puts flags in cli-agents.",
+      "sourceIds": [
+        "NOTE-01",
+        "P01",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D-07",
+      "topic": "Placement of context files",
+      "chosenDesign": "Decide by the real CLI test. Keep the files outside the tree if every CLI can read them there. Otherwise copy them into an ignored session folder and delete it before capture.",
+      "rejectedAlternatives": [
+        "P01: always copy the context into the tree",
+        "P02: always keep the context outside the tree"
+      ],
+      "rationale": "A copy that is not needed adds risk for git, search and linters, while an unreadable context would break builds and reviews. Only a real test can settle it.",
+      "sourceIds": [
+        "NOTE-01",
+        "P01",
+        "P02",
+        "P01-R01",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D-08",
+      "topic": "Environment of setup, checks and hooks",
+      "chosenDesign": "Start from the existing `commandEnv` filter with the real HOME, and keep only SSH_AUTH_SOCK and the user's proxy variables as exceptions.",
+      "rejectedAlternatives": [
+        "P02: pass the user's environment and remove only `*_API_KEY` and `GIT_*`"
+      ],
+      "rationale": "Tool settings and caches work, while model-written tests and install scripts do not inherit unrelated tokens. The effect on token variables in ~/.npmrc is documented.",
+      "sourceIds": [
+        "NOTE-01",
+        "P01",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D-09",
+      "topic": "Hooks of tasks that were built in a sandbox",
+      "chosenDesign": "If the configuration says `local` but the last run was sandboxed, artifact and push hooks use that run's backend. If it is unavailable, sync blocks and names it.",
+      "rejectedAlternatives": [
+        "Always select from the configuration",
+        "Require local consent for these hooks"
+      ],
+      "rationale": "Code built in Docker should not run its hooks on the host only because the project default is local, and sync should not depend on weaker isolation.",
+      "sourceIds": [
+        "P01",
+        "P01-R01",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D-10",
+      "topic": "Order of work",
+      "chosenDesign": "Eight steps directly on main, each with passing tests: CLI spike and release, environment class, consent, driver, agents, UI, whole-flow and real run, then the default.",
+      "rejectedAlternatives": [
+        "Change the default together with the new driver",
+        "Test the real CLIs only after the implementation"
+      ],
+      "rationale": "The riskiest assumption is tested before anything depends on it, and no intermediate commit can build locally without consent.",
+      "sourceIds": [
+        "NOTE-01",
+        "P01",
+        "P01-R01",
+        "P02-R01"
+      ]
+    }
+  ]
+}

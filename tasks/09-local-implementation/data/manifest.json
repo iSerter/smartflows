@@ -2,7 +2,7 @@
   "version": 1,
   "slug": "09-local-implementation",
   "createdAt": "2026-12-27T13:58:08.181Z",
-  "updatedAt": "2026-12-27T14:07:30.516Z",
+  "updatedAt": "2026-12-27T14:58:53.677Z",
   "preset": "plan-standard",
   "brief": {
     "path": "00-task-brief.md",
@@ -18,7 +18,141 @@
     "sha256": "6a26bd23225715cfd359bdc127b812683f1d6573c5b211a637328c082d27c077",
     "briefSha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8"
   },
-  "proposals": [],
-  "proposalReviews": [],
-  "masterReviews": []
+  "proposals": [
+    {
+      "id": "P01",
+      "path": "01-plan-proposal-01.md",
+      "sha256": "383526393b740cef869a921727da2c098279ddcb3ee5c26d45c3488752b8071c",
+      "briefSha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8",
+      "createdAt": "2026-12-27T14:11:50.766Z",
+      "agentId": "claude-opus",
+      "configuredModel": "opus",
+      "reportedModel": "claude-opus-5-6",
+      "modelSource": "reported",
+      "family": "anthropic",
+      "status": "active",
+      "blind": true,
+      "blindnessViolated": false,
+      "outsideReads": [],
+      "inputNoteIds": [],
+      "basedOnIds": []
+    },
+    {
+      "id": "P02",
+      "path": "01-plan-proposal-02.md",
+      "sha256": "4bc19895a30a374f8a3bdc0bb833928f4c84274137d34ac0a29c81bfc9f33dc7",
+      "briefSha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8",
+      "createdAt": "2026-12-27T14:11:50.766Z",
+      "agentId": "agy-gemini",
+      "configuredModel": "gemini-4-neon-medium",
+      "reportedModel": "gemini-4-neon-medium",
+      "modelSource": "reported",
+      "family": "google",
+      "status": "active",
+      "blind": true,
+      "blindnessViolated": false,
+      "outsideReads": [],
+      "inputNoteIds": [],
+      "basedOnIds": []
+    }
+  ],
+  "proposalReviews": [
+    {
+      "id": "P02-R01",
+      "jsonPath": "data/01-plan-proposal-02-review-01.json",
+      "markdownPath": "01-plan-proposal-02-review-01.md",
+      "sha256": "3612fd86fad58ba9a49e50f74163d4f33b2d289e94e40b0600eb9c291e40aab5",
+      "targetProposalId": "P02",
+      "targetSha256": "4bc19895a30a374f8a3bdc0bb833928f4c84274137d34ac0a29c81bfc9f33dc7",
+      "briefSha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8",
+      "createdAt": "2026-12-27T14:14:33.214Z",
+      "reviewerAgentId": "claude-opus",
+      "family": "anthropic",
+      "rubric": "builtin:cross-review"
+    },
+    {
+      "id": "P01-R01",
+      "jsonPath": "data/01-plan-proposal-01-review-01.json",
+      "markdownPath": "01-plan-proposal-01-review-01.md",
+      "sha256": "90973647739ffbe3e91277e03c4576974f88babea4fb8ae19f0e13228950d5b7",
+      "targetProposalId": "P01",
+      "targetSha256": "383526393b740cef869a921727da2c098279ddcb3ee5c26d45c3488752b8071c",
+      "briefSha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8",
+      "createdAt": "2026-12-27T14:15:02.931Z",
+      "reviewerAgentId": "agy-gemini",
+      "family": "google",
+      "rubric": "builtin:cross-review"
+    }
+  ],
+  "masterPlan": {
+    "path": "02-master-plan.md",
+    "sha256": "810a25275d20af7b4c77423ccfef7d59ba5490aa4e472a0a04bc08bfdfd757f3",
+    "briefSha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8",
+    "revision": 2,
+    "updatedAt": "2026-12-27T14:58:53.677Z",
+    "lastAuthor": "human",
+    "agentId": "claude-opus",
+    "findingsLedgerPath": "data/02-findings-ledger.json",
+    "decisionsPath": "data/02-decisions.json",
+    "history": [
+      {
+        "revision": 1,
+        "sha256": "6e8982d9d7aeb247e150f1f9ad9e0e6a2c16e4fb275dcba4198856d4d4426142",
+        "briefSha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8",
+        "historyPath": "data/02-master-plan-history/v01.md",
+        "createdAt": "2026-12-27T14:46:55.330Z",
+        "author": "agent",
+        "agentId": "claude-opus",
+        "inputNoteIds": [
+          "NOTE-01"
+        ]
+      },
+      {
+        "revision": 2,
+        "sha256": "810a25275d20af7b4c77423ccfef7d59ba5490aa4e472a0a04bc08bfdfd757f3",
+        "briefSha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8",
+        "historyPath": "data/02-master-plan-history/v02.md",
+        "createdAt": "2026-12-27T14:58:53.677Z",
+        "author": "human",
+        "inputNoteIds": []
+      }
+    ]
+  },
+  "masterReviews": [
+    {
+      "id": "M-R01",
+      "passId": "sufficiency",
+      "rubric": "builtin:plan-sufficiency",
+      "jsonPath": "data/02-master-plan-review-01.json",
+      "markdownPath": "02-master-plan-review-01.md",
+      "sha256": "bed13c9e70eef9da4a9cf99103bd7100748113ce0f351d14c84edcbdc2b6c181",
+      "targetSha256": "6e8982d9d7aeb247e150f1f9ad9e0e6a2c16e4fb275dcba4198856d4d4426142",
+      "briefSha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8",
+      "reviewerAgentId": "agy-gemini",
+      "family": "google",
+      "approved": true,
+      "createdAt": "2026-12-27T14:49:17.080Z"
+    },
+    {
+      "id": "M-R02",
+      "passId": "sufficiency",
+      "rubric": "builtin:plan-sufficiency",
+      "jsonPath": "data/02-master-plan-review-02.json",
+      "markdownPath": "02-master-plan-review-02.md",
+      "sha256": "c29433a5de1573e7b293c78836fde8723a975786cca9e36d6bb52e50ea064790",
+      "targetSha256": "810a25275d20af7b4c77423ccfef7d59ba5490aa4e472a0a04bc08bfdfd757f3",
+      "briefSha256": "4d36f50105a7ba5895cc88161462c271c28078c7ba3df252ee65627bb964fdc8",
+      "reviewerAgentId": "agy-gemini",
+      "family": "google",
+      "approved": true,
+      "createdAt": "2026-12-27T14:53:54.321Z"
+    }
+  ],
+  "approval": {
+    "status": "APPROVED",
+    "approvedBy": "human:iserter",
+    "approvedAt": "2026-12-27T14:58:53.677Z",
+    "approvedSha256": "810a25275d20af7b4c77423ccfef7d59ba5490aa4e472a0a04bc08bfdfd757f3",
+    "passesVerifiedOnSha256": "6e8982d9d7aeb247e150f1f9ad9e0e6a2c16e4fb275dcba4198856d4d4426142"
+  }
 }
