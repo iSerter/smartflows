@@ -145,6 +145,7 @@ export async function startRun(worktreeDir: string | null = null) {
     configHash: 'c'.repeat(64),
     baseSha: target.baseSha,
     branch: BRANCH,
+    unsandboxed: false,
     signal: new AbortController().signal
   }
   const tip = () => sh(['rev-parse', `refs/heads/${BRANCH}`])

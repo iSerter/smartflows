@@ -22,6 +22,7 @@ import { matchPathGlob } from './diffAudit'
 import { checkGitVersion, splitNul, type GitVersionCheck, type HardenedGit } from './gitPlumbing'
 import { computeGateConfigHash } from './hashing'
 import { recordRelPath, type ImplementationRecords } from './records'
+import { sameEnvironment } from './state'
 
 /** The request makes no sense right now. Nothing was changed, and no run was recorded. */
 export class ImplementRefusedError extends Error {
@@ -245,13 +246,18 @@ export async function checkBaseline(params: {
   const { ctx, records, codeTreeSha } = params
   const commands = params.config.implementation.checks
   if (commands.length === 0) return { ok: true }
-  if (records.decision.some((d) => d.kind === 'ack-baseline' && d.codeTreeSha === codeTreeSha)) {
-    return { ok: true }
-  }
+  const acknowledged = records.check.some(
+    (c) =>
+      c.codeTreeSha === codeTreeSha && sameEnvironment(c, ctx) && isAcknowledgedBaseline(records, c)
+  )
+  if (acknowledged) return { ok: true }
   // The task graph has no influence on these commands, so an amended one changes nothing.
   const known = records.check.findLast(
     (c) =>
-      c.scopeId === 'baseline' && c.codeTreeSha === codeTreeSha && c.configHash === ctx.configHash
+      c.scopeId === 'baseline' &&
+      c.codeTreeSha === codeTreeSha &&
+      c.configHash === ctx.configHash &&
+      sameEnvironment(c, ctx)
   )
   if (known?.passed) return { ok: true }
   const outcome = await runBaselineChecks(params.checks, {
@@ -268,14 +274,26 @@ export async function checkBaseline(params: {
   }
 }
 
+/** The human saw this very check. Failures of another environment were not part of it. */
+function isAcknowledgedBaseline(
+  records: Pick<ImplementationRecords, 'decision'>,
+  check: ImplementationRecords['check'][number]
+): boolean {
+  const checkPath = recordRelPath('check', check)
+  return records.decision.some((d) => d.kind === 'ack-baseline' && d.checkPath === checkPath)
+}
+
 /** Evidence for `ack-baseline`: the newest failed baseline check, or null. */
 export function findRedBaseline(
   records: Pick<ImplementationRecords, 'check' | 'decision'>
 ): { codeTreeSha: string; checkPath: string } | null {
   const last = records.check.findLast((c) => c.scopeId === 'baseline')
   if (!last || last.passed) return null
-  const acknowledged = records.decision.some(
-    (d) => d.kind === 'ack-baseline' && d.codeTreeSha === last.codeTreeSha
+  const acknowledged = records.check.some(
+    (c) =>
+      c.codeTreeSha === last.codeTreeSha &&
+      sameEnvironment(c, last) &&
+      isAcknowledgedBaseline(records, c)
   )
   if (acknowledged) return null
   return { codeTreeSha: last.codeTreeSha, checkPath: recordRelPath('check', last) }

@@ -20,7 +20,7 @@ import {
   writeImplementationRecord,
   type ImplementationRecords
 } from './records'
-import { evaluateImplementationState } from './state'
+import { evaluateChecks, evaluateImplementationState } from './state'
 import type { SubtaskRunOutcome, SubtaskRunRequest, SubtaskRunner } from './subtaskRunner'
 
 export interface WaveGateOptions {
@@ -68,7 +68,8 @@ export async function evaluateRunState(
     records,
     gitFacts,
     config: config.implementation,
-    leases: [{ command: 'implement' }]
+    leases: [{ command: 'implement' }],
+    unsandboxed: ctx.unsandboxed
   })
   return { state, records, gitFacts }
 }
@@ -302,7 +303,7 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
   // ── Record ───────────────────────────────────────────────────────────
 
   const { records } = current
-  const check = records.check.findLast((c) => c.scopeId === scopeId && c.codeTreeSha === codeTreeSha)
+  const check = evaluateChecks(records, scopeId, { ...ctx, codeTreeSha }).record
   const { record } = await writeImplementationRecord(taskDir, 'gate', {
     scopeId,
     wave,
@@ -320,7 +321,7 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
     approvedPassIds: passes.map((p) => p.id),
     final,
     passed: true,
-    ...(check?.unsandboxed ? { unsandboxed: true as const } : {})
+    ...(ctx.unsandboxed ? { unsandboxed: true as const } : {})
   })
   return { status: 'passed', record }
 }

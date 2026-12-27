@@ -321,6 +321,33 @@ describe('evaluateImplementationState', () => {
       expect(T1(f.build('T01', 22)).checks).toBe('stale')
     })
 
+    it('count only in the environment they ran in', () => {
+      const results = [
+        { command: 'test', status: 'passed' as const, exitCode: 0, durationMs: 1, outputTail: '' }
+      ]
+      const f = new Fixture().run().build('T01', 20).check('T01', git(20), true, { results })
+      expect(T1(f).checks).toBe('passed')
+      expect(T1(f, { unsandboxed: true }).checks).toBe('stale')
+      f.check('T01', git(20), false, { results, unsandboxed: true })
+      expect(T1(f).checks).toBe('passed')
+      expect(T1(f, { unsandboxed: true }).checks).toBe('failed')
+      // The last run decides when nobody asks for an environment.
+      f.run()
+      f.records.run.at(-1)!.unsandboxed = true
+      expect(T1(f).checks).toBe('failed')
+      // Without commands there is nothing that could differ.
+      f.check('T01', git(20))
+      expect(T1(f).checks).toBe('passed')
+    })
+
+    it('keep a finished sandbox task ready, but not for the other environment', () => {
+      expect(finished().eval().readyToMerge).toBe(true)
+      const state = finished().eval({ unsandboxed: true })
+      expect(state.readyToMerge).toBe(false)
+      expect(state.waves.map((w) => w.status)).toEqual(['passed', 'gate-pending'])
+      expect(state.waves[1]!.passes.every((p) => p.status !== 'changes-requested')).toBe(true)
+    })
+
     it('do not pass when a newer check is unreadable', () => {
       const f = new Fixture().run().build('T01', 20).check('T01', git(20))
       f.records.corrupt.push({

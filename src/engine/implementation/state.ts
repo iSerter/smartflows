@@ -35,6 +35,8 @@ export interface EvaluateImplementationStateInput {
   config: ImplementationConfig
   /** Live in-flight commands only: the caller drops entries of dead processes. */
   leases: ReadonlyArray<Pick<InFlightRunRecord, 'command'>>
+  /** Where checks have to have run. Defaults to the environment of the last run. */
+  unsandboxed?: boolean
 }
 
 type Paused = Omit<ImplementationPauseWire, 'evidencePaths'> & { evidencePaths?: string[] }
@@ -66,13 +68,21 @@ interface CheckBinding {
   codeTreeSha: string | null
   graphSha256: string | null
   configHash: string
+  /** Results of this machine and results of a sandbox do not stand in for each other. */
+  unsandboxed?: boolean
 }
+
+export const sameEnvironment = (
+  a: { unsandboxed?: boolean },
+  b: { unsandboxed?: boolean }
+): boolean => (a.unsandboxed ?? false) === (b.unsandboxed ?? false)
 
 function matchesBinding(record: CheckBinding, binding: CheckBinding): boolean {
   return (
     record.codeTreeSha === binding.codeTreeSha &&
     record.graphSha256 === binding.graphSha256 &&
-    record.configHash === binding.configHash
+    record.configHash === binding.configHash &&
+    sameEnvironment(record, binding)
   )
 }
 
@@ -82,7 +92,10 @@ export function evaluateChecks(
   binding: CheckBinding
 ): { status: GateStatusWire; record?: CheckRecord } {
   const checks = inScope(records.check, scopeId)
-  const record = checks.findLast((c) => matchesBinding(c, binding))
+  const record = checks.findLast((c) =>
+    // Without commands nothing ran, so there is no environment to tell apart.
+    matchesBinding(c.results.length > 0 ? c : { ...c, unsandboxed: binding.unsandboxed }, binding)
+  )
   const corruptSince = hasCorruptSince(
     records,
     'check',
@@ -289,6 +302,7 @@ export function evaluateImplementationState(
   const latestRun = records.run.at(-1)
   const nodes = input.graph?.subtasks ?? []
   const configHash = computeGateConfigHash(config)
+  const unsandboxed = input.unsandboxed ?? latestRun?.unsandboxed ?? false
   const warnings = records.corrupt.map((c) => `Ignored unreadable record ${c.path}: ${c.error}`)
 
   const dismissed = new Set(
@@ -333,7 +347,8 @@ export function evaluateImplementationState(
     const tip: CheckBinding = {
       codeTreeSha: gitFacts?.tipCodeTreeSha ?? null,
       graphSha256,
-      configHash
+      configHash,
+      unsandboxed
     }
     const checks = evaluateChecks(records, scopeId, tip).status
     const gate = inScope(records.gate, scopeId).at(-1)
@@ -451,7 +466,8 @@ export function evaluateImplementationState(
       checks: evaluateChecks(records, node.id, {
         codeTreeSha: landing?.codeTreeSha ?? candidate?.codeTreeSha ?? null,
         graphSha256,
-        configHash
+        configHash,
+        unsandboxed
       }).status,
       passes: evaluatePasses({
         records,

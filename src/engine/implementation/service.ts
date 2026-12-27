@@ -349,7 +349,9 @@ export async function implementTask(
     records,
     gitFacts,
     config: implementation,
-    leases: []
+    leases: [],
+    // Asked for the other environment, a finished task has to pass its final gate there.
+    ...(sandboxOverride ? { unsandboxed: sandboxOverride === 'unsafe-local' } : {})
   })
   if (state.openEscalations.length > 0) {
     const open = new Set(state.openEscalations.map((e) => e.id))
@@ -413,7 +415,13 @@ export async function implementTask(
   }
 
   const ctx: RunContext = {
-    slug, runId: run.id, ...approved, baseSha: target.baseSha, branch: target.branch, signal
+    slug,
+    runId: run.id,
+    ...approved,
+    baseSha: target.baseSha,
+    branch: target.branch,
+    unsandboxed: selection.unsandboxed,
+    signal
   }
   const emitProgress = (reason: string): void =>
     env.onEvent?.({ type: 'implementation-updated', taskSlug: slug, reason })
@@ -588,7 +596,15 @@ export async function checkTask(
     provisionDependencies: setup.provision,
     workRootDir: env.workRootDir
   }).run({
-    ctx: { slug, runId: 'check', ...approved, baseSha: target.baseSha, branch: target.branch, signal },
+    ctx: {
+      slug,
+      runId: 'check',
+      ...approved,
+      baseSha: target.baseSha,
+      branch: target.branch,
+      unsandboxed: selection.unsandboxed,
+      signal
+    },
     scopeId,
     kind: 'manual',
     ...(build ? { buildId: build.id } : {}),

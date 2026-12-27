@@ -137,6 +137,8 @@ export interface RunContext {
   configHash: string
   baseSha: string
   branch: string
+  /** The run works on this machine and not in a sandbox. */
+  unsandboxed: boolean
   signal: AbortSignal
 }
 

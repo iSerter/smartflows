@@ -267,6 +267,7 @@ export async function setup(options: SetupOptions = {}) {
     configHash: 'c'.repeat(64),
     baseSha,
     branch: 'smartflows/demo',
+    unsandboxed: false,
     signal: abort.signal
   }
   const item = (scopeId: string): WorkItem => ({
