@@ -395,6 +395,86 @@ describe('collectAlertsForProject', () => {
   })
 })
 
+describe('doctor and alerts for named workflows', () => {
+  it('warns on a broken named workflow and on uncallable workflow agents while keeping the project healthy', async () => {
+    const params = setup(
+      {
+        preset: 'plan-standard',
+        workflows: {
+          broken: {
+            extends: 'plan-standard',
+            planning: { proposals: { agents: ['ghost-agent'] } }
+          },
+          'uses-codex': {
+            extends: 'plan-standard',
+            planning: { proposals: { agents: ['claude-opus', 'codex'] } }
+          }
+        }
+      },
+      { sandboxRegistry: registryOf([driver('docker', READY)]) }
+    )
+    const ok = { installed: true, authStatus: 'ok', authMethod: 'oauth' }
+    const missing = { installed: false, authStatus: 'missing' }
+    params.registry = {
+      detectAll: async () => ({
+        'claude-code': ok,
+        antigravity: ok,
+        codex: missing,
+        opencode: ok
+      })
+    } as unknown as CliAgentRegistry
+
+    const report = await runDoctor(params)
+    expect(report.overallHealthy).toBe(true)
+
+    const brokenAlert = report.alerts.find((a) => a.id === 'workflow-broken-broken')
+    expect(brokenAlert).toMatchObject({ severity: 'warning' })
+    expect(brokenAlert?.detail).toContain('ghost-agent')
+    expect(report.warnings).toContain(brokenAlert!.title)
+
+    const agentAlert = report.alerts.find((a) => a.id === 'workflow-agents-uses-codex')
+    expect(agentAlert).toMatchObject({ severity: 'warning' })
+    expect(agentAlert?.detail).toContain('codex')
+    expect(report.warnings).toContain(agentAlert!.title)
+  })
+
+  it('triggers sandbox readiness checks in runDoctor and collectAlertsForProject when a named workflow builds', async () => {
+    const configWithBuildingWorkflow = {
+      preset: 'plan-standard',
+      implementation: { sandbox: { backend: 'auto' } },
+      workflows: {
+        ship: { extends: 'quick-build' }
+      }
+    }
+    const probe = vi.fn(async () => NOT_INSTALLED)
+    const credentialBridge = bridge(['claude-code'])
+
+    const report = await runDoctor(
+      setup(configWithBuildingWorkflow, {
+        credentialBridge,
+        sandboxRegistry: registryOf([driver('docker', NOT_INSTALLED, { probe })])
+      })
+    )
+    expect(report.overallHealthy).toBe(true)
+    expect(report.sandbox?.enabled).toBe(true)
+    expect(probe).toHaveBeenCalled()
+    expect(sandboxAlerts(report.alerts).sort()).toEqual([
+      'sandbox-builder-login-claude-opus',
+      'sandbox-no-backend'
+    ])
+
+    const alertsProbe = vi.fn(async () => NO_IMAGE)
+    const alerts = await collectAlertsForProject(
+      setup(configWithBuildingWorkflow, {
+        credentialBridge: bridge(),
+        sandboxRegistry: registryOf([driver('docker', NO_IMAGE, { probe: alertsProbe })])
+      })
+    )
+    expect(alertsProbe).toHaveBeenCalled()
+    expect(sandboxAlerts(alerts)).toEqual(['sandbox-image-missing'])
+  })
+})
+
 // ── Preview ────────────────────────────────────────────────────────────
 
 const subtask = (id: string, wave: number): SubtaskNode => ({

@@ -138,6 +138,43 @@ describe('collectAuthAlerts and config safety', () => {
       fs.rmSync(tmp, { recursive: true, force: true })
     }
   })
+
+  it('names the setting and lists valid workflow names for unknown GitHub workflow targets', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-cfg-gh-wf-'))
+    try {
+      const raw = {
+        version: 1,
+        workflows: {
+          feature: { extends: 'plan-deep' }
+        },
+        github: {
+          enabled: true,
+          allowedActors: ['alice'],
+          workflow: 'missing-wf',
+          workflowLabels: { 'wf:ship': 'also-missing' }
+        }
+      }
+      fs.writeFileSync(path.join(tmp, 'smartflows.json'), JSON.stringify(raw), 'utf-8')
+      const loaded = loadProjectConfig(tmp)
+      const alerts = collectAuthAlerts({
+        config: loaded.effective,
+        agents: [],
+        ghInstalled: true,
+        headless: BASE_HEADLESS,
+        hostname: 'laptop',
+        githubRawEnabled: loaded.githubRawEnabled,
+        githubSafetyIssues: loaded.githubSafetyIssues
+      })
+      const unsafe = alerts.find((a) => a.id === 'github-unsafe-config')
+      expect(unsafe?.severity).toBe('critical')
+      expect(unsafe?.detail).toContain('github.workflow')
+      expect(unsafe?.detail).toContain('github.workflowLabels.wf:ship')
+      expect(unsafe?.detail).toContain('feature')
+      expect(unsafe?.detail).toContain('plan-standard')
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('sandbox alerts', () => {

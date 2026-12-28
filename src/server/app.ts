@@ -16,6 +16,7 @@ import { choiceFromLegacyPreset } from '../schemas/workflowLayers'
 import type { GitExecSync } from '../engine/gitPolicy'
 import type { HeadlessProbeResult } from '../engine/headless'
 import { reapStaleInFlightRuns } from '../engine/locks'
+import { needsSandboxCleanup } from '../engine/sandboxCleanup'
 import { pruneOrphanedSnapshots } from '../engine/snapshots'
 import {
   indexPath as getWorktreeIndexPath,
@@ -325,7 +326,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     for (const eng of [...startedEngines]) {
       if (shutdownAbort.signal.aborted) return
       try {
-        if (!eng.getProjectConfig().implementation.enabled) continue
+        if (!needsSandboxCleanup(eng)) continue
         const { failures } = await eng.reapSandboxes()
         for (const { driverId, error } of failures) {
           console.error(`Old ${driverId} sandboxes could not be removed: ${error.message}`)
