@@ -1,6 +1,6 @@
 # Local builds: smaller follow-ups
 
-Found while building task 09 (local implementation). None of them blocks local builds. Tested with Claude Code 2.1.358, Codex 0.180.0, Antigravity 1.6.4 and OpenCode 2.6.7 on macOS.
+Found while building task 09 (local implementation) and while planning task 08 with local builds. None of them blocks local builds. Tested with Claude Code 2.1.358, Codex 0.180.0, Antigravity 1.6.4 and OpenCode 2.6.7 on macOS.
 
 ## Issues
 
@@ -19,6 +19,14 @@ Found while building task 09 (local implementation). None of them blocks local b
 13. **Non-blocking review notes do not reach the split.** Useful notes of a master plan review are lost unless a human requests a revision.
 14. **An outdated `serve` breaks commands.** The CLI passes commands to a running `smartflows serve`, even when that process started before the CLI was rebuilt. `approve` then failed with "Invalid enum value … received 'local'", which does not hint at the cause. Compare the build of both, and suggest a restart or `--direct`.
 15. **`implement` shows the run counts only after the local consent.** Without a terminal, the human has to consent before seeing them. Print both together.
+16. **"As configured" hides the builder.** The start dialog should name the agent and its effort, and mention overrides for single waves or subtasks.
+17. **Effort belongs to the agent, not to the stage.** Using one model at two effort levels needs two entries in `agents`. Consider `{ "agent": "claude-opus", "effort": "medium" }` per stage. Antigravity model names contain the effort, so both have to stay consistent.
+18. **Proposal reviews have no agent setting.** `planning.crossReview` only has a number and a pairing rule. Every other stage can name its agents.
+19. **The agents of a stage are hard to find.** Those inherited from a preset do not appear in `smartflows.json`. Show one overview of all stages, with the agent and where it comes from, in Settings and in `doctor`.
+20. **`builder.perWave` and `builder.perSubtask` are project settings, but their keys belong to one task.** `"T02"` applies to T02 of every task. Store this choice with the task.
+21. **Suggest a builder strength per subtask.** The split knows which subtasks are risky. It could propose a stronger builder for them, which the human can change before the build.
+22. **The docs forbid same-family reviews, but the code allows them.** `implementation-factory.md` says that an agent never reviews its own family's code. A reviewer named in the config may, and this is intended: a different family is only the default. Correct the docs. An agent must still never review its own work.
+23. **No estimate of the duration.** The start dialog shows the number of runs only. The baseline shows how long the checks take, so a rough total is possible.
 
 ## Out of scope
 
