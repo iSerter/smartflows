@@ -23,7 +23,16 @@ export interface TaskActionRequest {
 /** `ignored`: the same action is still running. */
 export type ActionOutcome = 'accepted' | 'failed' | 'ignored'
 
-const STARTS_WORK = new Set(['plan', 'propose', 'review', 'master', 'split', 'implement', 'check'])
+const STARTS_WORK = new Set([
+  'plan',
+  'propose',
+  'review',
+  'master',
+  'split',
+  'implement',
+  'check',
+  'set-workflow'
+])
 
 export function startsWork(action: string, payload: Record<string, unknown> = {}): boolean {
   return (

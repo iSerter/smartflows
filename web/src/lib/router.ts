@@ -5,6 +5,7 @@ export type DiffLayoutMode = 'unified' | 'split'
 export type InspectorTabId = 'outline' | 'findings' | 'notes' | 'info'
 export type SettingsTabId =
   | 'doctor'
+  | 'workflows'
   | 'agents'
   | 'planning'
   | 'passes'
@@ -49,6 +50,7 @@ const VALID_DIFFS = new Set<DiffLayoutMode>(['unified', 'split'])
 const VALID_INSPECTOR_TABS = new Set<InspectorTabId>(['outline', 'findings', 'notes', 'info'])
 const VALID_SETTINGS_TABS = new Set<SettingsTabId>([
   'doctor',
+  'workflows',
   'agents',
   'planning',
   'passes',

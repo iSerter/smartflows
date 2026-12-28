@@ -19,7 +19,8 @@ import {
   saveTaskBrief,
   saveTaskMasterPlan,
   type ApiError,
-  type FullTaskDetail
+  type FullTaskDetail,
+  type WorkflowCatalogEntryWire
 } from '../../api'
 import { LoadNotice, RefreshNotice } from '../../app/LoadNotice'
 import { cn } from '../../lib/cn'
@@ -78,6 +79,7 @@ import { InfoTab } from './inspector/InfoTab'
 import { NotesTab } from './inspector/NotesTab'
 import { OutlineTab } from './inspector/OutlineTab'
 import { ApproveSheet } from './sheets/ApproveSheet'
+import { ChangeWorkflowSheet } from './sheets/ChangeWorkflowSheet'
 import { ConflictSheet, type ConflictStrategy } from './sheets/ConflictSheet'
 import { MasterSheet } from './sheets/MasterSheet'
 import { ReviewSheet } from './sheets/ReviewSheet'
@@ -88,6 +90,7 @@ type TaskRoute = Extract<Route, { kind: 'task' }>
 export function TaskWorkspace({
   route,
   detail,
+  workflows = [],
   error,
   notFound,
   compactViewport,
@@ -99,6 +102,7 @@ export function TaskWorkspace({
 }: {
   route: TaskRoute
   detail: FullTaskDetail | null
+  workflows?: WorkflowCatalogEntryWire[]
   /** Can come with a detail from before. */
   error: string | null
   notFound: boolean
@@ -110,7 +114,7 @@ export function TaskWorkspace({
   onDirtyChange: (dirty: boolean) => void
 }) {
   const [activeSheet, setActiveSheet] = useState<
-    null | 'propose' | 'review' | 'master' | 'approve' | 'conflict'
+    null | 'propose' | 'review' | 'master' | 'approve' | 'conflict' | 'change-workflow'
   >(null)
   const { run, isBusy } = useTaskAction()
   const busyAction = isBusy(route.projectId, route.slug)
@@ -460,6 +464,8 @@ export function TaskWorkspace({
   }
   const openDoctor = () =>
     navigate({ kind: 'settings', projectId: route.projectId, tab: 'doctor' })
+  const openWorkflowSettings = () =>
+    navigate({ kind: 'settings', projectId: route.projectId, tab: 'workflows' })
 
   const handleBoardAction = (action: BoardAction, subtaskId?: string) => {
     switch (action.id) {
@@ -497,6 +503,12 @@ export function TaskWorkspace({
 
   const handleNextAction = (kind: NextActionKind) => {
     switch (kind) {
+      case 'change-workflow':
+        setActiveSheet('change-workflow')
+        break
+      case 'restore-workflow':
+        openWorkflowSettings()
+        break
       case 'start-implementation':
       case 'resume-implementation':
         setBuildScope({})
@@ -709,6 +721,8 @@ export function TaskWorkspace({
             projectId={route.projectId}
             slug={route.slug}
             onReloadDetail={onReloadDetail}
+            onOpenChangeWorkflow={() => setActiveSheet('change-workflow')}
+            onOpenWorkflowSettings={openWorkflowSettings}
             onWorktreeRemoved={() => {
               patchRoute(
                 { kind: 'task', projectId: route.projectId, slug: route.slug },
@@ -1155,6 +1169,15 @@ export function TaskWorkspace({
         onSubmitted={(continued) => {
           if (continued) openRunsDock()
         }}
+      />
+
+      <ChangeWorkflowSheet
+        open={activeSheet === 'change-workflow'}
+        onOpenChange={(o) => !o && setActiveSheet(null)}
+        projectId={route.projectId}
+        slug={route.slug}
+        detail={detail}
+        workflows={workflows}
       />
     </div>
   )

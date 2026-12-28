@@ -4,7 +4,9 @@ import {
   GitBranch,
   GitPullRequest,
   RefreshCw,
-  Trash2
+  Settings,
+  Trash2,
+  Workflow
 } from 'lucide-react'
 import React, { useState } from 'react'
 import {
@@ -12,6 +14,7 @@ import {
   retryGithubSync,
   type FullTaskDetail
 } from '../../../api'
+import { canChangeTaskWorkflow, taskWorkflowDisplayName } from '../../../model/workflowModel'
 import { Button, StatusPill, pushToast } from '../../../ui'
 import { ProvenanceDetails } from '../ProvenancePopover'
 
@@ -20,13 +23,17 @@ export function InfoTab({
   projectId,
   slug,
   onReloadDetail,
-  onWorktreeRemoved
+  onWorktreeRemoved,
+  onOpenChangeWorkflow,
+  onOpenWorkflowSettings
 }: {
   detail: FullTaskDetail
   projectId?: string
   slug?: string
   onReloadDetail?: () => Promise<void>
   onWorktreeRemoved?: () => void
+  onOpenChangeWorkflow?: () => void
+  onOpenWorkflowSettings?: () => void
 }) {
   const [busySync, setBusySync] = useState(false)
   const [busyRemove, setBusyRemove] = useState(false)
@@ -36,6 +43,9 @@ export function InfoTab({
   const origin = detail.origin
   const effectiveProjectId = projectId ?? detail.projectId
   const effectiveSlug = slug ?? detail.state.slug
+  const workflowName = taskWorkflowDisplayName(detail.workflow, detail.manifest?.preset)
+  const workflowIssue = detail.state.workflowIssue
+  const changeCheck = canChangeTaskWorkflow(detail.state)
 
   const handleRetrySync = async () => {
     setBusySync(true)
@@ -89,6 +99,56 @@ export function InfoTab({
 
   return (
     <div className="space-y-4">
+      <div className="rounded-xl border border-hairline bg-surface p-3 text-xs space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-semibold text-fg">
+            <Workflow className="h-3.5 w-3.5 text-fg-muted" />
+            <span>Workflow</span>
+          </div>
+          {onOpenChangeWorkflow && (
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={!changeCheck.allowed}
+              title={changeCheck.reason}
+              onClick={onOpenChangeWorkflow}
+            >
+              Change
+            </Button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-fg-secondary">
+          <span className="font-medium text-fg">{workflowName}</span>
+          <StatusPill
+            label={
+              workflowIssue
+                ? 'Missing workflow'
+                : detail.workflow?.choice === null
+                  ? 'Project default'
+                  : 'Named'
+            }
+            tone={workflowIssue ? 'danger' : 'neutral'}
+          />
+        </div>
+
+        {workflowIssue && (
+          <div className="rounded-lg border border-danger-border/40 bg-danger-bg px-2.5 py-2 text-[11px] text-danger-fg space-y-1.5">
+            <p className="whitespace-pre-wrap break-words">{workflowIssue.reason}</p>
+            {!workflowIssue.canChange && onOpenWorkflowSettings && (
+              <Button variant="secondary" size="xs" onClick={onOpenWorkflowSettings}>
+                <Settings className="h-3 w-3" />
+                <span>Open Workflow Settings</span>
+              </Button>
+            )}
+          </div>
+        )}
+
+        {!changeCheck.allowed && changeCheck.reason && (
+          <p className="text-[11px] text-fg-muted">{changeCheck.reason}</p>
+        )}
+      </div>
+
       {origin?.kind === 'github' && (
         <div className="rounded-xl border border-hairline bg-surface p-3 text-xs space-y-2.5">
           <div className="flex items-center justify-between gap-2">

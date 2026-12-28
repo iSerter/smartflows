@@ -37,24 +37,26 @@ export function useActionPreview({
 }: PreviewParams & {
   enabled: boolean
   projectId: string
-  clientEstimateRuns: number
+  clientEstimateRuns?: number
   confirmThreshold: number
 }) {
-  const { preview } = useBatchPreview(enabled, projectId, params)
-  const totalRuns = preview?.totalPlannedRuns ?? clientEstimateRuns
+  const { preview, error } = useBatchPreview(enabled, projectId, params)
+  const totalRuns = preview?.totalPlannedRuns ?? clientEstimateRuns ?? null
   const threshold = preview?.confirmThreshold ?? confirmThreshold
-  const requiresConfirmation = preview?.requiresConfirmation ?? totalRuns > threshold
+  const requiresConfirmation =
+    preview?.requiresConfirmation ?? (totalRuns !== null && totalRuns > threshold)
 
   // The user confirms the number on screen, so another number needs another confirmation.
   const [confirmedRuns, setConfirmedRuns] = useState<number | null>(null)
   useEffect(() => {
     if (!enabled) setConfirmedRuns(null)
   }, [enabled])
-  const confirmed = confirmedRuns === totalRuns
+  const confirmed = totalRuns !== null && confirmedRuns === totalRuns
 
   return {
     preview,
-    isEstimate: preview === null,
+    error,
+    isEstimate: preview === null && clientEstimateRuns !== undefined,
     totalRuns,
     threshold,
     requiresConfirmation,
@@ -66,6 +68,7 @@ export function useActionPreview({
 
 export function BatchPreviewBox({
   preview,
+  error,
   isEstimate,
   totalRuns,
   threshold,
@@ -78,12 +81,22 @@ export function BatchPreviewBox({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="font-semibold text-fg">
           Planned batch:{' '}
-          <span className="tabular-nums">{totalRuns} subscription CLI run(s)</span>
+          <span className="tabular-nums">
+            {totalRuns !== null
+              ? `${totalRuns} subscription CLI run(s)`
+              : error
+                ? 'unavailable'
+                : 'calculating…'}
+          </span>
         </span>
         <span className="text-[11px] text-fg-muted">
           {isEstimate ? 'estimate' : 'server preview'}
         </span>
       </div>
+
+      {error && !preview && (
+        <p className="text-[11px] text-danger-fg">{error}</p>
+      )}
 
       {preview && Object.keys(preview.byAgent).length > 0 && (
         <div className="flex flex-wrap gap-1.5 text-[11px] text-fg-secondary">

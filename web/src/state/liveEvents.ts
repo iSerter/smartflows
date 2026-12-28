@@ -175,17 +175,18 @@ export function selectRunsForView(
   activeProjectId: string,
   showAllRepos: boolean
 ): { visibleRuns: LiveRunSummaryWire[]; activeElsewhereCount: number; activeHereCount: number } {
+  const agentRuns = runsList.filter((r) => r.command !== 'plan')
   let activeElsewhereCount = 0
   let activeHereCount = 0
-  for (const r of runsList) {
+  for (const r of agentRuns) {
     if (r.status === 'running') {
       if (r.projectId === activeProjectId) activeHereCount++
       else activeElsewhereCount++
     }
   }
   const visibleRuns = showAllRepos
-    ? runsList
-    : runsList.filter((r) => r.projectId === activeProjectId)
+    ? agentRuns
+    : agentRuns.filter((r) => r.projectId === activeProjectId)
   return { visibleRuns, activeElsewhereCount, activeHereCount }
 }
 

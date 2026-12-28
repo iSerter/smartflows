@@ -10,7 +10,12 @@ import {
 import React from 'react'
 import type { TaskSummaryItem } from '../api'
 import { cn } from '../lib/cn'
-import { getBadgePresentation, isRunningBadge } from '../model/taskPresentation'
+import {
+  getBadgePresentation,
+  hasActiveWorkflowIssue,
+  isRunningBadge,
+  needsAttention
+} from '../model/taskPresentation'
 import { Button, Tooltip } from '../ui'
 
 export function Sidebar({
@@ -44,20 +49,20 @@ export function Sidebar({
   onOpenRegister: () => void
 }) {
   const known = tasks ?? []
-  const needsYou = known.filter((t) => getBadgePresentation(t.state.badge).needsHumanAttention)
-  const running = known.filter((t) => isRunningBadge(t.state.badge))
+  const needsYou = known.filter((t) => needsAttention(t.state))
+  const running = known.filter((t) => !needsAttention(t.state) && isRunningBadge(t.state.badge))
   const doneAndDraft = known.filter(
-    (t) =>
-      !getBadgePresentation(t.state.badge).needsHumanAttention &&
-      !isRunningBadge(t.state.badge)
+    (t) => !needsAttention(t.state) && !isRunningBadge(t.state.badge)
   )
 
   const renderTaskItem = (item: TaskSummaryItem) => {
     const pres = getBadgePresentation(item.state.badge)
+    const missingWorkflow = hasActiveWorkflowIssue(item.state)
     const isSelected = activeKind === 'task' && activeSlug === item.slug
     const isCancelled = item.state.badge === 'CANCELLED'
-    const dotClass =
-      pres.tone === 'danger'
+    const dotClass = missingWorkflow
+      ? 'bg-danger-border'
+      : pres.tone === 'danger'
         ? 'bg-danger-border'
         : pres.tone === 'attention'
           ? 'bg-attention-border'
@@ -94,7 +99,11 @@ export function Sidebar({
 
     if (collapsed) {
       return (
-        <Tooltip key={item.slug} side="right" content={`${item.slug} · ${pres.label}`}>
+        <Tooltip
+          key={item.slug}
+          side="right"
+          content={`${item.slug} · ${missingWorkflow ? 'Missing workflow' : pres.label}`}
+        >
           {button}
         </Tooltip>
       )
