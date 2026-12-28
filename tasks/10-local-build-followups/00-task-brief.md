@@ -17,6 +17,8 @@ Found while building task 09 (local implementation). None of them blocks local b
 11. **No check for the integrated result only.** `implementation.checks` run for every subtask and every wave. A slow command, such as `pnpm test:browser`, can only be attached to a final subtask. Consider a separate list for the last wave.
 12. **Files under `.agents/` cannot be built locally.** Changes there are undone before every repair, and reviewers see the base version. This repository ships `.agents/skills/smartflows/SKILL.md`, so it has to be updated by hand. Say so in the split prompt, or allow a path that a subtask owns and a human accepted.
 13. **Non-blocking review notes do not reach the split.** Useful notes of a master plan review are lost unless a human requests a revision.
+14. **An outdated `serve` breaks commands.** The CLI passes commands to a running `smartflows serve`, even when that process started before the CLI was rebuilt. `approve` then failed with "Invalid enum value … received 'local'", which does not hint at the cause. Compare the build of both, and suggest a restart or `--direct`.
+15. **`implement` shows the run counts only after the local consent.** Without a terminal, the human has to consent before seeing them. Print both together.
 
 ## Out of scope
 

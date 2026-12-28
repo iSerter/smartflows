@@ -1,0 +1,283 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-28T08:06:26.170Z",
+  "decomposerAgentId": "claude-opus",
+  "approvedMasterSha256": "e38071952f4918dbc95a85408a057197e2a3ba1b551486f593ed9b685127c861",
+  "autoSerializedOverlaps": [],
+  "sizing": {
+    "targetSubtasks": {
+      "min": 3,
+      "max": 10
+    }
+  },
+  "subtasks": [
+    {
+      "id": "T01",
+      "slug": "workflow-schemas-and-resolver",
+      "title": "Workflow schemas, shared layering module, resolver, catalog and config validation",
+      "wave": 0,
+      "isSharedContractWave0": true,
+      "dependsOn": [],
+      "ownedPaths": [
+        "src/schemas/**",
+        "schemas/smartflows.schema.json",
+        "src/index.ts",
+        "src/engine/configLoader.ts",
+        "src/engine/configLoader.implementation.test.ts",
+        "src/engine/configLoader.workflows.test.ts",
+        "src/engine/alerts.ts",
+        "src/engine/alerts.test.ts",
+        "src/github/manager.ts",
+        "src/github/*.test.ts",
+        "src/server/*.test.ts",
+        "web/src/model/settingsModel.ts",
+        "web/src/model/settingsModel.test.ts",
+        "web/src/features/settings/GitHubTab.tsx",
+        "web/src/features/settings/SettingsView.tsx",
+        "web/src/features/settings/implementationSettings.test.ts",
+        "web/src/guards.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test --maxWorkers=4 --minWorkers=1"
+      ],
+      "specMarkdown": "# T01: Workflow schemas, layering module, resolver, catalog and validation\n\nThis is subtask 1 of the Master Plan. Every later subtask uses its contracts.\n\n## Read in the Master Plan\n\n- `### Configuration schema and workflow contents`\n- `### The precedence rule`\n- `### Shared layering module and resolver`\n- `### Validation and the workflow catalog`\n- `### GitHub workflow selection` (first three bullets only)\n- `### Subtasks and order`, `## Edge Cases & Failure Modes`, `## Security & Policy Guardrails`\n\n## Deliverables\n\n### 1. Config schemas (`src/schemas/config.ts`, `schemas/smartflows.schema.json`)\n\n- Add `defaultWorkflow`, `workflows`, `github.workflow` and `github.workflowLabels` to the raw schema. Add the two `github` fields to the effective GitHub schema as well (defaults `null` and `{}`).\n- `WorkflowConfigSchema` is strict at every level. `extends` is required and names a built-in preset. Its `implementation.integration` contains only `reviewWaves`, which is required there, so no Zod default can slip in.\n- Reuse the existing slot schemas for agents, fallbacks, planning, builder and review passes.\n- Names match `^[a-z0-9][a-z0-9-]{0,39}$`. Refuse built-in preset names, `constructor` and `prototype`.\n- Keep the JSON schema in sync by hand and update the object count in `implementationConfig.test.ts`.\n\n### 2. `src/schemas/workflowLayers.ts` (new, no imports at all)\n\nExport `WorkflowChoice`, `flattenWorkflow`, `defaultWorkflowName`, `workflowNames` and `choiceFromLegacyPreset` with the signatures in the plan.\n\n- The output of `flattenWorkflow` has no `workflows` and no `defaultWorkflow`.\n- Every lookup by name uses `Object.hasOwn`.\n- Treat `implementation.integration` exactly as the two rules in the plan say. For a task that follows the project, the project's object passes through verbatim, and a default workflow's own `reviewWaves` is laid over it. For a task that names a workflow, the project's `reviewWaves` is never read.\n- When a workflow is named, drop the project's process slots (`planning.*`, `enabled`, both review pass lists, `reviewWaves`) and keep the project's facts.\n\n### 3. Resolver (`src/schemas/presets.ts`)\n\n- `resolveWorkflow(raw, choice)` returns `{ choice, name, basePreset, config }`.\n- `UnknownWorkflowError` carries `validNames`. `WorkflowUnavailableError` carries the name and a reason.\n- `resolveEffectiveConfig(raw)` becomes `resolveWorkflow(raw, null).config`. Its result without new keys is identical to today's. `EffectiveSmartFlowsConfig` gets no workflow name.\n\n### 4. Catalog (`src/schemas/workflowCatalog.ts`, new)\n\n`describeWorkflows(raw)` returns one entry for \"follow the project\" (`choice: null`), then project workflows, then built-in presets. Each entry has name, description, base, default flag, `available` with a reason, and a summary computed from the *resolved* config: Clarify, planners, reviews, passes, and whether it builds. It never throws because of a broken named workflow.\n\n### 5. Load and save (`src/engine/configLoader.ts`)\n\nImplement the table in `### Validation and the workflow catalog`.\n\n- `saveProjectConfig` resolves every named workflow and refuses with a `ConfigValidationError` whose path looks like `workflows.bugfix.planning.proposals.agents`. A built-in preset that needs a removed agent does not block saving.\n- `loadProjectConfig` tolerates a broken named workflow, but refuses an unknown or unusable `defaultWorkflow`.\n- Unknown targets in `github.workflow` or `github.workflowLabels` turn GitHub automation off through the existing `githubSafetyIssues` path.\n\n### 6. GitHub safety (`src/schemas/githubSafety.ts`)\n\n- `validateGithubSafety` and `effectiveGithubEnabled` get a **required** list of valid workflow names. The file stays import-free.\n- Different values in `github.preset` and `github.workflow` are a safety issue.\n- Adapt all callers: `configLoader.ts`, `alerts.ts`, `manager.ts` (three calls of `effectiveGithubEnabled`), `settingsModel.ts` (`validateGithubDraft`), and `GitHubTab.tsx`, which must pass the names. Adapt `SettingsView.tsx` only if `GitHubTab` needs another prop. No new UI belongs here.\n- Extend `GithubConfigLike`, `RawGithubConfigObject`, `DEFAULT_GITHUB_CONFIG`, `BASE_SHARED.github` and every test fixture that builds a full `GithubConfig`.\n\n### 7. Browser resolver (`web/src/model/settingsModel.ts`)\n\n`computePreviewEffective` first calls `flattenWorkflow`, and accepts an optional choice. It also gets the missing `maxAutoRevisionsPerInvocation` fallback: `Math.max(1, sum of defaultReviseRounds)`.\n\n### 8. Wire types (`src/schemas/wireTypes.ts`)\n\nDefine the shapes that server, CLI and web share, without imports from Zod, `node:*` or the engine:\n\n- `WorkflowCatalogEntryWire`, including the summary\n- `WorkflowIssueWire`: `{ name, reason, validNames, canChange }`\n- `TaskWorkflowWire`: `{ choice, name, issue? }`\n- `WorkflowChangePreviewWire`: the effects listed in `### Changing the workflow of a task`, plus `token`\n\n## Boundaries\n\n- Do not change the engine accessors, the manifest, `createTask`, the CLI or the server routes. T02 and later subtasks do that.\n- Do not change `smartflows.json`, `AGENTS.md`, `CLAUDE.md` or anything under `.agents/`.\n\n## Tests\n\nCover all items under **Schemas and resolver** in `## Verification Strategy`:\n\n- a table test for every row of the precedence rule, for following and naming tasks, including `integration`, effort, and a named default with top-level overrides\n- changing `defaultWorkflow` leaves a named workflow's config unchanged\n- all four presets resolve as before when no new keys exist\n- browser and server results are equal for a set of configs with workflows\n- JSON schema parity, refused project-only keys, and the names `constructor`, `prototype` and `plan-deep`\n- one broken workflow does not stop loading, but saving is refused\n- `workflowLayers.ts` contains no import (next to the existing guards)\n- `choiceFromLegacyPreset`: a value equal to the current default gives `null`, any other value gives the name\n\n## Acceptance criteria\n\n- Existing `version: 1` files load with the same effective config as before.\n- All exports above are usable from Node, and `workflowLayers.ts`, `githubSafety.ts` and `wireTypes.ts` also from the browser.\n- Typecheck and all unit tests pass, including the adapted tests in other folders."
+    },
+    {
+      "id": "T02",
+      "slug": "engine-task-configuration",
+      "title": "Engine: task config accessors, manifest workflow, missing-workflow state and leases",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01"
+      ],
+      "ownedPaths": [
+        "src/engine/**",
+        "src/cli/**",
+        "src/server/**",
+        "src/github/**",
+        "src/schemas/artifacts.ts",
+        "src/schemas/wireTypes.ts",
+        "src/schemas/*.test.ts",
+        "src/index.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test --maxWorkers=4 --minWorkers=1"
+      ],
+      "specMarkdown": "# T02: Engine accessors, manifest, missing-workflow state and leases\n\nThis is subtask 2 of the Master Plan. After it, a task's stored workflow really decides how the engine runs it. The rename touches many folders on purpose, because typecheck must pass at the end.\n\n## Read in the Master Plan\n\n- `### Engine accessors and one configuration per command`\n- `### Manifest and task creation`\n- `### Missing workflow state and recovery` (the engine parts)\n- `### The precedence rule` (old `preset` inputs)\n- `### Subtasks and order`, `## Edge Cases & Failure Modes`, `## Security & Policy Guardrails`\n\n## Deliverables\n\n### 1. Accessors in `SmartFlowsEngine`\n\nReplace `getConfig()` with `getProjectConfig()`, `getTaskConfig(slug)` and `requireTaskConfig(slug)`, and assign every engine method according to the caller table.\n\nKeep this order: load the project config, find the task (GitHub worktree delegates included), call `requireTask`, then read the manifest and resolve. A folder with only a brief must still be adopted first.\n\n### 2. Rename at every call site\n\nOwn all callers and their tests:\n\n- `src/engine/workflows.ts`\n- `src/cli/implementCommands.ts`, `src/cli/sandboxCommands.ts`\n- `src/server/app.ts`, `src/server/implementationRoutes.ts`\n- `src/github/intake.ts`, `manager.ts` and `sync.ts`\n- `implementCommands.test.ts` and `worktreeFacade.test.ts`\n\nThe `getConfig` option of the intake worker, poller and syncer returns only the `github` section. It keeps its name.\n\nOutside the engine, only keep today's inputs working. T05, T06 and T07 add the new behavior there.\n\n### 3. Manifest and creation\n\n- `TaskManifestSchema` gets `workflow`, and `preset` becomes an optional string on read. Creating and adopting still write `preset: basePreset`.\n- `createTask({ slug, workflow? })` resolves the workflow and reads the brief file before the first `mkdir`. It refuses unknown and unavailable workflows. Adopted folders store no workflow.\n- The callers in `bin.ts`, `app.ts` and `intake.ts` convert their `preset` input with `choiceFromLegacyPreset`.\n\n### 4. One configuration per command\n\nPublic methods resolve once and pass the result to `executeClarifyCheck`, `runPropose`, `runCrossReviewsForProposals`, `runReview`, `runSplit` and `createPlanningSnapshot`. Nested steps must not read `smartflows.json` again. `runApprove` with `split` passes its resolved workflow to `runSplit`.\n\n### 5. Leases (`src/engine/locks.ts`)\n\n- `registerInFlightCommand` accepts the resolved workflow choice, compares it with `manifest.workflow` under `task.lock`, and refuses on a difference before any agent starts. Absent in the manifest equals `null`.\n- `runPlanBatch` registers `plan` before `buildDeterministicContext` and holds it across Clarify, proposals and cross-reviews.\n- The lease ends before `getTaskStatus` and `task-updated` on both ways out: a complete batch, and a pause at the Clarify Gate. It also ends when a step fails.\n- `onStarted` stays with the first nested step, so an unavailable agent is still the direct answer.\n- The conflict matrix already has the `plan` rules. Do not change its verdicts.\n\n### 6. Missing workflow in `src/engine/state.ts`\n\n- `evaluateTaskState` takes the issue as input and returns `workflowIssue`.\n- For tasks that are not closed: gate `allPassesVerified` and `readyToMerge` explicitly with `!workflowIssue`, make every pass unverified, and set `canApproveDirectly`, `canSplit` and `canImplement` to false. The gated `readyToMerge` is also the one in the returned implementation state.\n- `nextRunStep` is `pause` with the message. Closed tasks keep `done`.\n- `canChange` is false once any implementation record exists or is corrupt.\n- Add no badge and no \"current step\" field.\n- `getTaskStatus` returns the workflow (`TaskWorkflowWire`) next to the config.\n\n### 7. Two small shared helpers\n\n- Extract the check \"Clarify was already answered for the current brief\" from `runPlanBatch` into `src/engine/clarifyGate.ts`. T04 needs it for run counts.\n- Export `hasRecords` from `src/engine/implementation/service.ts`. T03 and T04 need it.\n\n## Boundaries\n\n- The rubric check and changing a workflow belong to T03. Run counts, Doctor and startup cleanup belong to T04.\n- Hold `task.lock` only for synchronous work, and never take the landing lock for a workflow check.\n- `requireApprovedGraph` and the local consent stay as they are.\n- Do not change anything under `web/`, except if typecheck requires it because of a changed wire type. In that case, escalate instead of widening the scope.\n\n## Tests\n\nUse the `fake` provider and a temporary `SMARTFLOWS_HOME`. Put new tests into `src/engine/taskWorkflow.test.ts`. Cover the **Engine** list in `## Verification Strategy`, except the items about changing a workflow and about rubrics:\n\n- in a `plan-standard` project, a `plan-deep` task runs three planners with high effort, all peer reviews and both master passes\n- two tasks with different workflows run at the same time and record different agents and passes\n- old manifests with `preset: \"plan-deep\"` and `preset: \"nonsense\"`\n- a missing workflow during a live build and after completion; stop, details, diff and `openArtifactGates` keep working\n- a missing workflow with `masterReviewPasses: []`: not verified, and a finished build is not ready to merge\n- the `plan` lease has ended when `runPlanBatch` returns and when `task-updated` is sent, for both ways out; the badge after the pause is `NEEDS_CLARIFICATION`\n- races, by editing the manifest directly: between resolving and leasing, during context building, between the steps of a batch, and between approve and split\n- an unknown workflow name creates no folder, and a folder with only a brief can be planned directly\n\n## Acceptance criteria\n\n- No caller of `SmartFlowsEngine.getConfig()` is left.\n- Tasks without `workflow` behave as before.\n- Typecheck and all unit tests pass."
+    },
+    {
+      "id": "T03",
+      "slug": "change-task-workflow",
+      "title": "Engine: rubric-aware pass identity, and preview and change of a task's workflow",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02"
+      ],
+      "ownedPaths": [
+        "src/engine/state.ts",
+        "src/engine/state.implementation.test.ts",
+        "src/engine/state.rubric.test.ts",
+        "src/engine/workflowChange.ts",
+        "src/engine/workflowChange.test.ts",
+        "src/engine/workflows.ts",
+        "src/engine/engine.test.ts",
+        "src/engine/taskWorkflow.test.ts",
+        "src/schemas/wireTypes.ts",
+        "src/schemas/wireTypes.test.ts",
+        "src/index.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test --maxWorkers=4 --minWorkers=1"
+      ],
+      "specMarkdown": "# T03: Rubric identity, and changing a task's workflow\n\nThis is subtask 3 of the Master Plan. It is separate because it can withdraw a human approval, so it needs its own careful review.\n\n## Read in the Master Plan\n\n- `### Rubric as part of pass identity`\n- `### Changing the workflow of a task`\n- `## Edge Cases & Failure Modes` (rows about workflow changes and withdrawn approvals)\n- `## Security & Policy Guardrails`\n\n## Deliverables\n\n### 1. Rubric in `evaluatePassProvenance` (`src/engine/state.ts`)\n\n- A review counts for a pass only if its `passId` **and** `rubric` match. This holds for the exact SHA, for provenance, and for the `latest` review that an unverified pass reports.\n- A later pass that caused a revision must match by rubric too: compare the rubric of the cause review with that of the configured pass.\n- `findLastFullyVerifiedSha` follows from the same function.\n\n### 2. `src/engine/workflowChange.ts` (new)\n\nEvaluate the task with the old and the new config and return the effects as `WorkflowChangePreviewWire`:\n\n- passes that become open, stay verified or disappear, compared by `(id, rubric)`\n- whether the approval is withdrawn\n- badge, next step, `canSplit` and `canImplement` before and after, including an `APPROVED_AUTO` plan that may no longer be split\n- notes, such as \"builds are now off\", or that the split did not know the hot files\n- a token: a hash of both choices, both resolved configs, the plan, ledger and review hashes, the approval, and the effects\n\nUse the synchronous `evaluateTaskState` and `evaluatePassProvenance`, so that the same function runs inside the lock.\n\n### 3. Engine methods (`src/engine/workflows.ts`)\n\n```ts\npreviewTaskWorkflow(slug: string, choice: WorkflowChoice): Promise<WorkflowChangePreviewWire>\nsetTaskWorkflow(params: { slug: string; workflow: WorkflowChoice; token: string }): Promise<EvaluatedTaskState>\n```\n\n- Both delegate to the worktree engine for GitHub tasks, and resolve definitions through `configRoot`.\n- `setTaskWorkflow` does everything under one `task.lock`: check, recompute, compare the token, write. The locked part is synchronous. It never takes the landing lock.\n- The write sets or removes `manifest.workflow`, updates `preset` to the base preset, and removes the approval record if the rule says so. All artifacts stay.\n- After the write, emit `task-updated`.\n- Export a typed error for a refused change (`WorkflowChangeRefusedError`), with a code that separates a stale token from a state that does not allow the change. T06 maps it to 409.\n\n### 4. Approval rule\n\nWithdraw the approval only if the new workflow has an unverified pass that was not already open under the old one. If the old workflow is missing, any unverified pass withdraws it.\n\n### 5. Refusals\n\nRefuse when a run is live, the task is closed, the new workflow is unknown or unavailable, or any implementation record exists or is corrupt (use the exported `hasRecords`). The server's accepted operations are checked in T06.\n\n## Boundaries\n\nT04 runs in the same wave and owns `configLoader.ts`, `alerts.ts` and `src/server/`. Do not edit those files. CLI and server routes follow in T05 and T06.\n\n## Tests\n\n- same pass ID with another rubric: not verified, for exact SHA, for provenance and for the causing pass\n- approval kept: a human-edited plan that was approved with open passes, where the passes stay the same\n- approval withdrawn: badge `MASTER_NEEDS_REVISION` for an agent-written plan, `HUMAN_EDITED_DIFF_READY` for a human-edited one\n- `APPROVED_AUTO` under a workflow without `allowAutoApproveForSplit`\n- a new workflow that drops a later pass opens an earlier one that relied on it\n- stale token after a second change, after an edit of the config and after a new review\n- the change races with a starting command: one of them is refused\n- refusal after the first implementation record, and with a corrupt one\n- recovery of a task with a missing workflow, by restoring the entry and by changing the workflow\n- naming the workflow that is the current default differs from following the project when the project has process overrides\n\n## Acceptance criteria\n\n- Nothing is written when the token does not match.\n- `requireApprovedGraph` sees a withdrawn approval without any change to it.\n- Typecheck and all unit tests pass."
+    },
+    {
+      "id": "T04",
+      "slug": "run-counts-doctor-cleanup",
+      "title": "Real run counts, Doctor warnings per workflow, and startup sandbox cleanup",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02"
+      ],
+      "ownedPaths": [
+        "src/engine/configLoader.ts",
+        "src/engine/configLoader.implementation.test.ts",
+        "src/engine/configLoader.workflows.test.ts",
+        "src/engine/previewBatchCost.test.ts",
+        "src/engine/alerts.ts",
+        "src/engine/alerts.test.ts",
+        "src/engine/clarifyGate.ts",
+        "src/engine/pairing.ts",
+        "src/engine/pairing.implementation.test.ts",
+        "src/engine/sandboxCleanup.ts",
+        "src/engine/sandboxCleanup.test.ts",
+        "src/server/app.ts",
+        "src/server/*.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test --maxWorkers=4 --minWorkers=1"
+      ],
+      "specMarkdown": "# T04: Run counts, Doctor and startup cleanup\n\nThis is subtask 4 of the Master Plan, together with the startup cleanup described in the same section.\n\n## Read in the Master Plan\n\n- `### Run counts, Doctor and startup cleanup`\n- `### Validation and the workflow catalog`\n- `## Verification Strategy` (first bullet of **Run counts, CLI, server and GitHub**)\n\n## Deliverables\n\n### 1. `previewBatchCost` (`src/engine/configLoader.ts`)\n\n- It stays synchronous and gets the optional inputs `detections` (default `{}`) and `skipClarify`.\n- `plan`, `propose` and `master` count with `resolveCallableAgentId`, `assignCrossReviewers` and `selectMasterPassReviewers` from `pairing.ts`, instead of the arithmetic of today. Resolve agents the same way as the engine does before it starts them, so that fallbacks count for the agent that really runs.\n- `AgentUnavailableError` and `NoReviewerAvailableError` become notes. The preview never fails because of them.\n- `skipClarify` removes the Clarify run. Its value comes from the helper in `src/engine/clarifyGate.ts`, which `runPlanBatch` already uses. Callers pass it in T05 and T06.\n- `split`, `implement` and `check` keep their results, and `skipInitialSynthesis` still removes exactly the two synthesis turns.\n\n### 2. Doctor and alerts\n\n- Overall health is judged by the project's default, as today.\n- Add a warning for each named workflow that is broken or whose agents cannot be called.\n- Check sandbox readiness when the default or any named workflow builds, in `runDoctor` and in `collectAlertsForProject`. `sandbox` is project-only, so one registry is enough.\n- Unknown GitHub targets already arrive through `githubSafetyIssues`. Make sure that the alert names the setting and lists the valid names.\n\n### 3. Startup cleanup\n\n- Create `src/engine/sandboxCleanup.ts` with a function that decides whether a project needs the cleanup. It is true if the project's default, a named workflow or an existing task's workflow builds, or if a task has implementation records (use the exported `hasRecords`).\n- Use it in `reapSandboxes` in `src/server/app.ts` instead of `implementation.enabled`. A task that cannot be read must not stop the cleanup of the others.\n\n## Boundaries\n\n- T03 runs in the same wave and owns `workflows.ts`, `state.ts` and `engine.test.ts`. Do not edit them. In `src/server/app.ts`, change only the startup cleanup.\n- Do not pass task configs or detections in the CLI or in `POST /preview`. T05 and T06 do that.\n\n## Tests\n\n- `src/engine/previewBatchCost.test.ts`: for each of the four presets, the previewed count of `plan` equals the number of fake agent starts when Clarify asks nothing\n- the same comparison for `master` without revisions, and for `propose` with automatic reviews\n- a missing reviewer or agent produces a note, not an exception\n- `skipClarify` after answers for the current brief, and again counted after the brief changed\n- Doctor: a broken named workflow gives a warning while the project stays healthy; a named workflow that builds triggers the sandbox check\n- cleanup: each of the four reasons triggers it, and a project without any of them is skipped\n\n## Acceptance criteria\n\n- No separate reviewer arithmetic is left for `plan`, `propose` and `master`.\n- Existing preview tests pass, or are changed only where the old count was wrong.\n- Typecheck and all unit tests pass."
+    },
+    {
+      "id": "T07",
+      "slug": "github-workflow-selection",
+      "title": "GitHub intake: workflow from config or trusted labels, without blocking the queue",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02"
+      ],
+      "ownedPaths": [
+        "src/github/**"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test --maxWorkers=4 --minWorkers=1"
+      ],
+      "specMarkdown": "# T07: GitHub workflow selection\n\nThis is subtask 7 of the Master Plan. It handles untrusted input from GitHub, so it is a separate security boundary.\n\n## Read in the Master Plan\n\n- `### GitHub workflow selection`\n- `## Security & Policy Guardrails` (**GitHub** and **Manifests are untrusted**)\n- `## Edge Cases & Failure Modes` (rows about labels and queued issues)\n\n## Deliverables\n\n### 1. Selection in `src/github/intake.ts`\n\nAfter the author check and before the claim, and only if the issue carries a mapped label:\n\n1. Read `/issues/{n}/events` page by page through `Link rel=\"next\"` to the end. The oldest events come first. Do not stop at a fixed number of pages and then treat the result as complete: too many pages count as \"cannot be read completely\".\n2. For each mapped label that is still on the issue, take its latest `labeled` event.\n3. Keep it only if `actor.type === 'User'` and `isActorAllowed` accepts the actor. With several left, the newest wins.\n4. Otherwise use `github.workflow`, then `github.preset`, then follow the project.\n\nLook up labels in `workflowLabels` with `Object.hasOwn` and by exact name. A `github.preset` value goes through `choiceFromLegacyPreset`. Reuse the pagination and `normalizeNextLinkPath` that the package already has, and move shared code instead of copying it.\n\n### 2. Check, alert and queue\n\n- Check the chosen workflow right after the selection. While no task exists yet, check it again directly before `ensureTaskWorktree`.\n- If it cannot be used, raise an alert with the issue, the name, the reason and the valid names, and stop before any worktree, branch or task is created.\n- The issue stays `queued`, or returns to `queued` if it was already claimed. An existing claim comment is reused on the next attempt.\n- Do not keep the refused choice, so the next attempt selects again.\n- `processOne` returns `false` in this case. An exception would end the whole drain, and `true` means that a limit was reached. Label events that cannot be read are handled the same way.\n- Clear the alert once an attempt gets past the check. The worker needs an `onClearAlert` option, like the poller. Wire it in `manager.ts`.\n\n### 3. Issue record (`src/github/state.ts`)\n\nStore the choice only after it passed the check, so that a resumed intake does not decide again. The field is optional, because existing state files must stay readable, and \"follow the project\" must differ from \"not decided yet\".\n\n### 4. Creation\n\nPass the choice to `createTask({ workflow })` instead of today's converted `preset`.\n\n## Boundaries\n\n- Mapped labels only select. `triggers.label` and the slash command remain the only triggers.\n- Never read a workflow from the issue text, a comment or the arguments of the slash command.\n- Allowlists, caps and claims stay as they are, and intake never implements.\n- Definitions come from the user's checkout through `configRoot`, never from the worktree.\n- Do not edit files outside `src/github/`.\n\n## Tests\n\nCover the GitHub items in `## Verification Strategy`:\n\n- labels: allowed person, other person, bot, removed label, label applied again by someone else, several labels, events on a later page, a failed page, a mapped label without a trigger, and a name in the issue text\n- without a mapped label, no events are requested\n- queue: the workflow of the first issue is unknown, unavailable, or deleted after the claim. Each case raises an alert and creates no worktree, and the second issue is still taken in. After the workflow is restored, the first issue is taken in too, with the same claim comment.\n- a resumed intake keeps its stored choice\n- `github.preset` equal to the default follows the project, and another value now takes effect\n- the `plan-deep` proof for an issue task in its own worktree\n\n## Acceptance criteria\n\n- No path lets a person outside `allowedActors`, or a bot, select a workflow.\n- One misconfigured issue never stops later issues.\n- Typecheck and all unit tests pass."
+    },
+    {
+      "id": "T05",
+      "slug": "cli-workflows",
+      "title": "CLI: workflow commands, --workflow, and previews with the task's config",
+      "wave": 3,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T04"
+      ],
+      "ownedPaths": [
+        "src/cli/**"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test --maxWorkers=4 --minWorkers=1"
+      ],
+      "specMarkdown": "# T05: CLI\n\nThis is subtask 5 of the Master Plan.\n\n## Read in the Master Plan\n\n- `### CLI`\n- `### The precedence rule` (old `preset` inputs, and the hint when following and naming differ)\n- `### Engine accessors and one configuration per command`\n- `## Security & Policy Guardrails` (`--yes`)\n\n## Deliverables\n\n### 1. New commands and options\n\nImplement every row of the table in `### CLI`:\n\n- `workflows [--json]` prints the catalog from `describeWorkflows`.\n- `new <slug> --workflow <name>`. `--preset` stays as an alias through `choiceFromLegacyPreset`. Two different values are an error.\n- `workflow <slug>` shows the workflow. `workflow <slug> <name>` and `--follow-project` show the effects and ask. Without a terminal, the command needs `--yes`.\n- `init` and `install --init` validate `--preset` before writing anything. Help lists all four presets.\n- `status` shows the workflow and any problem with it, with the valid names.\n\nIf a named workflow is also the current default and the two results differ, say so in `new` and `workflow`.\n\nA larger group of commands fits better in its own file, for example `src/cli/workflowCommands.ts`, following `implementCommands.ts`.\n\n### 2. The task's config everywhere\n\n- Replace `loadProjectConfig(repoRoot).effective` in the task commands of `bin.ts` (`plan`, `propose`, `review`, `master`, `split`, `run` and the rest) and `getProjectConfig()` in `implementCommands.ts` with `requireTaskConfig(slug)` for previews and early refusals. Use `getTaskConfig` only for reading.\n- Keep the project config for project settings such as the server address and `tasksDir`.\n- Pass `detections` from the cached `registry.detectAll()` and `skipClarify` to `previewBatchCost`.\n\n### 3. Preview and change through a running server\n\nWithout `--direct`, use the running server, like the other delegated commands in `serverClient.ts`. T06 builds these routes in parallel. The contract is:\n\n| Route | Body | Answer |\n| --- | --- | --- |\n| `POST /api/tasks/:slug/workflow/preview` | target fields, `workflow: string \\| null` | `{ ok, preview: WorkflowChangePreviewWire }` |\n| `POST /api/tasks/:slug/actions/set-workflow` | target fields, `workflow: string \\| null`, `token`, `expectedActivity?` | `{ ok, state, activity }` |\n\nThe target fields are `projectId` and `repoRoot`, as in the other action bodies. A refused change is 409, and an unknown name is 400 with the code `UNKNOWN_WORKFLOW` and `validNames`. With `--direct`, call `previewTaskWorkflow` and `setTaskWorkflow`.\n\n## Boundaries\n\n- `--yes` confirms run counts and workflow changes. It never gives the consent for local builds.\n- Do not edit `src/server/` or `.agents/skills/smartflows/SKILL.md`. The skill file is updated by hand after T10, so an outdated one is expected.\n\n## Tests\n\n- the `plan-deep` proof through the CLI: `new --workflow plan-deep`, then `plan`, in a `plan-standard` project\n- an unknown name leaves no folder and lists the valid names\n- `--preset` equal to the default stores no workflow; another preset stores its name; conflicting `--preset` and `--workflow` fail\n- the preview of each task command uses the task's config\n- `workflow` without a terminal and without `--yes` changes nothing\n- a stale token shows the new effects instead of writing\n- delegation to a server (with a fake server for the contract above) and `--direct`\n- `init --preset nonsense` writes nothing\n\n## Acceptance criteria\n\n- No task command uses the project's config for a run count or a refusal.\n- CLI help describes the new commands and options.\n- Typecheck and all unit tests pass."
+    },
+    {
+      "id": "T06",
+      "slug": "server-workflow-api",
+      "title": "Server API: catalog, task workflow, previews and the set-workflow route",
+      "wave": 3,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T04"
+      ],
+      "ownedPaths": [
+        "src/server/**",
+        "src/schemas/wireTypes.ts",
+        "src/schemas/wireTypes.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test --maxWorkers=4 --minWorkers=1"
+      ],
+      "specMarkdown": "# T06: Server API\n\nThis is subtask 6 of the Master Plan.\n\n## Read in the Master Plan\n\n- `### Server API`\n- `### Changing the workflow of a task`\n- `### Engine accessors and one configuration per command`\n- `### The precedence rule` (old `preset` inputs)\n\n## Deliverables\n\n### 1. Config and tasks\n\n- `GET` and `PUT /api/config` also return the catalog as `workflows: WorkflowCatalogEntryWire[]`.\n- Task list and detail return `workflow: TaskWorkflowWire`.\n- `POST /api/tasks` gets a strict body: `projectId`, `slug`, `briefContent`, `workflow` (name or `null`) and the alias `preset`. Two different values are refused.\n\n### 2. `POST /api/tasks/:slug/preview`\n\n- Extend `PreviewRequestSchema` with `workflow` (name or `null`). `preset` stays as an alias and accepts what `github.preset` and the old form send. Two different values are refused.\n- A given value, including `null`, wins and must not touch the task, so it also works for a slug that does not exist yet. Without a value, use `requireTaskConfig(slug)`, and the project's config for `_new`.\n- Pass cached `detections` and `skipClarify` to `previewBatchCost`.\n- Replace the ad-hoc `resolveEffectiveConfig({ ...raw, preset })`.\n\n### 3. Changing the workflow\n\nT05 builds the CLI against this contract in parallel, so keep it exact:\n\n| Route | Body | Answer |\n| --- | --- | --- |\n| `POST /api/tasks/:slug/workflow/preview` | target fields, `workflow: string \\| null` | `{ ok, preview: WorkflowChangePreviewWire }` |\n| `POST /api/tasks/:slug/actions/set-workflow` | target fields, `workflow: string \\| null`, `token`, `expectedActivity?` | `{ ok, state, activity }` |\n\n- The target fields are `projectId` and `repoRoot`, as in `TargetSchema`. Both bodies are strict.\n- `set-workflow` is a dedicated route that is registered before the general `/actions/:action` route, because short actions bypass `TaskOperations`.\n- It checks `expectedActivity` and refuses while any operation of the task is active. Record it as an operation while it runs, so that two requests cannot both win. Keep `start` free of `await`.\n\n### 4. Operations and errors\n\n- `TaskOperations.token` includes `manifest.workflow`.\n- `UnknownWorkflowError` maps to 400 with the code `UNKNOWN_WORKFLOW` and `validNames`. `WorkflowUnavailableError` maps to 400 with its reason. `WorkflowChangeRefusedError` maps to 409. Put this into `errorResponse`.\n\n### 5. Implementation routes\n\n`refuseEarly` and `loadImplementationPreview` use `requireTaskConfig`. Stop, dismiss, details and diff stay usable with a missing workflow.\n\n## Boundaries\n\n- SSE events only say what to load again. Do not put workflow data into them.\n- Do not edit `src/cli/`, `src/github/` or `web/`.\n\n## Tests\n\n- the `plan-deep` proof through `POST /api/tasks` and `plan`\n- the request sequence of the form (create with `workflow`, then `plan` with an empty payload) and of the task page starts the same runs, also after a Clarify pause\n- an unknown name: 400, `UNKNOWN_WORKFLOW`, valid names, and no folder\n- preview: a given workflow, `null`, the alias, two different values, no value, and `_new`\n- `set-workflow`: success, stale token, stale `expectedActivity`, an active operation, and a started implementation\n- list and detail of a task with a missing workflow\n- the catalog contains an unavailable workflow with its reason\n\n## Acceptance criteria\n\n- Unknown fields in the new bodies are refused.\n- Requests of the current web client keep working until T08 changes it.\n- Typecheck and all unit tests pass."
+    },
+    {
+      "id": "T08",
+      "slug": "web-tasks-and-shared-client",
+      "title": "Web: New Task form, task page, attention list, change sheet and shared client additions",
+      "wave": 4,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T06"
+      ],
+      "ownedPaths": [
+        "web/src/api.ts",
+        "web/src/App.tsx",
+        "web/src/lib/router.ts",
+        "web/src/lib/router.test.ts",
+        "web/src/app/**",
+        "web/src/features/home/**",
+        "web/src/features/clarify/**",
+        "web/src/features/runs/**",
+        "web/src/features/workbench/**",
+        "web/src/model/**",
+        "web/src/state/**",
+        "web/src/ui/**"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test --maxWorkers=4 --minWorkers=1"
+      ],
+      "specMarkdown": "# T08: Web tasks and shared client additions\n\nThis is subtask 8 of the Master Plan. It owns every addition to `router.ts` and `api.ts`, including those that only Settings (T09) uses.\n\n## Read in the Master Plan\n\n- `### Web UI` (**New Task form** and **Task page**)\n- `### Missing workflow state and recovery`\n- `### Changing the workflow of a task`\n- `### Subtasks and order` (bullet on subtask 8)\n\n## Deliverables\n\n### 1. Shared client files\n\n- `web/src/lib/router.ts`: add the settings tab id `workflows` to the type and to `VALID_SETTINGS_TABS`. Until T09 lands, it opens Settings without a section.\n- `web/src/api.ts`: add types and helpers for the catalog in the config answer, `workflow` in task list and detail, `workflowIssue` in the task state, creating a task with `workflow`, previewing with `workflow`, and previewing and setting a task's workflow. Use the types from `wireTypes.ts`. Surface `UNKNOWN_WORKFLOW` with its valid names.\n\n### 2. New Task form (`NewTaskSheet.tsx`)\n\n- A select labelled \"Workflow\" shows \"Project default (name)\" first and preselected, then project workflows, then built-in presets. Unavailable entries are disabled and show their reason.\n- A read-only summary from the catalog shows what will run. If a named workflow is also the default and the results differ, say so.\n- Remove the agent picker, `reviewsPerPlan` and the client's own run arithmetic that contradicts the server preview.\n- Create the task with `workflow` (name or `null`), and start planning with an **empty** payload, exactly like the task page.\n- Keep the retry behavior: a task that exists already is not created again when only the start failed.\n- `AgentPicker` stays for the Propose sheet.\n\n### 3. Task page and list\n\n- `InfoTab` shows the workflow, any issue, and a \"Change\" button. Disable it with a reason when a change is not possible.\n- The new `ChangeWorkflowSheet` lists the catalog, shows the effects of the server preview first, and submits through `useTaskAction` with the token. After a stale token, load and show the new effects and ask again.\n- `HomeView` shows the workflow name instead of `manifest.preset`.\n\n### 4. Attention and next action (`web/src/model/taskPresentation.ts`)\n\n- `needsAttention(state)` replaces the direct badge lookup in `HomeView`, `Sidebar` and `AppShell`. Tasks with a workflow issue appear under \"Needs your attention\" with a \"Missing workflow\" pill. A task with a live run is not listed because of the issue.\n- `deriveNextAction` gets one branch directly after the closed tasks and before `CONFLICT`. It applies only if `inFlightRuns` is empty and the badge is neither `RUNNING` nor `IMPLEMENTING`.\n- The branch offers `change-workflow`, or `restore-workflow` when `canChange` is false, which opens Settings → Workflows. Handle both kinds in `TaskWorkspace`.\n- Do not reorder the existing priorities. The order tests in `taskPresentation.test.ts` pass **unchanged**; only add tests.\n\n### 5. The `plan` lease\n\nThe UI does not count the `plan` lease as an agent run, in the number of runs on the next-action card, the runs dock and the runs panel. For the question whether a run is live, it still counts.\n\n## Boundaries\n\n- Only `web/src/state/sync.ts` decides on refetches. Starts go through the guard in `actions.ts`.\n- Respect `web/src/guards.test.ts`: no value imports from the engine and no new `localStorage` keys.\n- Do not edit `web/src/features/settings/` or `web/e2e/`. The label in `forms.e2e.ts` changes in T10. Do not run `pnpm test:browser`.\n\n## Tests\n\n- `deriveNextAction` with a workflow issue: closed task, live run, only a `plan` lease, conflict, and started implementation\n- `needsAttention` for each case\n- the number of runs with and without a `plan` lease\n- the router accepts `tab=workflows`\n- the model of the form: order of entries, preselection, disabled entries, and the values that are sent. Put the logic into a model file such as `web/src/model/workflowModel.ts`, so that it can be tested without a browser.\n\n## Acceptance criteria\n\n- The form and the task page send the same start request.\n- `router.ts` and `api.ts` contain everything that T09 needs.\n- Typecheck and all unit tests pass."
+    },
+    {
+      "id": "T09",
+      "slug": "web-workflow-settings",
+      "title": "Web Settings: Workflows tab, scoped implementation settings and GitHub mapping",
+      "wave": 5,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T06",
+        "T08"
+      ],
+      "ownedPaths": [
+        "web/src/features/settings/**",
+        "web/src/model/settingsModel.ts",
+        "web/src/model/settingsModel.test.ts",
+        "web/src/model/workflowSettings.ts",
+        "web/src/model/workflowSettings.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test --maxWorkers=4 --minWorkers=1"
+      ],
+      "specMarkdown": "# T09: Web Settings\n\nThis is subtask 9 of the Master Plan.\n\n## Read in the Master Plan\n\n- `### Web UI` (**Settings**)\n- `### Configuration schema and workflow contents`\n- `### The precedence rule`\n- `### Validation and the workflow catalog`\n\n## Deliverables\n\n### 1. Workflows tab\n\nAdd `WorkflowsTab.tsx` and register it in `SettingsView.tsx` for the tab id `workflows`, which T08 has added.\n\n- List, add, duplicate, edit, rename, remove and set as default. Built-in presets can be duplicated and set as default, but not edited.\n- Show the source of each slot: preset, project or workflow. Resetting a slot removes it from the workflow.\n- Edit only what a workflow may contain. Reuse the existing planning, passes and agent editors where they fit.\n- Broken entries stay visible with their reason, so that they can be repaired.\n\n### 2. Config operations\n\nWrite them as pure functions (`web/src/model/workflowSettings.ts`) on the raw draft:\n\n- **Set as default:** a built-in default writes `preset` and removes `defaultWorkflow`. A named one writes `defaultWorkflow`.\n- **Rename:** updates `defaultWorkflow`, `github.workflow` and `github.workflowLabels` together.\n- **Remove:** is blocked while one of these refers to the workflow, and names the references.\n- **Names:** check the pattern, built-in names, `constructor`, `prototype` and duplicates before saving. Use `Object.hasOwn` for every lookup.\n\n### 3. Affected tasks\n\n- Rename and removal list the open tasks that use the name, and say that tasks are not rewritten.\n- Changing the default lists the open tasks that follow the project, before saving.\n- Take the tasks from the already loaded task list.\n\n### 4. Existing tabs\n\n- `ImplementationTab` gets `scope: 'project' | 'workflow'` and an issue prefix. In workflow scope, it hides the project-only cards and writes only `reviewWaves` for `integration`. A write of the whole `integration` slot would be refused by the strict schema.\n- Project tabs mark a slot that the default workflow overrides.\n- `findAgentReferences` also covers all workflows, with paths such as `workflows.bugfix.planning.proposals.agents`, so `AgentsTab` blocks removing an agent they need. A workflow that defines its own `agents` does not depend on the project's.\n- `GitHubTab` gets a workflow select and an editor for the label mapping. It keeps an existing `github.preset` visible and writes `github.workflow` from then on, without leaving two different values.\n- The header's \"Project preset\" becomes \"Default workflow\" and lists presets and project workflows.\n- Server issues with a path under `workflows.<name>` appear at that workflow.\n\n## Boundaries\n\n- Do not change `web/src/lib/router.ts` or `web/src/api.ts`. If something is missing there, escalate.\n- Keep `ConfigDraft` semantics: unsaved edits, changes on disk and the JSON tab work as before. Never drop unknown keys from the draft.\n- Do not edit `web/e2e/` and do not run `pnpm test:browser`.\n\n## Tests\n\n- every config operation above, including a rename that touches all references and a blocked removal\n- switching between a named and a built-in default leaves no stale key\n- `ImplementationTab` in workflow scope: no project-only cards, and only `reviewWaves` in the written object\n- slot sources for preset, project and workflow, and the mark for overridden project slots\n- `findAgentReferences` across workflows\n- every draft that these functions produce passes `RawSmartFlowsConfigSchema`\n- the existing tests of `ImplementationTab` in project scope still pass\n\n## Acceptance criteria\n\n- A workflow can be created, used as default, renamed and removed without the JSON tab.\n- Typecheck and all unit tests pass."
+    },
+    {
+      "id": "T10",
+      "slug": "final-integration",
+      "title": "Final integration: browser tests, README, developer guides and release notes",
+      "wave": 6,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T04",
+        "T05",
+        "T06",
+        "T07",
+        "T08",
+        "T09"
+      ],
+      "ownedPaths": [
+        "web/e2e/**",
+        "web/src/**",
+        "README.md",
+        "CHANGELOG.md",
+        "docs/dev-guide/architecture.md",
+        "docs/dev-guide/quickstart.md",
+        "docs/dev-guide/github-automation.md",
+        "docs/dev-guide/implementation-factory.md"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test --maxWorkers=4 --minWorkers=1",
+        "pnpm test:browser"
+      ],
+      "specMarkdown": "# T10: Final integration\n\nThis is subtask 10 of the Master Plan. It is the only one that changes `web/e2e` and runs `pnpm test:browser`.\n\n## Read in the Master Plan\n\n- `## Verification Strategy` (**Browser, only in the final subtask** and **Documentation**)\n- `### Subtasks and order`\n- `### The precedence rule`, `### CLI`, `### GitHub workflow selection`\n- `## Edge Cases & Failure Modes`\n\n## Deliverables\n\n### 1. Browser tests\n\nUse the existing `harness.ts`, the `fake` provider and a temporary `SMARTFLOWS_HOME`. Add a file such as `web/e2e/workflows.e2e.ts` for the new flows:\n\n- The form lists all entries, preselects the project's default, and starts the same runs as the task page.\n- Settings: add, edit, rename, set as default, a blocked removal, and reload.\n- The change sheet shows its effects before saving.\n- A task with a missing workflow appears under \"Needs your attention\" and can be recovered.\n\nAdapt the existing tests:\n\n- `forms.e2e.ts` uses the label \"Workflow\" instead of \"Workflow preset\". Its `plan-deep` task now runs Clarify, because the `clarify` override of the test project no longer applies to a task that names a workflow.\n- Update any other test that uses a renamed label, such as \"Project preset\", or that writes a preset (`secondary-views.e2e.ts`).\n\nFix a test by adapting it to the planned behavior, not by weakening its assertion.\n\n### 2. Defects in the UI\n\n`web/src/**` is owned only to fix small defects that the browser tests reveal, each with a unit test where possible. Add no features there. If the cause lies in `src/`, escalate.\n\n### 3. Documentation\n\nUpdate the README and the four guides:\n\n- the config example, and which settings a workflow may contain\n- the precedence rule, with the difference between following the project and naming a workflow\n- the new CLI commands and options\n- `github-automation.md`: `github.workflow`, `workflowLabels`, who may set a label, that the workflow label must be set **before** the planning label, and what happens to an issue with an unusable workflow\n- `architecture.md`: `workflowLayers.ts`, the three accessors, the lease check, the `plan` lease, the `workflowIssue` state and the change token\n- `implementation-factory.md`: which fields stay project-only, and that a workflow cannot change after the implementation has started\n\nCheck commands and defaults against the code instead of copying them from the plan.\n\n### 4. Release notes\n\nThe repository has no release notes yet. Create `CHANGELOG.md` with an \"Unreleased\" section. Do not change the version in `package.json`. Mention:\n\n- `github.preset` now takes effect for new issue tasks if it differs from the project's default\n- a pass whose rubric changed after its review becomes open again\n- a second batch, or `master` during a batch, is refused even with `--force`\n- v0.2.0 drops the `workflow` key when it saves a new manifest, so teams should upgrade together\n- the old `preset` of existing tasks is ignored, and they follow the project\n- the New Task form no longer has an agent picker\n\n## Boundaries\n\n- Do **not** change `.agents/skills/smartflows/SKILL.md`. A human updates it on the finished branch, after this subtask and before the merge. An outdated file is expected and is not a finding.\n- Do not change `smartflows.json`, `AGENTS.md` or `CLAUDE.md`.\n\n## Acceptance criteria\n\n- `pnpm typecheck`, all unit tests and `pnpm test:browser` pass on the integrated result.\n- The documentation, the CLI help and the behavior agree."
+    }
+  ]
+}

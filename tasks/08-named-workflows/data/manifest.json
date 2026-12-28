@@ -2,7 +2,7 @@
   "version": 1,
   "slug": "08-named-workflows",
   "createdAt": "2026-12-27T13:54:00.268Z",
-  "updatedAt": "2026-12-28T07:59:51.856Z",
+  "updatedAt": "2026-12-28T08:06:26.173Z",
   "preset": "plan-standard",
   "brief": {
     "path": "00-task-brief.md",
@@ -154,5 +154,29 @@
       "approved": true,
       "createdAt": "2026-12-28T07:59:51.808Z"
     }
-  ]
+  ],
+  "approval": {
+    "status": "APPROVED",
+    "approvedBy": "human:iserter",
+    "approvedAt": "2026-12-28T08:02:25.552Z",
+    "approvedSha256": "e38071952f4918dbc95a85408a057197e2a3ba1b551486f593ed9b685127c861",
+    "passesVerifiedOnSha256": "e38071952f4918dbc95a85408a057197e2a3ba1b551486f593ed9b685127c861"
+  },
+  "taskGraph": {
+    "path": "data/03-task-graph.json",
+    "sha256": "10e43206ceb27fd54b885393ff2807857b2934ac75976c9aa9193011797cff8c",
+    "approvedMasterSha256": "e38071952f4918dbc95a85408a057197e2a3ba1b551486f593ed9b685127c861",
+    "renderedSubtaskPaths": [
+      "subtasks/T01-workflow-schemas-and-resolver.md",
+      "subtasks/T02-engine-task-configuration.md",
+      "subtasks/T03-change-task-workflow.md",
+      "subtasks/T04-run-counts-doctor-cleanup.md",
+      "subtasks/T07-github-workflow-selection.md",
+      "subtasks/T05-cli-workflows.md",
+      "subtasks/T06-server-workflow-api.md",
+      "subtasks/T08-web-tasks-and-shared-client.md",
+      "subtasks/T09-web-workflow-settings.md",
+      "subtasks/T10-final-integration.md"
+    ]
+  }
 }
