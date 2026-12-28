@@ -147,4 +147,52 @@ describe('GithubStateStore', () => {
     expect(id1).toBe(id2)
     expect(id1).not.toContain(os.hostname())
   })
+
+  it('distinguishes undecided (undefined), follow-project (null), and named workflow on IssueRecord', async () => {
+    const store = new GithubStateStore({
+      homeDir: tmpHome,
+      parentRepoId: 'repo-wf',
+      repo: 'owner/repo'
+    })
+
+    // Simulate legacy state file without workflow field
+    fs.mkdirSync(getGithubStateDir(tmpHome), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(
+      store.filePath,
+      JSON.stringify({
+        version: 1,
+        repo: 'owner/repo',
+        instanceId: 'inst-1',
+        endpoints: { issueEvents: {}, issueComments: {} },
+        processedTriggers: {},
+        intakeTimestamps: [],
+        issues: {
+          '1': {
+            triggerId: 'label:1',
+            actor: 'alice',
+            stage: 'queued',
+            queuedAt: '2026-12-21T00:00:00.000Z'
+          }
+        }
+      }),
+      'utf-8'
+    )
+
+    expect(store.read().issues['1']?.workflow).toBeUndefined()
+
+    await store.update((s) => {
+      s.issues['1']!.workflow = null
+      s.issues['2'] = {
+        triggerId: 'label:2',
+        actor: 'alice',
+        stage: 'claimed',
+        queuedAt: '2026-12-21T00:01:00.000Z',
+        workflow: 'plan-deep'
+      }
+    })
+
+    const reread = store.read()
+    expect(reread.issues['1']?.workflow).toBeNull()
+    expect(reread.issues['2']?.workflow).toBe('plan-deep')
+  })
 })

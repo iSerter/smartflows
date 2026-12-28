@@ -17,7 +17,7 @@ import { effectiveGithubEnabled } from '../schemas/githubSafety'
 import { BUILTIN_PRESETS } from '../schemas/presets'
 import type { DoctorAlert } from '../schemas/wireTypes'
 import { workflowNames } from '../schemas/workflowLayers'
-import { GhCliTransport } from './ghTransport'
+import { GhCliTransport, paginateGhApi } from './ghTransport'
 import { IntakeWorker } from './intake'
 import { ProjectPoller } from './poller'
 import { resolveRepoCoords } from './repoCoords'
@@ -70,15 +70,6 @@ interface ManagedProjectRuntime {
   poller: ProjectPoller | null
   stateOverride?: PollerState
   reason?: string
-}
-
-function normalizeNextLinkPath(nextUrl: string): string {
-  try {
-    const u = new URL(nextUrl, 'https://api.github.com')
-    return `${u.pathname}${u.search}`
-  } catch {
-    return nextUrl
-  }
 }
 
 /** Runs git without hooks and filters, but with the worktree's own index for its status. */
@@ -269,6 +260,7 @@ export class GithubPollerManager {
         store,
         getConfig: getGhConfig,
         onAlert: (a) => this.setAlert(projectId, a),
+        onClearAlert: (id) => this.clearAlert(projectId, id),
         countInFlightIssueTasks: () => this.countInFlightIssueTasks(projectId),
         clock: this.opts.clock,
         gitExec: this.opts.gitAsync,
@@ -546,25 +538,17 @@ export class GithubPollerManager {
       if (!cfg.triggers.label) {
         return { httpStatus: 422, body: { rejected: 'unattributable' } }
       }
-      const matching: RawGithubIssueEvent[] = []
-      let nextPath: string | undefined =
-        `/repos/${rt.coords.owner}/${rt.coords.name}/issues/${req.issueNumber}/events?per_page=100`
-      let pages = 0
-      while (nextPath && pages < 10) {
-        const res = await rt.transport.api({ method: 'GET', path: nextPath })
-        if (res.status < 200 || res.status >= 300 || !Array.isArray(res.json)) break
-        for (const ev of res.json as RawGithubIssueEvent[]) {
-          if (
-            ev.event === 'labeled' &&
-            ev.label?.name === cfg.triggers.label &&
-            ev.actor?.login
-          ) {
-            matching.push(ev)
-          }
-        }
-        nextPath = res.link?.next ? normalizeNextLinkPath(res.link.next) : undefined
-        pages += 1
-      }
+      const eventsRes = await paginateGhApi<RawGithubIssueEvent>(
+        rt.transport,
+        `/repos/${rt.coords.owner}/${rt.coords.name}/issues/${req.issueNumber}/events?per_page=100`,
+        { maxPages: 10 }
+      )
+      const matching = eventsRes.items.filter(
+        (ev) =>
+          ev.event === 'labeled' &&
+          ev.label?.name === cfg.triggers.label &&
+          Boolean(ev.actor?.login)
+      )
       if (matching.length === 0) {
         return { httpStatus: 422, body: { rejected: 'unattributable' } }
       }

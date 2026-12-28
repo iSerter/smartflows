@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   FakeGhTransport,
   GhCliTransport,
+  normalizeNextLinkPath,
+  paginateGhApi,
   parseIncludeOutput,
   type ExecFileLike
 } from './ghTransport'
@@ -121,5 +123,64 @@ describe('parseIncludeOutput and GhCliTransport', () => {
     expect(p2.status).toBe(200)
     expect((p2.json as any[]).length).toBe(2)
     expect(p2.link?.next).toContain('page=3')
+  })
+
+  it('normalizeNextLinkPath extracts pathname and search from absolute or relative links', () => {
+    expect(
+      normalizeNextLinkPath('https://api.github.com/repos/o/r/issues/1/events?per_page=100&page=2')
+    ).toBe('/repos/o/r/issues/1/events?per_page=100&page=2')
+    expect(normalizeNextLinkPath('/repos/o/r/issues/1/events?page=3')).toBe(
+      '/repos/o/r/issues/1/events?page=3'
+    )
+  })
+
+  it('paginateGhApi reads all pages to the end and reports HTTP errors or page-limit truncation as incomplete', async () => {
+    const fake = new FakeGhTransport({ login: 'alice' })
+    fake.addIssue('o/r', { number: 1, title: 'One' })
+    for (let i = 1; i <= 5; i++) {
+      fake.addLabelEvent('o/r', { id: i, issueNumber: 1, label: `l-${i}`, actor: 'alice' })
+    }
+
+    const complete = await paginateGhApi<{ id: number }>(
+      fake,
+      '/repos/o/r/issues/1/events?per_page=2',
+      { maxPages: 10 }
+    )
+    expect(complete.ok).toBe(true)
+    if (complete.ok) {
+      expect(complete.pages).toBe(3)
+      expect(complete.items.map((e) => e.id)).toEqual([1, 2, 3, 4, 5])
+    }
+
+    const tooMany = await paginateGhApi<{ id: number }>(
+      fake,
+      '/repos/o/r/issues/1/events?per_page=2',
+      { maxPages: 2 }
+    )
+    expect(tooMany.ok).toBe(false)
+    if (!tooMany.ok) {
+      expect(tooMany.reason).toBe('too-many-pages')
+    }
+
+    let callCount = 0
+    const flakyTransport = {
+      authStatus: () => fake.authStatus(),
+      api: async (req: Parameters<FakeGhTransport['api']>[0], signal?: AbortSignal) => {
+        callCount += 1
+        if (callCount === 2) {
+          return { status: 500, headers: {}, json: { message: 'boom' } }
+        }
+        return fake.api(req, signal)
+      }
+    }
+    const failed = await paginateGhApi<{ id: number }>(
+      flakyTransport,
+      '/repos/o/r/issues/1/events?per_page=2'
+    )
+    expect(failed.ok).toBe(false)
+    if (!failed.ok) {
+      expect(failed.reason).toBe('http-error')
+      expect(failed.status).toBe(500)
+    }
   })
 })
