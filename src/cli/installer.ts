@@ -4,8 +4,19 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadProjectConfig, saveProjectConfig } from '../engine/configLoader'
 import { getSmartFlowsHomeDir, writeTextAtomic } from '../engine/utils'
-import type { PresetName } from '../schemas/config'
+import { PRESET_NAMES, PresetNameSchema, type PresetName } from '../schemas/config'
 import { ProjectsRegistry } from '../server/projectsRegistry'
+
+function validatePresetOption(preset: string | undefined): PresetName | undefined {
+  if (preset === undefined) return undefined
+  const parsed = PresetNameSchema.safeParse(preset)
+  if (!parsed.success) {
+    throw new Error(
+      `Unknown preset '${preset}'. Valid presets: ${PRESET_NAMES.join(', ')}`
+    )
+  }
+  return parsed.data
+}
 
 export interface GlobalInstallOptions {
   /** Override user home directory (used in tests; defaults to `os.homedir()`). */
@@ -66,6 +77,7 @@ function locateInstalledCliBinJs(): string | null {
  *    in `~/.smartflows/projects.json` for `smartflows serve`.
  */
 export function runGlobalInstall(opts: GlobalInstallOptions = {}): GlobalInstallResult {
+  const validatedPreset = validatePresetOption(opts.preset)
   const home = opts.userHomeDir ?? os.homedir()
   const sfHome = opts.smartFlowsHomeDir ?? (opts.userHomeDir ? path.join(home, '.smartflows') : getSmartFlowsHomeDir())
   const skillMarkdown = locateBundledSkillMarkdown()
@@ -119,7 +131,7 @@ export function runGlobalInstall(opts: GlobalInstallOptions = {}): GlobalInstall
     const initRes = runProjectInit({
       repoRoot: opts.initRepoRoot,
       smartFlowsHomeDir: sfHome,
-      preset: opts.preset,
+      preset: validatedPreset,
       leanPr: opts.leanPr
     })
     initializedConfigPath = initRes.configPath
@@ -153,6 +165,7 @@ export function runProjectInit(opts: ProjectInitOptions): {
   createdConfig: boolean
   registeredProjectPath: string
 } {
+  const validatedPreset = validatePresetOption(opts.preset)
   const repoRoot = path.resolve(opts.repoRoot)
   let createdConfig = false
 
@@ -161,7 +174,7 @@ export function runProjectInit(opts: ProjectInitOptions): {
     const rawConfig: Record<string, unknown> = {
       $schema: './schemas/smartflows.schema.json',
       version: 1,
-      preset: opts.preset ?? 'plan-standard'
+      preset: validatedPreset ?? 'plan-standard'
     }
     if (opts.leanPr) {
       rawConfig.git = { ignoreIntermediateArtifacts: true }
