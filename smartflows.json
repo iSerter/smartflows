@@ -1,5 +1,62 @@
 {
   "$schema": "./schemas/smartflows.schema.json",
   "version": 1,
-  "preset": "plan-standard"
+  "preset": "plan-standard",
+  "agents": {
+    "claude-opus": {
+      "provider": "claude-code",
+      "model": "opus",
+      "family": "anthropic",
+      "effort": "high"
+    },
+    "agy-gemini": {
+      "provider": "antigravity",
+      "model": "gemini-4-neon-high",
+      "family": "google",
+      "effort": "high"
+    },
+    "codex": {
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "family": "openai",
+      "effort": "high"
+    },
+    "opencode": {
+      "provider": "opencode",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "family": "other",
+      "effort": "medium"
+    }
+  },
+  "implementation": {
+    "enabled": true,
+    "worktreeSetupCmd": "pnpm install --frozen-lockfile",
+    "checks": ["pnpm typecheck", "pnpm test --maxWorkers=4 --minWorkers=1"],
+    "codeReviewPasses": [
+      {
+        "id": "code-review",
+        "rubric": "builtin:code-review",
+        "reviewers": "different-family",
+        "count": 1,
+        "defaultReviseRounds": 1
+      }
+    ],
+    "integrationReviewPasses": [
+      {
+        "id": "integration-review",
+        "rubric": "builtin:integration-review",
+        "reviewers": "different-family",
+        "count": 1,
+        "defaultReviseRounds": 1
+      }
+    ],
+    "sandbox": {
+      "backend": "local",
+      "checkTimeoutMinutes": 40
+    }
+  },
+  "safety": {
+    "stepTimeoutMinutes": 60,
+    "batchPauseAfterMinutes": 480
+  }
 }
