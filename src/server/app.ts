@@ -12,6 +12,7 @@ import {
   previewBatchCost,
   saveProjectConfig
 } from '../engine/configLoader'
+import { choiceFromLegacyPreset } from '../schemas/workflowLayers'
 import type { GitExecSync } from '../engine/gitPolicy'
 import type { HeadlessProbeResult } from '../engine/headless'
 import { reapStaleInFlightRuns } from '../engine/locks'
@@ -324,7 +325,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     for (const eng of [...startedEngines]) {
       if (shutdownAbort.signal.aborted) return
       try {
-        if (!eng.getConfig().implementation.enabled) continue
+        if (!eng.getProjectConfig().implementation.enabled) continue
         const { failures } = await eng.reapSandboxes()
         for (const { driverId, error } of failures) {
           console.error(`Old ${driverId} sandboxes could not be removed: ${error.message}`)
@@ -520,13 +521,14 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       const body = (await readJsonBody(c)) as {
         projectId?: string
         slug: string
-        preset?: PresetName
+        preset?: string
         briefContent?: string
       }
       const { engine, projectId } = getEngineForProject(body.projectId)
+      const workflow = choiceFromLegacyPreset(loadProjectConfig(engine.configRoot).raw, body.preset)
       const created = await engine.createTask({
         slug: body.slug,
-        preset: body.preset,
+        workflow,
         briefContent: body.briefContent
       })
       broadcast(projectId, { type: 'project-updated' })
@@ -735,7 +737,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       const { engine } = getEngineForProject(body.projectId)
       const config = body.preset
         ? resolveEffectiveConfig({ ...loadProjectConfig(engine.repoRoot).raw, preset: body.preset })
-        : engine.getConfig()
+        : engine.getProjectConfig()
       const { action } = body
       const implementation =
         action === 'implement' || action === 'check'

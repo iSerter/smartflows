@@ -25,7 +25,11 @@ import {
   type ActiveRequiredFinding,
   type FindingsLedgerVerificationResult
 } from './findingsLedgerVerifier'
-import type { ImplementationStateWire, TaskLifecycleBadge } from '../schemas/wireTypes'
+import type {
+  ImplementationStateWire,
+  TaskLifecycleBadge,
+  WorkflowIssueWire
+} from '../schemas/wireTypes'
 import type { ImplementationState } from './implementation/contracts'
 import { computeUnifiedDiff, readJsonIfExists, sha256FileIfExists } from './utils'
 
@@ -55,6 +59,7 @@ export interface EvaluatedTaskState {
   inFlightRuns: InFlightRunRecord[]
   conflict: TaskManifest['conflict'] | null
   resolution: TaskManifest['resolution'] | null
+  workflowIssue?: WorkflowIssueWire
   masterPlanState: {
     exists: boolean
     diskSha256: string | null
@@ -95,8 +100,10 @@ export function evaluateTaskState(params: {
   config: EffectiveSmartFlowsConfig
   /** Evaluated against the master plan on disk and live leases only. */
   implementation?: ImplementationState
+  workflowIssue?: WorkflowIssueWire
 }): EvaluatedTaskState {
-  const { taskDir, manifest, config, implementation } = params
+  const { taskDir, manifest, config, implementation, workflowIssue } = params
+  const activeWorkflowIssue = !manifest.resolution ? workflowIssue : undefined
   const briefAbs = path.join(taskDir, manifest.brief.path)
   const currentBriefSha256 = sha256FileIfExists(briefAbs)
   const effectiveBriefSha = currentBriefSha256 ?? manifest.brief.sha256
@@ -188,15 +195,24 @@ export function evaluateTaskState(params: {
 
   // Compute pass verification statuses against latest agent-verified SHA (or disk SHA)
   const baselineAgentSha = findLatestAgentMasterSha(manifest) ?? diskMasterSha256
-  const passStatuses = evaluatePassProvenance({
+  const rawPassStatuses = evaluatePassProvenance({
     passes: config.planning.masterReviewPasses,
     manifest,
     masterReviews,
     ledger,
     targetAgentSha256: baselineAgentSha
   })
+  const passStatuses: PassVerificationStatus[] = activeWorkflowIssue
+    ? rawPassStatuses.map((p) => ({
+        ...p,
+        verified: false,
+        verifiedVia: 'unverified' as const,
+        verifiedOnSha256: undefined
+      }))
+    : rawPassStatuses
 
   const allPassesVerified =
+    !activeWorkflowIssue &&
     passStatuses.every((p) => p.verified) &&
     Boolean(headingsCheck?.ok) &&
     Boolean(findingsLedgerCheck?.ok)
@@ -244,16 +260,22 @@ export function evaluateTaskState(params: {
       manifest.taskGraph.approvedMasterSha256 === diskMasterSha256
   )
 
-  const openEscalations = implementation?.openEscalations ?? []
+  const gatedImplementation: ImplementationState | undefined = implementation
+    ? activeWorkflowIssue
+      ? { ...implementation, readyToMerge: false }
+      : implementation
+    : undefined
+
+  const openEscalations = gatedImplementation?.openEscalations ?? []
   // `implementation.running` already accounts for live `implement` leases, so any entry
   // still listed while it is false belongs to a dead process.
-  const otherRunsInFlight = implementation
+  const otherRunsInFlight = gatedImplementation
     ? inFlightRuns.some((r) => r.command !== 'implement')
     : inFlightRuns.length > 0
 
   // Determine badge
   let badge: TaskLifecycleBadge
-  if (implementation?.running && !manifest.resolution) {
+  if (gatedImplementation?.running && !manifest.resolution) {
     badge = 'IMPLEMENTING'
   } else if (otherRunsInFlight && !manifest.resolution) {
     badge = 'RUNNING'
@@ -266,9 +288,9 @@ export function evaluateTaskState(params: {
   } else if (openEscalations.length > 0) {
     badge = 'PLAN_INVALIDATED'
   } else if (isSplitCurrent && isApprovedOnCurrentDisk) {
-    badge = implementation?.readyToMerge
+    badge = gatedImplementation?.readyToMerge
       ? 'READY_TO_MERGE'
-      : implementation?.started
+      : gatedImplementation?.started
         ? 'IMPLEMENTATION_PAUSED'
         : 'SPLIT_COMPLETE'
   } else if (isApprovedOnCurrentDisk) {
@@ -286,7 +308,8 @@ export function evaluateTaskState(params: {
   }
 
   const canApproveDirectly = Boolean(
-    !manifest.resolution &&
+    !activeWorkflowIssue &&
+      !manifest.resolution &&
       !manifest.conflict &&
       diskMasterSha256 &&
       headingsCheck?.ok &&
@@ -297,7 +320,8 @@ export function evaluateTaskState(params: {
   const requiresStaleBriefAckForApprove = staleArtifactIds.length > 0
 
   const canSplit = Boolean(
-    !manifest.resolution &&
+    !activeWorkflowIssue &&
+      !manifest.resolution &&
       !manifest.conflict &&
       diskMasterSha256 &&
       isApprovedOnCurrentDisk &&
@@ -305,7 +329,8 @@ export function evaluateTaskState(params: {
   )
 
   const canImplement = Boolean(
-    config.implementation.enabled &&
+    !activeWorkflowIssue &&
+      config.implementation.enabled &&
       !manifest.resolution &&
       !manifest.conflict &&
       isSplitCurrent &&
@@ -319,6 +344,11 @@ export function evaluateTaskState(params: {
     nextRunStep = { action: 'done', reason: 'Task marked completed by human.' }
   } else if (manifest.resolution?.status === 'CANCELLED') {
     nextRunStep = { action: 'done', reason: 'Task cancelled by human.' }
+  } else if (activeWorkflowIssue) {
+    nextRunStep = {
+      action: 'pause',
+      reason: activeWorkflowIssue.reason
+    }
   } else if (manifest.conflict) {
     nextRunStep = {
       action: 'pause',
@@ -338,12 +368,12 @@ export function evaluateTaskState(params: {
   } else if (activeProposals.length === 0) {
     nextRunStep = { action: 'plan_batch' }
   } else if (
-    implementation &&
+    gatedImplementation &&
     config.implementation.enabled &&
     isSplitCurrent &&
     isApprovedOnCurrentDisk
   ) {
-    nextRunStep = nextImplementationStep(implementation, canImplement)
+    nextRunStep = nextImplementationStep(gatedImplementation, canImplement)
   } else if (isSplitCurrent && isApprovedOnCurrentDisk) {
     nextRunStep = { action: 'done', reason: 'Master plan approved and decomposed into subtask DAG.' }
   } else {
@@ -369,6 +399,7 @@ export function evaluateTaskState(params: {
     inFlightRuns,
     conflict: manifest.conflict ?? null,
     resolution: manifest.resolution ?? null,
+    ...(workflowIssue ? { workflowIssue } : {}),
     masterPlanState: {
       exists: Boolean(diskMasterSha256),
       diskSha256: diskMasterSha256,
@@ -385,7 +416,7 @@ export function evaluateTaskState(params: {
     canApproveDirectly,
     requiresStaleBriefAckForApprove,
     canSplit,
-    ...(implementation ? { implementation, canImplement } : {}),
+    ...(gatedImplementation ? { implementation: gatedImplementation, canImplement } : {}),
     nextRunStep
   }
 }

@@ -108,7 +108,7 @@ export async function gitForWorktreeRemoval(params: {
   const git = await openBuiltRepository({
     repoRoot: engine.repoRoot,
     branch: entry.branch,
-    taskDir: path.join(entry.worktreeDir, engine.getConfig().tasksDir, slug)
+    taskDir: path.join(entry.worktreeDir, engine.getProjectConfig().tasksDir, slug)
   })
   return git ? hardenedRemoval(git, entry.worktreeDir) : gitAsync
 }

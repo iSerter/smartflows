@@ -505,7 +505,7 @@ async function quickAction<T>(
   const ref = { repoRoot, slug, taskDir: engine.getTaskDir(slug) }
   requireTask(ref)
   if (!ctx.direct()) {
-    const config = engine.getConfig()
+    const config = engine.getProjectConfig()
     const res = await delegateActionToServer<T>({ config, repoRoot, slug, action, payload })
     if (res.delegated) return { result: res.data, ref }
   }
@@ -559,7 +559,7 @@ async function prepareImplement(
   const { wave, subtask: subtaskId, builder } = opts
   if (opts.fresh && subtaskId === undefined) throw new Error('--fresh needs --subtask <TXX>.')
   if (opts.fresh && opts.resume) throw new Error('Use either --fresh or --resume, not both.')
-  const config = engine.getConfig()
+  const { config } = await engine.requireTaskConfig(slug)
   if (builder !== undefined && !Object.hasOwn(config.agents, builder)) {
     throw new Error(`Unknown agent '${builder}'. Known: ${Object.keys(config.agents).join(', ')}`)
   }
@@ -799,7 +799,7 @@ async function checkAction(
   const payload = { wave, subtaskId, sandbox: opts.sandbox }
   let result: CheckResult | undefined
   if (!ctx.direct()) {
-    const params = { config: engine.getConfig(), repoRoot, slug, action: 'check', payload }
+    const params = { config: engine.getProjectConfig(), repoRoot, slug, action: 'check', payload }
     const delegated = await runDelegated<CheckResult>(ctx, params, false)
     if (delegated.delegated) result = delegated.data
   }

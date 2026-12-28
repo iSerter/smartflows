@@ -226,9 +226,16 @@ describe('start of queued work', () => {
     detect.mockRestore()
   })
 
-  it('still lets a forced synthesis start during a batch', async () => {
+  it('refuses synthesis during a plan batch even with force', async () => {
     const t = await setup()
     await t.act('plan')
+    expect((await t.act('master')).json.code).toBe('COMMAND_CONFLICT')
+    expect((await t.act('master', { force: true })).json.code).toBe('COMMAND_CONFLICT')
+  })
+
+  it('still lets a forced synthesis start during propose', async () => {
+    const t = await setup()
+    await t.act('propose')
     expect((await t.act('master')).json.code).toBe('COMMAND_CONFLICT')
     expect((await t.act('master', { force: true })).status).toBe(200)
   })

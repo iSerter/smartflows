@@ -529,7 +529,7 @@ export class GateSyncer {
     const { slug, event } = req
     // Most tasks of a project do not come from GitHub.
     if (!this.findIssueBySlug(slug)) return { synced: false, skipped: 'not-github-task' }
-    const { checkTimeoutMinutes } = this.opts.parentEngine.getConfig().implementation.sandbox
+    const { checkTimeoutMinutes } = this.opts.parentEngine.getProjectConfig().implementation.sandbox
     const ms = this.opts.timeoutMs ?? BASE_TIMEOUT_MS + 2 * checkTimeoutMinutes * 60_000
     const message = `The GitHub update of '${slug}' did not finish within ${Math.ceil(ms / 60_000)} minute(s)`
     return bounded({ parent: this.stopped.signal, ms, message }, async (signal) => {

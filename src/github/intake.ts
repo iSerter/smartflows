@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { loadProjectConfig } from '../engine/configLoader'
 import {
   branchExists,
   ensureTaskWorktree,
@@ -9,6 +10,7 @@ import {
 import { writeJsonAtomic } from '../engine/utils'
 import type { SmartFlowsEngine } from '../engine/workflows'
 import type { GithubConfig } from '../schemas/config'
+import { choiceFromLegacyPreset } from '../schemas/workflowLayers'
 import type { DoctorAlert } from '../schemas/wireTypes'
 import { renderClaimComment, renderIssueBrief, renderQueuedNote, parseClaimMarker } from './render'
 import { resolveDefaultBranch } from './repoCoords'
@@ -493,7 +495,7 @@ export class IntakeWorker {
     }
 
     // ── Stage 4 & 5: Allocate collision-free slug/branch & worktree ────
-    const parentConfig = this.opts.parentEngine.getConfig()
+    const parentConfig = this.opts.parentEngine.getProjectConfig()
     let slug = rec.slug
     if (!slug) {
       const baseSlug = deriveSlugBase(issueNumber, issue.title ?? '')
@@ -573,9 +575,13 @@ export class IntakeWorker {
     const manifestPath = path.join(wtTaskDir, 'data', 'manifest.json')
 
     if (!fs.existsSync(manifestPath)) {
+      const workflow = choiceFromLegacyPreset(
+        loadProjectConfig(this.opts.parentEngine.configRoot).raw,
+        cfg.preset
+      )
       await this.opts.parentEngine.createTask({
         slug,
-        preset: cfg.preset ?? undefined,
+        workflow,
         briefContent: brief.markdown,
         allowIndexedWorktree: true
       })

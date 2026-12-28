@@ -14,6 +14,7 @@ import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../engine/workflows'
 import type { TaskGraphArtifact } from '../schemas/artifacts'
 import type { PresetName } from '../schemas/config'
 import { describeSubtaskSizing, formatSubtaskSizingNotice } from '../schemas/subtaskSizing'
+import { choiceFromLegacyPreset } from '../schemas/workflowLayers'
 import { startSmartFlowsServer } from '../server/app'
 import {
   createCliContext,
@@ -304,9 +305,10 @@ export async function runCli(argv = process.argv): Promise<void> {
     .action(async (slug: string, opts) => {
       const repoRoot = path.resolve(program.opts().repo)
       const engine = new SmartFlowsEngine({ repoRoot })
+      const workflow = choiceFromLegacyPreset(loadProjectConfig(repoRoot).raw, opts.preset)
       const created = await engine.createTask({
         slug,
-        preset: opts.preset as PresetName | undefined,
+        workflow,
         briefFilePath: opts.briefFile,
         briefContent: opts.brief
       })

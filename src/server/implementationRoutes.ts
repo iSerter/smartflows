@@ -125,7 +125,7 @@ async function refuseEarly(
   options: ImplementOptions | CheckOptions
 ): Promise<void> {
   const taskDir = await engine.requireTask(options.slug)
-  const config = engine.getConfig()
+  const { config } = await engine.requireTaskConfig(options.slug)
   const { graph } = requireApprovedGraph(taskDir, config)
   const { wave, subtaskId } = options
   if (command === 'implement') {
