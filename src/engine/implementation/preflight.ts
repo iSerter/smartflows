@@ -129,33 +129,38 @@ export async function runPreflight(
   }
   if (subtasks.length > 0) {
     const [build, review] = await Promise.all([input.detect.build(), input.detect.review()])
-    const missing = findMissingAgent(input, build, review)
+    const { builder } = config.implementation
+    const builderAgentIds = subtasks.map(
+      (t) =>
+        input.builderOverride ??
+        builder.perSubtask[t.id] ??
+        builder.perWave[String(t.wave)] ??
+        builder.agent
+    )
+    const missing = findMissingAgent(config, builderAgentIds, build, review)
     if (missing) return failure('agent-unavailable', missing)
   }
   return {
     ok: true,
     selection,
-    warnings: [...selection.warnings, ...(await collectRepositoryWarnings(input))]
+    warnings: await collectRepositoryWarnings(input)
   }
 }
 
-function findMissingAgent(
-  input: PreflightInput,
+/** Why the wanted builders or a reviewer for their work cannot run, or null. */
+export function findMissingAgent(
+  config: EffectiveSmartFlowsConfig,
+  builderAgentIds: string[],
   build: Detections,
   review: Detections
 ): string | null {
-  const { config } = input
-  const { builder, codeReviewPasses } = config.implementation
+  const { codeReviewPasses } = config.implementation
   try {
     const builders = new Set(
-      input.subtasks.map((t) => {
-        const requestedAgentId =
-          input.builderOverride ??
-          builder.perSubtask[t.id] ??
-          builder.perWave[String(t.wave)] ??
-          builder.agent
-        return resolveCallableAgentId({ requestedAgentId, config, detections: build }).agentId
-      })
+      builderAgentIds.map(
+        (requestedAgentId) =>
+          resolveCallableAgentId({ requestedAgentId, config, detections: build }).agentId
+      )
     )
     for (const authorAgentId of builders) {
       for (const pass of codeReviewPasses) {

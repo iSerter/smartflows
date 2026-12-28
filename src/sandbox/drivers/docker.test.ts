@@ -508,7 +508,7 @@ describe('cleanup', () => {
       maxConcurrent: 1,
       drivers: { docker: () => driver() }
     })
-    const selection = await registry.select({ config: { backend: 'docker', allowUnsafeLocal: false } })
+    const selection = await registry.select({ config: { backend: 'docker' } })
     const abort = new AbortController()
     await registry.open(selection, online(), { signal: abort.signal })
     abort.abort()

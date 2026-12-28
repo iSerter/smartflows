@@ -39,7 +39,12 @@ import {
   type TaskWorktreeEntry,
   type TaskWorktreeIndex
 } from '../github/types'
-import type { AgentConfig, EffectiveSmartFlowsConfig, PresetName } from '../schemas/config'
+import type {
+  AgentConfig,
+  EffectiveSmartFlowsConfig,
+  PresetName,
+  SandboxBackend
+} from '../schemas/config'
 import type { TaskOriginWire, UnreadableTaskWire } from '../schemas/wireTypes'
 import { describeReadError } from '../schemas/zodIssues'
 import {
@@ -64,6 +69,11 @@ import type {
   OnMilestone
 } from './implementation/contracts'
 import { dismissEscalation, renderEscalationNote } from './implementation/escalation'
+import {
+  findMissingLocalConsent,
+  recordLocalConsent,
+  type MissingLocalConsent
+} from './implementation/localConsent'
 import { requireApprovedGraph } from './implementation/preflight'
 import { loadImplementationRecords, writeStopRequest } from './implementation/records'
 import {
@@ -74,6 +84,7 @@ import {
   describeRecords,
   findPlanningSource,
   implementTask,
+  lastSandboxBackend,
   openArtifactGates,
   readImplementationDiff,
   readImplementationState,
@@ -3484,6 +3495,24 @@ export class SmartFlowsEngine {
     const decision = await acknowledgeBaseline(env, params.by ?? this.userLabel())
     const state = await this.afterDecision(params.slug, 'Accepted the failing baseline')
     return { ...state, decision }
+  }
+
+  /** What a human still has to agree to before this task builds here. Null for a sandbox. */
+  getMissingLocalConsent(slug: string, sandbox?: SandboxBackend): MissingLocalConsent | null {
+    const { env } = this.implementationOwner(slug)
+    const backend = sandbox ?? env.config.implementation.sandbox.backend
+    return findMissingLocalConsent(
+      env,
+      { unsandboxed: backend === 'local' },
+      lastSandboxBackend(loadImplementationRecords(env.taskDir))
+    )
+  }
+
+  /** Human decision: this task may be built on this machine. */
+  async allowLocalBuild(params: { slug: string; by?: string }): Promise<EvaluatedTaskState> {
+    const { env } = await this.requireImplementationOwner(params.slug)
+    recordLocalConsent(env, params.by ?? this.userLabel())
+    return this.afterDecision(params.slug, 'Allowed to build on this machine')
   }
 
   async getImplementation(slug: string): Promise<ImplementationDetail> {

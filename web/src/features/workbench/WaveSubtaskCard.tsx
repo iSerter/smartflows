@@ -98,7 +98,7 @@ export function WaveSubtaskCard({
         )}
 
         <GateChips audit={card.audit} checks={card.checks} passes={card.passes} />
-        {card.unsandboxed && <StatusPill label="Built without a sandbox" tone="danger" />}
+        {card.unsandboxed && <StatusPill label="Built on this machine" tone="neutral" />}
         {facts.length > 0 && <p className="text-[11px] text-fg-muted">{facts.join(' · ')}</p>}
 
         <CollapsibleSection triggerLabel="Scope and dependencies">

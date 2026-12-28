@@ -11,7 +11,12 @@ import {
 } from '../../../sandbox/drivers/fake'
 import { SandboxOwnership } from '../../../sandbox/ownership'
 import { SandboxRegistry } from '../../../sandbox/registry'
-import { SecretPayload, type CredentialBridge, type SandboxSpec } from '../../../sandbox/types'
+import {
+  SecretPayload,
+  type CredentialBridge,
+  type SandboxDriver,
+  type SandboxSpec
+} from '../../../sandbox/types'
 import type { BuilderReport, CodeFinding } from '../../../schemas/implementation'
 import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../../workflows'
 
@@ -128,6 +133,22 @@ const bridge: CredentialBridge = {
   allowedHosts: () => ['vendor.example']
 }
 
+/** The same script and logs, but its sessions claim to run on this machine. */
+function asLocalDriver(driver: FakeSandboxDriver): SandboxDriver {
+  return {
+    id: 'local',
+    probe: () => driver.probe(),
+    reapOrphans: async () => [],
+    open: async (spec) => ({
+      ...(await driver.open(spec)),
+      driverId: 'local',
+      unsandboxed: true,
+      imageDigest: null,
+      workspacePath: spec.treePath
+    })
+  }
+}
+
 export interface CreateEngineOptions {
   host?: FakeStep[]
   /** Sees each planning run on the host while its snapshot still exists. */
@@ -155,7 +176,7 @@ export function createEngineAt(
       'claude-code': host, codex: host, antigravity: host, opencode: host
     }),
     sandboxRegistry: new SandboxRegistry({
-      drivers: { fake: () => driver },
+      drivers: { fake: () => driver, local: () => asLocalDriver(driver) },
       maxConcurrent: over.maxConcurrent ?? 2,
       ownership: new SandboxOwnership({ homeDir })
     }),

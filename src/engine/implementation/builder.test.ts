@@ -231,6 +231,25 @@ describe('createBuilderInvoker', () => {
     })
   })
 
+  it('undoes agent settings of an earlier attempt before a repair on this machine', async () => {
+    const seen: Array<{ files: string[]; prompt: string }> = []
+    const settings = { '.claude/settings.json': '{}', 'opencode.json': '{}', 'src/one.ts': '1\n' }
+    const look: GuestAgent = ({ file, agent }) => {
+      seen.push({ files: Object.keys(settings).filter((f) => fs.existsSync(file(f))), prompt: agent.prompt })
+      return answer()
+    }
+    const t = await setupBuilder([writes(settings), look, look])
+    const first = await t.build()
+    if (!first.ok) throw new Error(first.message)
+    const repair = { cause: 'check-repair' as const, startTreeSha: first.record.treeSha }
+    await t.build({ ...repair, ctx: { ...t.ctx, unsandboxed: true } })
+    await t.build(repair)
+    expect(seen[0]!.files).toEqual(['src/one.ts'])
+    expect(seen[0]!.prompt).toContain('agent settings of an earlier attempt were undone')
+    // In a sandbox the settings give no additional permission.
+    expect(seen[1]!.files).toEqual(Object.keys(settings))
+  })
+
   it('creates the checkpoint before the record and replaces one left by a crash', async () => {
     const t = await setupBuilder([writes({ 'src/new.ts': 'new\n' })])
     const ref = `refs/smartflows/${SLUG}/T01/build-01`

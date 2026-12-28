@@ -202,8 +202,8 @@ describe('implementation records', () => {
     }
   })
 
-  it('knows exactly sixteen pause reasons and rejects others', () => {
-    expect(PauseReasonSchema.options).toHaveLength(16)
+  it('knows exactly seventeen pause reasons and rejects others', () => {
+    expect(PauseReasonSchema.options).toHaveLength(17)
     expect(PauseReasonSchema.safeParse('tired').success).toBe(false)
   })
 

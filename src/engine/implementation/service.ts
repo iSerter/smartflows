@@ -11,7 +11,7 @@ import {
   type InFlightRunRecord,
   type TaskManifest
 } from '../../schemas/artifacts'
-import { SandboxBackendSchema, type EffectiveSmartFlowsConfig, type SandboxBackend } from '../../schemas/config'
+import { SANDBOX_BACKENDS, SandboxBackendSchema, type EffectiveSmartFlowsConfig, type SandboxBackend } from '../../schemas/config'
 import type {
   CodeFindingsLedgerEntry,
   DecisionRecord,
@@ -55,6 +55,7 @@ import {
   type IntegrationTarget
 } from './integrationBranch'
 import { createLander, recoverLandings } from './landing'
+import { LocalConsentRequiredError, findMissingLocalConsent } from './localConsent'
 import { ImplementRefusedError, findRedBaseline, requireApprovedGraph, runPreflight } from './preflight'
 import {
   clearStopRequest,
@@ -189,7 +190,7 @@ function parseBackend(value: string | undefined): SandboxBackend | undefined {
   const parsed = SandboxBackendSchema.safeParse(value)
   if (!parsed.success) {
     throw new ImplementRefusedError(
-      `Unknown sandbox backend '${value}'. Use one of: ${SandboxBackendSchema.options.join(', ')}.`
+      `Unknown sandbox backend '${value}'. Use one of: ${SANDBOX_BACKENDS.join(', ')}.`
     )
   }
   return parsed.data
@@ -201,11 +202,16 @@ function createOpener(
   runId: () => string
 ): PhaseSessionOpener {
   const { cpus, memoryMb, image } = env.config.implementation.sandbox
-  return (request, signal) =>
-    env.sandbox.open(
+  const unsandboxed = selection.ok && selection.unsandboxed
+  return async (request, signal) => {
+    // The entry points ask before they start. This only catches one that forgot to.
+    const missing = findMissingLocalConsent(env, { unsandboxed })
+    if (missing) throw new LocalConsentRequiredError(missing)
+    return env.sandbox.open(
       selection,
       {
         ...request,
+        ...(unsandboxed ? { network: { kind: 'host' as const } } : {}),
         runId: runId(),
         sessionId: randomUUID(),
         resources: { cpus, memoryMb, pids: MAX_GUEST_PROCESSES },
@@ -213,6 +219,7 @@ function createOpener(
       },
       { signal }
     )
+  }
 }
 
 function createSetup(params: {
@@ -230,7 +237,10 @@ function createSetup(params: {
     environment: {
       driverId: selection.driverId,
       imageDigest: selection.readiness.imageDigest ?? null,
-      architecture: selection.readiness.architecture ?? process.arch
+      architecture: selection.unsandboxed
+        ? // Installed packages may hold binaries for exactly this system.
+          `${process.platform}-${process.arch}-abi${process.versions.modules}`
+        : (selection.readiness.architecture ?? process.arch)
     },
     openSession: params.openSession,
     trustedTreeShas: async () => {
@@ -247,8 +257,12 @@ function createSetup(params: {
 const prePushStateDir = (env: ImplementationEnv, git: HardenedGit): string =>
   path.join(homeOf(env), 'pre-push', computeRepoId(git.repoRoot))
 
-/** Agent registries whose CLIs only ever run inside the sandbox. */
-function createRegistries(env: ImplementationEnv, onTeardownError: (err: unknown) => void) {
+/** Agent registries whose CLIs only ever run through the guest runner of the backend. */
+function createRegistries(
+  env: ImplementationEnv,
+  requested: SandboxBackend,
+  onTeardownError: (err: unknown) => void
+) {
   const detectionModels: Partial<Record<SandboxedProviderId, string>> = {}
   for (const { provider, model } of Object.values(env.config.agents)) {
     if (provider !== 'fake') detectionModels[provider] ??= model
@@ -257,6 +271,7 @@ function createRegistries(env: ImplementationEnv, onTeardownError: (err: unknown
     hostRegistry: env.hostRegistry,
     bridge: env.credentialBridge ?? createCredentialBridge(),
     detectionModels,
+    login: requested === 'local' ? ('host' as const) : ('staged' as const),
     onTeardownError
   }
   type Open = SandboxedProviderOptions['openSession']
@@ -351,7 +366,7 @@ export async function implementTask(
     config: implementation,
     leases: [],
     // Asked for the other environment, a finished task has to pass its final gate there.
-    ...(sandboxOverride ? { unsandboxed: sandboxOverride === 'unsafe-local' } : {})
+    ...(sandboxOverride ? { unsandboxed: sandboxOverride === 'local' } : {})
   })
   if (state.openEscalations.length > 0) {
     const open = new Set(state.openEscalations.map((e) => e.id))
@@ -365,7 +380,8 @@ export async function implementTask(
   }
   const subtasks = selectSubtasks(approved.graph.subtasks, state, { wave, subtaskId })
 
-  const registries = createRegistries(env, (err) => {
+  const requested = sandboxOverride ?? implementation.sandbox.backend
+  const registries = createRegistries(env, requested, (err) => {
     warnings.push(`A sandbox could not be removed: ${err instanceof Error ? err.message : String(err)}`)
   })
   const startTipSha = target.tipSha ?? target.baseSha
@@ -386,6 +402,13 @@ export async function implementTask(
   if (!preflight.ok) return finish({ outcome: 'paused', reasons: [toReason(preflight)] })
   selection = preflight.selection
   warnings.push(...preflight.warnings)
+  const missing = findMissingLocalConsent(env, selection, lastSandboxBackend(records))
+  if (missing) {
+    return finish({
+      outcome: 'paused',
+      reasons: [{ reason: 'local-consent', message: missing.text, evidencePaths: [] }]
+    })
+  }
   const discovery = await discover(env, git, await git.treeOf(startTipSha))
   if (signal.aborted) return finish({ outcome: 'cancelled' })
 
@@ -521,6 +544,14 @@ export interface CheckResult {
   recordPath: string | null
   /** Why it did not pass. */
   message: string | null
+  /** The checks did not run, because a human has to act first. */
+  pause?: StopReason
+}
+
+/** The sandbox that the last run used, if it used one. */
+export const lastSandboxBackend = (records: Pick<ImplementationRecords, 'run'>): string | undefined => {
+  const run = records.run.at(-1)
+  return run && !run.unsandboxed ? run.backend : undefined
 }
 
 /** Runs the deterministic checks. Uses no AI, repairs nothing and lands nothing. */
@@ -564,7 +595,9 @@ export async function checkTask(
   const { checks, sandbox } = config.implementation
   const commands = combineCheckCommands(checks, node?.verifyCommands ?? [])
   const { build, source, treeSha, codeTreeSha } = checked
-  const done = (rest: Pick<CheckResult, 'passed' | 'recordPath' | 'message'>): CheckResult => ({
+  const done = (
+    rest: Pick<CheckResult, 'passed' | 'recordPath' | 'message' | 'pause'>
+  ): CheckResult => ({
     scopeId, source, treeSha, commands, ...rest
   })
   const { trackedHooksDir } = await discover(env, git, treeSha)
@@ -585,6 +618,11 @@ export async function checkTask(
   if (!selection.ok) {
     const message = `${selection.detail} ${selection.remediation}`
     return done({ passed: false, recordPath: null, message })
+  }
+  const missing = findMissingLocalConsent(env, selection, lastSandboxBackend(records))
+  if (missing) {
+    const pause: StopReason = { reason: 'local-consent', message: missing.text, evidencePaths: [] }
+    return done({ passed: false, recordPath: null, message: missing.text, pause })
   }
   const openSession = createOpener(env, selection, () => 'check')
   const setup = createSetup({ env, git, target, selection, openSession, scopeId })
@@ -841,7 +879,8 @@ export interface ArtifactGates {
 export async function openArtifactGates(env: ImplementationEnv): Promise<GateOutcome<ArtifactGates>> {
   const { config, taskDir } = env
   const git = await HardenedGit.open(env.repoRoot)
-  const resolved = await resolveTarget(env, git, loadImplementationRecords(taskDir))
+  const records = loadImplementationRecords(taskDir)
+  const resolved = await resolveTarget(env, git, records)
   if (!resolved.ok) return resolved
   const { target } = resolved
   const discovery = await discover(env, git, await git.treeOf(target.tipSha ?? target.baseSha))
@@ -849,8 +888,14 @@ export async function openArtifactGates(env: ImplementationEnv): Promise<GateOut
   let prepared: Promise<{ openSession: PhaseSessionOpener; setup: DependencySetup }> | undefined
   const prepare = () =>
     (prepared ??= (async () => {
-      const selection = await env.sandbox.select({ config: config.implementation.sandbox })
-      const usable = requireSandbox(selection)
+      const { sandbox } = config.implementation
+      // Code that was built in a sandbox does not run here only because the setting changed.
+      const built = sandbox.backend === 'local' ? lastSandboxBackend(records) : undefined
+      const usable = requireSandbox(
+        await env.sandbox.select({ config: sandbox, override: parseBackend(built) })
+      )
+      const missing = findMissingLocalConsent(env, usable)
+      if (missing) throw new LocalConsentRequiredError(missing)
       const openSession = createOpener(env, usable, () => 'artifacts')
       const setup = createSetup({
         env, git, target, selection: usable, openSession, scopeId: 'artifacts'

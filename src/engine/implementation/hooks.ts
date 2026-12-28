@@ -230,20 +230,24 @@ function blocked(params: {
   hook: string
   exitCode: number | null
   output: string
-  sandboxed: boolean
+  /** `trusted` hooks run directly, away from the built files. */
+  ranIn: 'sandbox' | 'local' | 'trusted'
   canRepair: boolean
 }): GateFailure {
   const output = redactAndBound(params.output)
   const network = NETWORK_ERROR.test(output)
   const missingTool = params.exitCode === 127 || MISSING_TOOL.test(output)
-  const guidance = !params.sandboxed
-    ? 'It ran on this machine without access to the built files.'
-    : network
-      ? 'It seems to need network access. Add its hosts to `implementation.sandbox.hookAllowedHosts`.'
-      : missingTool
-        ? 'It seems to need a tool or file the sandbox lacks. Extend the sandbox image or `worktreeSetupCmd`.'
-        : ''
-  const repairable = params.canRepair && params.sandboxed && !network && !missingTool
+  const guidance =
+    params.ranIn === 'trusted'
+      ? 'It ran on this machine without access to the built files.'
+      : params.ranIn === 'local'
+        ? ''
+        : network
+          ? 'It seems to need network access. Add its hosts to `implementation.sandbox.hookAllowedHosts`.'
+          : missingTool
+            ? 'It seems to need a tool or file the sandbox lacks. Extend the sandbox image or `worktreeSetupCmd`.'
+            : ''
+  const repairable = params.canRepair && params.ranIn !== 'trusted' && !network && !missingTool
   const message = `The ${params.hook} rejected the change (exit code ${params.exitCode ?? 'none'}). ${guidance}`
   return {
     ok: false,
@@ -409,7 +413,8 @@ export function createHookRunner(opts: CreateHookRunnerOptions): ImplementationH
         baseTreeSha: params.treeSha,
         signal
       })
-      return { outcome, capturedTreeSha }
+      const ranIn = session.unsandboxed ? ('local' as const) : ('sandbox' as const)
+      return { outcome, capturedTreeSha, ranIn }
     } finally {
       tree?.cleanup()
       inputs.cleanup()
@@ -421,7 +426,7 @@ export function createHookRunner(opts: CreateHookRunnerOptions): ImplementationH
     fromTree: boolean,
     canRepair: boolean
   ): Promise<GateOutcome<HookRunResult>> => {
-    const { outcome, capturedTreeSha } = await inSandbox({
+    const { outcome, capturedTreeSha, ranIn } = await inSandbox({
       ...input,
       copyHooks: !fromTree,
       request: ({ base, hooksDir }) => ({
@@ -438,11 +443,11 @@ export function createHookRunner(opts: CreateHookRunnerOptions): ImplementationH
     const { commit } = outcome.result
     if (outcome.exitCode !== 0 || !commit) {
       const { exitCode, output } = outcome
-      return blocked({ hook: 'commit hook', exitCode, output, sandboxed: true, canRepair })
+      return blocked({ hook: 'commit hook', exitCode, output, ranIn, canRepair })
     }
     const problem = messageProblem(commit.message)
     if (problem) {
-      return blocked({ hook: 'commit hook', exitCode: 0, output: problem, sandboxed: true, canRepair: false })
+      return blocked({ hook: 'commit hook', exitCode: 0, output: problem, ranIn, canRepair: false })
     }
     // Files a hook changed without staging are not part of a real commit either. When the
     // guest did commit something else, take the host's own capture and check it again.
@@ -514,7 +519,7 @@ export function createHookRunner(opts: CreateHookRunnerOptions): ImplementationH
             failure:
               exitCode === 0
                 ? null
-                : blocked({ hook: label, exitCode, output, sandboxed: false, canRepair: false }),
+                : blocked({ hook: label, exitCode, output, ranIn: 'trusted', canRepair: false }),
             output
           }
         }
@@ -550,7 +555,7 @@ export function createHookRunner(opts: CreateHookRunnerOptions): ImplementationH
         ? `A hook left a commit message above ${MAX_MESSAGE_BYTES / 1024} KiB.`
         : messageProblem(message)
       if (problem) {
-        return blocked({ hook: 'commit hook', exitCode: 0, output: problem, sandboxed: false, canRepair: false })
+        return blocked({ hook: 'commit hook', exitCode: 0, output: problem, ranIn: 'trusted', canRepair: false })
       }
       const result = (await git.text(['write-tree'], { gitDir, indexFile, signal })).trim()
       return {
@@ -616,7 +621,7 @@ export function createHookRunner(opts: CreateHookRunnerOptions): ImplementationH
       output = res.output
     } else {
       const { relativePath } = location!
-      const { outcome } = await inSandbox({
+      const { outcome, ranIn } = await inSandbox({
         baseTreeSha: treeSha,
         treeSha,
         copyHooks: !fromTree,
@@ -644,7 +649,7 @@ export function createHookRunner(opts: CreateHookRunnerOptions): ImplementationH
         failure = resourceLimit('pre-push hook', outcome.message, output)
       } else if (outcome.exitCode !== 0) {
         const { exitCode } = outcome
-        failure = blocked({ hook: 'pre-push hook', exitCode, output, sandboxed: true, canRepair: false })
+        failure = blocked({ hook: 'pre-push hook', exitCode, output, ranIn, canRepair: false })
       }
     }
     if (failure) return failure

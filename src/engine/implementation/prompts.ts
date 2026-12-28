@@ -134,6 +134,8 @@ export type AgentBuildCause = Exclude<BuildCause, 'hook-reformat' | 'lockfile-re
 
 export interface BuilderPromptInput {
   cause: AgentBuildCause
+  /** The CLI works directly on a person's machine. */
+  unsandboxed?: boolean
   item: Pick<
     WorkItem,
     'scopeId' | 'kind' | 'wave' | 'title' | 'specMarkdown' | 'ownedPaths' | 'verifyCommands'
@@ -189,7 +191,9 @@ export function buildBuilderPrompt(input: BuilderPromptInput): string {
       : `subtask \`${item.scopeId}\``
 
   return [
-    `You are the builder for ${subject}. You work alone in a sandbox, in a disposable copy of the repository.`,
+    input.unsandboxed
+      ? `You are the builder for ${subject}. You work on a person's own machine. Work only in the current directory, which is a disposable copy of the repository, and leave no background process running.`
+      : `You are the builder for ${subject}. You work alone in a sandbox, in a disposable copy of the repository.`,
     '',
     '### This round',
     CAUSE_INSTRUCTIONS[cause],

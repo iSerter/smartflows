@@ -567,6 +567,6 @@ describe('evaluateImplementationState', () => {
     expect(renderImplementationMarkdown(structuredClone(state))).toBe(markdown)
     expect(markdown).toContain('a \\| b # &lt;script&gt;x&lt;/script&gt; \\[l\\](u)')
     expect(markdown).toContain('- **Paused:** `stopped`')
-    expect(markdown).toContain('(unsandboxed)')
+    expect(markdown).toContain('(built on this machine)')
   })
 })

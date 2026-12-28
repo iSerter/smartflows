@@ -34,22 +34,26 @@ export async function guestGit(
   return res.stdout.trim()
 }
 
+/** Ignores the global and system settings, such as signing or a global hooks directory. */
+export const NEUTRAL_GIT_ENV = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+
+const GIT_SETTINGS = [
+  '[user]',
+  '\tname = SmartFlows',
+  '\temail = smartflows@localhost',
+  '[commit]',
+  '\tgpgSign = false',
+  '[gc]',
+  '\tauto = 0',
+  ''
+].join('\n')
+const LOCAL_GIT_SETTINGS = '[core]\n\thooksPath = .git/hooks\n'
+
 /** Identity and ownership settings for a workspace that belongs to another user ID. */
 export function writeGuestGitConfig(home: string): void {
   fs.writeFileSync(
     path.join(home, '.gitconfig'),
-    [
-      '[user]',
-      '\tname = SmartFlows',
-      '\temail = smartflows@localhost',
-      '[safe]',
-      '\tdirectory = *',
-      '[commit]',
-      '\tgpgSign = false',
-      '[gc]',
-      '\tauto = 0',
-      ''
-    ].join('\n'),
+    `${GIT_SETTINGS}[safe]\n\tdirectory = *\n`,
     { mode: 0o600 }
   )
 }
@@ -63,11 +67,14 @@ export async function prepareGuestRepository(params: {
   workspace: string
   repository: GuestRepository
   env: Record<string, string>
+  /** On a person's machine, their git settings must have no influence on the result. */
+  local?: boolean
   signal?: AbortSignal
 }): Promise<string> {
   const { workspace, repository, signal } = params
+  const env = params.local ? { ...params.env, ...NEUTRAL_GIT_ENV } : params.env
   const run = (args: string[], stdin?: string): Promise<string> =>
-    guestGit(args, { cwd: workspace, env: params.env, stdin, signal })
+    guestGit(args, { cwd: workspace, env, stdin, signal })
 
   // A `.git` left by an earlier step was writable by the builder, so never reuse it.
   const gitDir = path.join(workspace, '.git')
@@ -76,6 +83,10 @@ export async function prepareGuestRepository(params: {
     'init', '--quiet', '--template=', '--initial-branch=main',
     `--object-format=${repository.objectFormat}`
   ])
+  if (params.local) {
+    // Stored in the repository, so that it also covers a `git commit` by the builder.
+    fs.appendFileSync(path.join(gitDir, 'config'), GIT_SETTINGS + LOCAL_GIT_SETTINGS)
+  }
 
   const packDir = path.join(gitDir, 'objects', 'pack')
   fs.mkdirSync(packDir, { recursive: true })

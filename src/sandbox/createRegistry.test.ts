@@ -52,7 +52,7 @@ afterEach(() => fs.rmSync(root, { recursive: true, force: true }))
 
 describe('createDefaultSandboxRegistry', () => {
   it('registers the production drivers and no fake', () => {
-    expect(create().driverIds.sort()).toEqual(['bwrap', 'docker', 'relayrunner', 'tart', 'unsafe-local'])
+    expect(create().driverIds.sort()).toEqual(['bwrap', 'docker', 'local', 'relayrunner', 'tart'])
   })
 
   it('probes the configured image', async () => {
@@ -68,19 +68,15 @@ describe('createDefaultSandboxRegistry', () => {
     }
   })
 
-  it('keeps unsafe-local behind both opt-ins', async () => {
-    const registry = create()
-    const select = (allowUnsafeLocal: boolean, override?: 'unsafe-local') =>
-      registry.select({ config: { backend: 'unsafe-local', allowUnsafeLocal }, override })
-    expect((await select(true)).ok).toBe(false)
-    expect((await select(false, 'unsafe-local')).ok).toBe(false)
-    expect(await select(true, 'unsafe-local')).toMatchObject({ ok: true, unsandboxed: true })
+  it('selects local by name', async () => {
+    const selection = await create().select({ config: { backend: 'local' } })
+    expect(selection).toMatchObject({ ok: true, driverId: 'local', unsandboxed: true })
   })
 
   it('explains a missing bundle without starting any tool, but still reaps', async () => {
     fs.rmSync(path.join(bundleDir, 'guest-runner.mjs'))
     const registry = create({ isOwnerAlive: () => false })
-    for (const id of ['docker', 'tart', 'unsafe-local'] as const) {
+    for (const id of ['docker', 'tart', 'local'] as const) {
       expect(await registry.probe(id)).toEqual({
         available: false,
         detail: "The sandbox bundle 'guest-runner.mjs' is missing from this installation.",
@@ -97,7 +93,7 @@ describe('createDefaultSandboxRegistry', () => {
 
   it('needs the proxy bundle for Docker only, also when a session opens', async () => {
     const registry = create()
-    const selection = await registry.select({ config: { backend: 'docker', allowUnsafeLocal: false } })
+    const selection = await registry.select({ config: { backend: 'docker' } })
     fs.rmSync(path.join(bundleDir, 'egress-proxy.mjs'))
     const spec: SandboxSpec = {
       runId: 'r', sessionId: 's1', phase: 'checks', treePath: root, treeAccess: 'read-write',

@@ -212,16 +212,21 @@ describe('implement and check', () => {
     expect(fs.existsSync(path.join(repo, 'tasks/nope'))).toBe(false)
   })
 
-  it('cannot enable unsafe-local, and reports a pause that left no record', async () => {
+  it('waits for the consent to build here, and records it on request', async () => {
     const t = await setup()
     const live = await t.listen()
-    expect((await t.act('implement', { sandbox: 'unsafe-local', wait: true })).json.result).toMatchObject({
-      outcome: 'paused', runId: null, reasons: [{ reason: 'sandbox-unavailable' }]
+    const implement = () => t.act('implement', { sandbox: 'local', wait: true })
+    expect((await implement()).json.result).toMatchObject({
+      outcome: 'paused', runId: null, reasons: [{ reason: 'local-consent' }]
     })
     expect(live.events.some((e) => e.badge === 'ERROR')).toBe(false)
-    await t.act('implement', { sandbox: 'unsafe-local' })
-    expect((await live.until((e) => e.badge === 'ERROR')).reason).toContain('opt-in')
+    await t.act('implement', { sandbox: 'local' })
+    expect((await live.until((e) => e.badge === 'ERROR')).reason).toContain('without a sandbox')
     expect(t.log).toEqual([])
+
+    expect((await t.act('allow-local', { by: 'someone' })).status).toBe(400)
+    expect((await t.act('allow-local')).status).toBe(200)
+    expect((await implement()).json.result).toMatchObject({ outcome: 'ready-to-merge' })
   })
 
   it('broadcasts a failure in the background', async () => {

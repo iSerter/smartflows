@@ -1,7 +1,7 @@
 import { inspect } from 'node:util'
 import type { CliProviderId } from '@iserter/cli-agents'
 
-export type SandboxDriverId = 'docker' | 'tart' | 'fake' | 'unsafe-local' | 'bwrap' | 'relayrunner'
+export type SandboxDriverId = 'docker' | 'tart' | 'fake' | 'local' | 'bwrap' | 'relayrunner'
 export type SandboxPhase = 'setup' | 'build' | 'checks' | 'hooks' | 'review'
 
 const REDACTED = '[redacted secret]'
@@ -50,6 +50,8 @@ export type SandboxNetworkPolicy =
   | { kind: 'none' }
   /** The only route out is an allowlisting proxy. Never an empty list. */
   | { kind: 'allowlist'; hosts: string[] }
+  /** The network of this machine. Only for `local`, where nothing could limit it. */
+  | { kind: 'host' }
 
 export interface SandboxMount {
   /** Mounted read-only at `<contextRoot>/<name>`; `[a-z0-9-]+`. */

@@ -72,13 +72,6 @@ describe('runImplement', () => {
     expect(sh(['branch', '--list', 'smartflows/*'])).toBe('')
   })
 
-  it('needs both opt-ins for unsafe-local', async () => {
-    const t = await setupEngine()
-    expect(await t.engine.runImplement({ slug, sandbox: 'unsafe-local' })).toMatchObject({
-      outcome: 'paused', runId: null, reasons: [{ reason: 'sandbox-unavailable', message: expect.stringContaining('opt-in') }]
-    })
-  })
-
   it('gives a note to the builder and keeps it', async () => {
     const prompts: string[] = []
     const t = await setupEngine({
@@ -270,6 +263,61 @@ describe('runUntilPause', () => {
     expect(t.log).toEqual([])
     expect(await t.engine.runUntilPause(slug, { allowImplement: true })).toMatchObject({
       paused: false, exitCode: 0, state: { badge: 'READY_TO_MERGE' }
+    })
+  })
+})
+
+describe('builds on this machine', () => {
+  const local = { implementation: { sandbox: { backend: 'local' as const } } }
+  const paused = { outcome: 'paused', runId: null, reasons: [{ reason: 'local-consent' }] }
+
+  it('waits for a human, remembers the answer, and then builds everything', async () => {
+    const t = await setupEngine(local)
+    expect(await t.engine.runImplement({ slug })).toMatchObject(paused)
+    expect(t.engine.getMissingLocalConsent(slug)).toMatchObject({
+      recordable: true, text: expect.stringContaining('without a sandbox')
+    })
+    expect(t.log).toEqual([])
+    expect(t.records().run).toEqual([])
+
+    await t.engine.allowLocalBuild({ slug })
+    expect(t.engine.getMissingLocalConsent(slug)).toBeNull()
+    const [file] = fs.readdirSync(path.join(t.homeDir, 'local-mode'))
+    expect(fs.statSync(path.join(t.homeDir, 'local-mode', file!)).mode & 0o777).toBe(0o600)
+
+    expect(await t.engine.runImplement({ slug })).toMatchObject({
+      outcome: 'ready-to-merge', unsandboxed: true
+    })
+    expect(t.builds()).toEqual(expect.arrayContaining(['T01', 'T02', 'T03', 'T04']))
+    expect(new Set(t.driver.specs.map((s) => s.network.kind))).toEqual(new Set(['host']))
+    expect(await t.engine.runCheck({ slug, subtaskId: 'T01' })).toMatchObject({ passed: true })
+  })
+
+  it('asks for each task from GitHub, also when the project already agreed', async () => {
+    const t = await setupEngine({ ...local, worktree: true })
+    expect(t.engine.getMissingLocalConsent(slug)?.text).toMatch(/without a sandbox[\s\S]*issue #7/)
+    await t.engine.allowLocalBuild({ slug })
+    const dir = path.join(t.homeDir, 'local-mode')
+    const file = path.join(dir, fs.readdirSync(dir)[0]!)
+    const consent = JSON.parse(fs.readFileSync(file, 'utf-8'))
+    expect(consent.githubTasks[slug]).toMatchObject({ issueNumber: 7 })
+
+    // The slug now belongs to another issue.
+    consent.githubTasks[slug].issueNumber = 6
+    fs.writeFileSync(file, JSON.stringify(consent))
+    expect(t.engine.getMissingLocalConsent(slug)?.text).toMatch(/^This task comes from GitHub issue #7/)
+    expect(await t.engine.runImplement({ slug })).toMatchObject(paused)
+    expect(t.log).toEqual([])
+  })
+
+  it('needs no consent in a sandbox, and does not run sandbox code here after a switch', async () => {
+    const t = await setupEngine({ subtasks: [node('T01', 0)] })
+    expect(t.engine.getMissingLocalConsent(slug)).toBeNull()
+    expect(await t.engine.runImplement({ slug })).toMatchObject({ outcome: 'ready-to-merge' })
+    writeConfig(local)
+    expect(t.engine.getMissingLocalConsent(slug)?.text).toContain('Earlier builds used fake')
+    expect(await t.engine.runCheck({ slug, subtaskId: 'T01' })).toMatchObject({
+      passed: false, pause: { reason: 'local-consent' }
     })
   })
 })

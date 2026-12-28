@@ -86,7 +86,8 @@ export const PreviewRequestSchema = ScopeSchema.extend({
   reviewsPerPlan: z.union([z.number().int().min(0), z.literal('all-peers')]).optional(),
   autoReview: z.boolean().optional(),
   skipInitialSynthesis: z.boolean().optional(),
-  builder: z.string().min(1).optional()
+  builder: z.string().min(1).optional(),
+  sandbox: SandboxBackendSchema.optional()
 }).strict()
 export type PreviewRequest = z.output<typeof PreviewRequestSchema>
 
@@ -155,7 +156,7 @@ export async function loadImplementationPreview(params: {
   slug: string
   action: 'implement' | 'check'
   config: EffectiveSmartFlowsConfig
-  options: Pick<PreviewRequest, 'wave' | 'subtaskId' | 'builder'>
+  options: Pick<PreviewRequest, 'wave' | 'subtaskId' | 'builder' | 'sandbox'>
 }): Promise<Partial<Parameters<typeof previewBatchCost>[0]>> {
   const { engine, slug, config, options } = params
   if (params.action === 'check' || !config.implementation.enabled) return options
@@ -274,6 +275,7 @@ export function registerImplementationRoutes(app: Hono, deps: ImplementationRout
     )
   }
 
+  fast('allow-local', z.object({}).strict(), (engine, slug) => engine.allowLocalBuild({ slug }))
   fast('stop-implementation', z.object({}), (engine, slug) => engine.stopImplementation(slug))
   fast('dismiss-escalation', DismissBodySchema, (engine, slug, options) =>
     engine.dismissEscalation({ slug, ...options })

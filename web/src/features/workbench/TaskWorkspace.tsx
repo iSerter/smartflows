@@ -61,7 +61,7 @@ import {
   Tooltip,
   pushToast
 } from '../../ui'
-import { useTaskAction } from '../../state/actions'
+import { useTaskAction, type ActionOutcome } from '../../state/actions'
 import { ClarifySheet } from '../clarify/ClarifySheet'
 import { DocumentBar } from './DocumentBar'
 import { EscalationBanner } from './EscalationBanner'
@@ -344,7 +344,15 @@ export function TaskWorkspace({
     payload?: Record<string, unknown>,
     successMsg?: string
   ): Promise<void> => {
-    await run({
+    await startAction(action, payload, successMsg)
+  }
+
+  const startAction = (
+    action: string,
+    payload?: Record<string, unknown>,
+    successMsg?: string
+  ): Promise<ActionOutcome> =>
+    run({
       ...target,
       action,
       payload,
@@ -367,7 +375,6 @@ export function TaskWorkspace({
         }
       }
     })
-  }
 
   const handleToggleArchive = (item: DocCatalogItem) => {
     const { proposalId } = item
@@ -461,21 +468,9 @@ export function TaskWorkspace({
       case 'rebuild-fresh':
         setBuildScope((action.request?.payload ?? {}) as ImplementScope)
         break
-      case 'rerun-checks': {
-        const unsafe = detail?.config?.implementation?.sandbox?.backend === 'unsafe-local'
-        if (
-          unsafe &&
-          !window.confirm(`Run the code of ${subtaskId} on this machine without a sandbox?`)
-        ) {
-          break
-        }
-        void runAction(
-          'check',
-          { ...action.request?.payload, ...(unsafe ? { sandbox: 'unsafe-local' } : {}) },
-          `Checks of ${subtaskId} started`
-        )
+      case 'rerun-checks':
+        void runAction('check', { ...action.request?.payload }, `Checks of ${subtaskId} started`)
         break
-      }
       case 'view-diff':
         if (subtaskId) setDiffTarget({ subtaskId })
         break
@@ -1117,7 +1112,10 @@ export function TaskWorkspace({
         projectId={route.projectId}
         detail={detail}
         busy={busyAction}
-        onLaunch={(payload) => runAction('implement', payload, 'Build started')}
+        onLaunch={async (payload, allowLocal) => {
+          if (allowLocal && (await startAction('allow-local', {})) !== 'accepted') return
+          await runAction('implement', payload, 'Build started')
+        }}
       />
 
       <AcknowledgeSheet

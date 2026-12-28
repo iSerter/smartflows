@@ -496,7 +496,7 @@ describe('cleanup', () => {
     const registry = new SandboxRegistry({
       ownership, maxConcurrent: 1, platform: 'darwin', drivers: { tart: () => driver() }
     })
-    const selection = await registry.select({ config: { backend: 'auto', allowUnsafeLocal: false } })
+    const selection = await registry.select({ config: { backend: 'auto' } })
     const abort = new AbortController()
     await registry.open(selection, online(), { signal: abort.signal })
     abort.abort()

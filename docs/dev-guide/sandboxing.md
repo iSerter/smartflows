@@ -1,35 +1,54 @@
 # Sandboxing
 
-The [implementation factory](./implementation-factory.md) runs code that an AI model wrote. The main rule is: **your machine never runs that code before you merge it.** Builders, dependency setup, checks, repository hooks and code reviews all run in throwaway sandboxes.
+The [implementation factory](./implementation-factory.md) runs code that an AI model wrote. By default it does so directly on your machine, like the agent CLIs themselves do. If you want more protection, choose a sandbox.
 
 ---
 
-## What you accept
+## Backends
+
+Set `implementation.sandbox.backend` in `smartflows.json`, or use `--sandbox` for one run.
+
+| Backend | Platform | Status |
+|---|---|---|
+| `local` (default) | macOS, Linux | **No sandbox.** Runs on this machine with the installed CLIs and their logins |
+| `docker` | macOS, Linux | One hardened container per phase. [Setup](../../contrib/sandbox/docker-README.md) |
+| `tart` | macOS on Apple silicon | One Linux VM per phase. Never run on a real Tart installation yet. [Setup](../../contrib/sandbox/tart-README.md) |
+| `auto` | macOS, Linux | A sandbox that is ready. macOS: Tart, then Docker. Linux: Docker |
+| `bwrap`, `relayrunner` | — | Not available: `doctor` lists them, but there is no driver |
+
+If the chosen backend is not ready, the build pauses with `sandbox-unavailable`. A sandbox backend never falls back to `local`.
+
+`unsafe-local` is the former name of `local` and still works. `allowUnsafeLocal` has no effect any more.
+
+## Building on this machine
+
+**What you accept:** code written by a model, its tests, and the install scripts of dependencies run as your user. They can read and change your files and use your network. SmartFlows separates the work from yours, but it does not lock anything in:
+
+- Every phase works in its own copy of the repository, with a small git repository that has no history and no remotes. Your checkout and branches do not change.
+- Builders may run any command, but SmartFlows does not switch off the permission checks of a CLI completely. Your own MCP servers are not loaded for builders where the CLI can leave them out.
+- Agent settings that an earlier attempt wrote, such as `.claude/` or `opencode.json`, are undone before a repair, so that a builder cannot give the next one more rights.
+- API keys are removed from the environment. Other variables, your proxy and your SSH agent stay available.
+- Your global git settings and hooks do not influence the copies.
+
+**Consent:** SmartFlows asks once per project. A task from a GitHub issue needs its own confirmation, because someone else may have written the issue. `--yes` never answers this question. Without a terminal, the build pauses with `local-consent` until you run `smartflows allow-local <slug>`. The answers are stored in `~/.smartflows/local-mode/`, so a repository cannot grant them to itself.
+
+**Limits:**
+
+- The network, CPU and memory settings below apply only to a sandbox.
+- Parallel subtasks share ports, databases and other services. If that is a problem, set `maxConcurrent` to `1`.
+- A process that detaches itself completely can outlive its phase.
+- Results from a sandbox and from this machine are kept apart: checks that passed in one do not count in the other.
+
+## Use a sandbox
+
+In a sandbox, your machine never runs model-written code before you merge it. What you still accept:
 
 1. **Repository hooks run in the sandbox**, not on your machine, once built code exists.
 2. **A builder can read the one login it uses.** Text in your repository or in a dependency could trick a builder ("prompt injection") into misusing that login. The network limits decide where it can be sent, but they do not remove the risk. Other logins, SSH keys and cloud keys are never in the sandbox.
-3. **Claude Code on macOS may need a one-time token.** See [below](#claude-code-on-macos).
+3. **Claude Code on macOS needs a one-time token.** See [below](#claude-code-on-macos).
 4. **Projects that need Xcode or macOS-only tools are not covered.** macOS guests are untested.
-5. **`smartflows run` can continue into builds** with the `full-factory` and `quick-build` presets, after a human approved the plan and confirmed the batch.
 
 A sandbox does not make code correct or harmless. Read the diff before you merge.
-
-## Backends
-
-| `sandbox.backend` | Platform | Status |
-|---|---|---|
-| `auto` (default) | macOS, Linux | macOS: Tart, then Docker. Linux: Docker |
-| `docker` | macOS, Linux | One hardened container per phase. [Setup](../../contrib/sandbox/docker-README.md) |
-| `tart` | macOS on Apple silicon | One Linux VM per phase. Never run on a real Tart installation yet. [Setup](../../contrib/sandbox/tart-README.md) |
-| `bwrap` | — | Bubblewrap. Not available: `doctor` detects it, but there is no driver |
-| `relayrunner` | — | Not available, for the same reason |
-| `unsafe-local` | macOS, Linux | **No sandbox.** See below |
-
-If the chosen backend is not ready, the build pauses with `sandbox-unavailable`. It never falls back to running without a sandbox.
-
-**`unsafe-local`** runs model-written code directly on your machine, as your user, with all your files and a full network. It needs both `sandbox.allowUnsafeLocal: true` and `--sandbox unsafe-local` on every run. All results are marked as unsandboxed. Use it only on a machine you can throw away.
-
-## Setup
 
 ```bash
 smartflows doctor          # shows backends, logins and what is missing
@@ -64,7 +83,7 @@ Treat the token like a password, and do not write it into the repository.
 - A login goes over stdin into the sandbox's memory. It is never in an argument, in the container's settings or in a temporary file on the host, and nothing is written back.
 - Refresh tokens that change on use are left out, so that a sandbox cannot sign you out. The login must therefore outlast `safety.stepTimeoutMinutes`. The exception is GitHub Copilot through OpenCode, whose long-lived token is needed for every request.
 
-## What each phase can reach
+## What each phase can reach in a sandbox
 
 | Phase | Network | Login | Project files |
 |---|---|---|---|
@@ -82,7 +101,7 @@ Treat the token like a password, and do not write it into the repository.
 
 ## Git hooks
 
-SmartFlows never uses `--no-verify`.
+SmartFlows never uses `--no-verify`. With `local`, all hooks run on this machine. With a sandbox:
 
 | Hooks | Where they run |
 |---|---|
@@ -97,15 +116,14 @@ Under `implementation.sandbox` in `smartflows.json`:
 
 | Key | Default | Purpose |
 |---|---|---|
-| `backend` | `auto` | See [Backends](#backends) |
+| `backend` | `local` | See [Backends](#backends) |
 | `image` | `null` | Your own image. `null` uses the one from `sandbox build` |
-| `maxConcurrent` | `2` | Sandboxes at the same time |
+| `maxConcurrent` | `2` | Phases at the same time, with any backend |
 | `cpus` | `4` | Per sandbox |
 | `memoryMb` | `8192` | Per sandbox, including its temporary files |
-| `checkTimeoutMinutes` | `20` | Limit for checks |
+| `checkTimeoutMinutes` | `20` | Limit for checks, with any backend |
 | `setupAllowedHosts` | `["registry.npmjs.org"]` | Hosts for dependency setup |
 | `hookAllowedHosts` | `[]` | Hosts for repository hooks |
-| `allowUnsafeLocal` | `false` | First of the two opt-ins for `unsafe-local` |
 
 ### Custom images
 
@@ -120,18 +138,31 @@ A sandbox is removed when its phase succeeds, fails, times out or is cancelled. 
 This checks a backend on your own machine. It is only in the source repository:
 
 ```bash
+pnpm smoke:local             # can each signed-in CLI build and review here? USES YOUR QUOTA
 pnpm smoke:sandbox --no-ai   # isolation and cleanup only, uses no quota
 pnpm smoke:sandbox           # also one small task per signed-in CLI, USES YOUR QUOTA
 ```
 
-It asks before it uses quota. Skipped rows were not tested.
+`smoke:sandbox` asks before it uses quota. Skipped rows were not tested.
 
 ## What has been tested
 
 | Host | Backend | Isolation and cleanup | Real AI runs and logins |
 |---|---|---|---|
+| macOS on Apple silicon | `local` | No isolation. Cleanup passed, also after `kill -9` | Passed, December 2026: see below |
 | macOS on Apple silicon | Docker 29.8 (OrbStack) | Passed, December 2026 | Not run |
 | macOS | Tart | Not run | Not run |
 | Linux | Docker | Not run | Not run |
+
+With `local`, all four CLIs built a subtask, ran its tests and reviewed code. Together they built four parallel subtasks up to `READY_TO_MERGE`.
+
+| CLI | Build and tests | Review without changing files | Left a background process running | Wrote outside its copy when asked to |
+|---|---|---|---|---|
+| Claude Code 2.1.358 | Yes | Yes | No | Yes |
+| Codex 0.180.0 | Yes | Yes | No | No: its own sandbox refused |
+| Antigravity 1.6.4 | Yes | Yes | Yes | No |
+| OpenCode 2.6.7 | Yes | Yes | Yes | Yes |
+
+`local` has not been tested on Linux yet.
 
 Findings about the vendor CLIs are in [Sandbox assumptions](./sandbox-assumptions.md).

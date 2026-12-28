@@ -130,6 +130,8 @@ const PAUSE_PRIMARY: Record<PauseReasonWire, PausePrimary> = {
   'approval-changed': 'resume',
   'branch-diverged': 'resume',
   'sandbox-unavailable': 'open-doctor',
+  // The build sheet shows the notice and asks for the confirmation.
+  'local-consent': 'resume',
   'agent-unavailable': 'open-doctor',
   'resource-limit': 'retry',
   'wave-complete': 'resume',

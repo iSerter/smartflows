@@ -40,6 +40,7 @@ function harness(t: Pick<Fixture, 'engine'>, over: Partial<CliContext> = {}) {
     confirm: async (preview, autoYes) => {
       confirmed.push({ preview, autoYes })
     },
+    ask: async () => null,
     spawnDetached: () => {
       throw new Error('Must not detach')
     },
@@ -176,10 +177,33 @@ describe('implement', () => {
   it('exits 42 with the reason and the fix when the sandbox is unavailable', async () => {
     const t = await setupEngine()
     const h = harness(t)
-    expect(await h.run('--direct', 'implement', SLUG, '--sandbox', 'unsafe-local')).toBe(42)
-    expect(h.text()).toMatch(/Paused \(sandbox-unavailable\): .*both opt-ins/)
+    expect(await h.run('--direct', 'implement', SLUG, '--sandbox', 'docker')).toBe(42)
+    expect(h.text()).toContain('Paused (sandbox-unavailable)')
     expect(h.text()).toContain('doctor')
     expect(h.confirmed).toEqual([])
+  })
+
+  it('never takes --yes as the consent to build on this machine', async () => {
+    const t = await setupEngine({ subtasks: [node('T01', 0)] })
+    const args = ['--direct', 'implement', SLUG, '--sandbox', 'local', '--yes']
+    const h = harness(t)
+    expect(await h.run(...args)).toBe(42)
+    expect(h.text()).toMatch(/Paused \(local-consent\)[\s\S]*allow-local demo/)
+    expect(await harness(t, { ask: async () => false }).run(...args)).toBe(42)
+    expect(t.log).toEqual([])
+    expect(h.confirmed).toEqual([])
+
+    const asked: string[] = []
+    const yes = harness(t, { ask: async (q) => asked.push(q) > 0 })
+    expect(await yes.run(...args)).toBe(0)
+    expect(asked).toEqual([expect.stringMatching(/without a sandbox[\s\S]*Build on this machine\?$/)])
+  })
+
+  it('records the consent with allow-local', async () => {
+    const t = await setupEngine({ implementation: { sandbox: { backend: 'local' } } })
+    const h = harness(t)
+    expect(await h.run('--direct', 'allow-local', SLUG)).toBe(0)
+    expect(t.engine.getMissingLocalConsent(SLUG)).toBeNull()
   })
 
   it('prints evidence and a next command that solves the pause', async () => {

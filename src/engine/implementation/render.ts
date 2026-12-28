@@ -67,7 +67,7 @@ export function renderImplementationMarkdown(state: ImplementationStateWire): st
   if (state.latestRunId) lines.push(`- **Latest run:** ${code(state.latestRunId)}`)
   if (state.pause) lines.push(`- **Paused:** ${pauseLine(state.pause)}`)
   if (state.subtasks.some((t) => t.unsandboxed)) {
-    lines.push('- **Warning:** some work ran without a sandbox.')
+    lines.push('- Some work ran on this machine, without a sandbox.')
   }
   lines.push('')
 
@@ -103,7 +103,7 @@ export function renderImplementationMarkdown(state: ImplementationStateWire): st
       const cells = [
         code(subtask.subtaskId),
         text(subtask.title),
-        `${subtask.status}${subtask.unsandboxed ? ' (unsandboxed)' : ''}`,
+        `${subtask.status}${subtask.unsandboxed ? ' (built on this machine)' : ''}`,
         subtask.builderAgentId ? code(subtask.builderAgentId) : '—',
         subtask.audit,
         subtask.checks,

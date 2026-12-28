@@ -128,6 +128,7 @@ export type PauseReasonWire =
   | 'approval-changed'
   | 'branch-diverged'
   | 'sandbox-unavailable'
+  | 'local-consent'
   | 'agent-unavailable'
   | 'resource-limit'
   | 'wave-complete'

@@ -8,6 +8,10 @@ import { z } from 'zod'
  * `result` or `error` frame. The host treats everything it reads as untrusted.
  */
 export const GUEST_PROTOCOL_VERSION = 1 as const
+/** Set by the `local` driver. The runner then uses the person's own home and logins. */
+export const LOCAL_MODE_ENV = 'SMARTFLOWS_LOCAL'
+/** SmartFlows itself. The runner stops when this process is gone. */
+export const HOST_PID_ENV = 'SMARTFLOWS_HOST_PID'
 export const MAX_FRAME_BYTES = 8 * 1024 * 1024
 export const MAX_REQUEST_BYTES = 32 * 1024 * 1024
 
@@ -64,7 +68,7 @@ export const GuestAgentRequestSchema = z.object({
   mode: z.enum(['read-only', 'write']),
   /**
    * Lets the CLI edit and run commands without prompts. Only valid when the guest
-   * itself is the security boundary, so never with `unsafe-local`.
+   * itself is the security boundary, so never with `local`.
    */
   guestIsBoundary: z.boolean(),
   timeoutMs: z.number().int().positive(),

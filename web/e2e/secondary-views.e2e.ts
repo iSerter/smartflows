@@ -144,3 +144,33 @@ describe('the changes of a subtask', () => {
     await expectVisible(dialog.getByText('src/later.ts'))
   })
 })
+
+describe('a build on this machine', () => {
+  it('starts only after the user has read and confirmed the notice', async () => {
+    h = await Harness.start({
+      config: { ...NO_CLARIFY, implementation: { enabled: true, sandbox: { backend: 'local' } } }
+    })
+    writeSplitTask(h.taskDir(h.alpha, SLUG), [node('T01', 0)])
+    fs.rmSync(path.join(h.taskDir(h.alpha, SLUG), 'data', '00-context.json'))
+    const { engine } = createEngineAt(
+      { repo: h.alpha.dir, homeDir: h.homeDir },
+      createGuestDriver({}, [])
+    )
+    page = await h.signIn()
+    // The server must not get this request, because it would start real CLIs.
+    const start = h.net.fail(/^POST .*\/actions\/implement/)
+    await h.goTo(page, `${h.task(h.alpha, SLUG)}?doc=dag`)
+    await ui.button(page, 'Run subtask').first().click()
+
+    const dialog = ui.dialog(page)
+    await expectVisible(dialog.getByText(/builds directly on this machine, without a sandbox/))
+    const button = dialog.getByRole('button', { name: 'Start build' })
+    expect(await button.isDisabled()).toBe(true)
+    expect(engine.getMissingLocalConsent(SLUG)).not.toBeNull()
+
+    await dialog.getByRole('checkbox', { name: /may be built on this machine/ }).check()
+    await button.click()
+    await expect.poll(() => start.hits).toBe(1)
+    expect(engine.getMissingLocalConsent(SLUG)).toBeNull()
+  })
+})

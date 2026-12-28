@@ -93,17 +93,13 @@ describe('ImplementationTab', () => {
     expect(html).not.toContain('CPUs per sandbox')
   })
 
-  it('never offers unsafe-local as a backend and shows when it is allowed', () => {
-    const off = renderTab({ version: 1 })
-    expect(off).not.toContain('value="unsafe-local"')
-    expect(off).toContain('Dangerous.')
-    expect(off).not.toContain('Allowed for this project')
-    expect(
-      renderTab({ version: 1, implementation: { sandbox: { allowUnsafeLocal: true } } })
-    ).toContain('Allowed for this project')
-    expect(
-      renderTab({ version: 1, implementation: { sandbox: { backend: 'unsafe-local' } } })
-    ).toContain('unsafe-local cannot be chosen here')
+  it('offers this machine as a backend and says what that means', () => {
+    const html = renderTab({ version: 1, implementation: { sandbox: { backend: 'local' } } })
+    expect(html).toMatch(/<option value="local" selected="">This machine/)
+    expect(html).toContain('runs as your user')
+    expect(renderTab({ version: 1, implementation: { sandbox: { backend: 'docker' } } })).not.toContain(
+      'runs as your user'
+    )
   })
 
   it('disables the backends without a driver', () => {

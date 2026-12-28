@@ -185,8 +185,9 @@
           "properties": {
             "backend": {
               "type": "string",
-              "enum": ["auto", "tart", "docker", "bwrap", "relayrunner", "fake", "unsafe-local"],
-              "default": "auto"
+              "enum": ["local", "auto", "docker", "tart", "bwrap", "relayrunner", "fake", "unsafe-local"],
+              "description": "Where to build. local: directly on this machine. docker, tart: in that sandbox. auto: in the sandbox that is available. unsafe-local is the former name of local.",
+              "default": "local"
             },
             "image": { "type": ["string", "null"], "minLength": 1, "default": null },
             "maxConcurrent": { "type": "integer", "minimum": 1, "default": 2 },
@@ -195,7 +196,7 @@
             "checkTimeoutMinutes": { "type": "number", "minimum": 0.1, "default": 20 },
             "setupAllowedHosts": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": ["registry.npmjs.org"] },
             "hookAllowedHosts": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [] },
-            "allowUnsafeLocal": { "type": "boolean", "default": false }
+            "allowUnsafeLocal": { "type": "boolean", "deprecated": true, "description": "Has no effect any more." }
           },
           "additionalProperties": false
         },

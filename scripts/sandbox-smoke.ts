@@ -150,7 +150,7 @@ async function main(): Promise<void> {
     onTeardownError: (err) => teardownErrors.push(err.message)
   })
   const selection = await registry.select({
-    config: { backend: (values.backend as Backend | undefined) ?? 'auto', allowUnsafeLocal: false }
+    config: { backend: (values.backend as Backend | undefined) ?? 'auto' }
   })
 
   const newTree = (): string => {

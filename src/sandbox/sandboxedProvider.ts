@@ -18,6 +18,7 @@ import {
   type GuestAgentResult,
   type GuestRepository
 } from './protocol'
+import { SandboxUnavailableError } from './drivers/unavailable'
 import {
   SecretPayload,
   type CredentialBridge,
@@ -76,9 +77,16 @@ export interface SandboxedProviderOptions {
   detectionModel?: string
   /** What this registry is for. `detect()` then reports CLIs that cannot do it. */
   phase?: SandboxOpenRequest['phase']
+  /**
+   * `staged` copies a login into the sandbox. `host` uses the CLI and login of this
+   * machine as they are, and is only accepted together with the `local` driver.
+   */
+  login?: 'staged' | 'host'
   /** A guest that could not be removed. The run's own result is still returned. */
   onTeardownError?: (err: unknown) => void
 }
+
+const NO_LOGIN = new SecretPayload(JSON.stringify({ files: [], env: {} }))
 
 const errorCode = z.enum([
   'provider-not-installed', 'provider-not-authenticated', 'provider-version-too-old',
@@ -208,8 +216,13 @@ export class SandboxedProvider implements CliAgentProvider {
     this.minimumVersion = host.minimumVersion
   }
 
+  private get onHost(): boolean {
+    return this.opts.login === 'host'
+  }
+
   async detect(): Promise<DetectionResult> {
     const host = await this.opts.hostRegistry.detect(this.id)
+    if (this.onHost) return host
     if (this.opts.phase === 'review' && CANNOT_REVIEW.has(this.id)) {
       // `authDetail` is the one text that agent selection shows as it is.
       return {
@@ -248,7 +261,7 @@ export class SandboxedProvider implements CliAgentProvider {
         startedAt
       )
     }
-    if (req.mode !== 'write' && CANNOT_REVIEW.has(this.id)) {
+    if (!this.onHost && req.mode !== 'write' && CANNOT_REVIEW.has(this.id)) {
       return failure({ code: 'no-provider', message: cannotReviewDetail(this.id) }, startedAt)
     }
     const abort = new AbortController()
@@ -262,6 +275,7 @@ export class SandboxedProvider implements CliAgentProvider {
         model: req.model ?? this.opts.detectionModel ?? '',
         stepTimeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS
       }
+      if (this.onHost) return await this.attempt(req, NO_LOGIN, login, abort.signal, startedAt)
       const staged = await this.opts.bridge.stage(login)
       if (!staged.available) {
         return failure(
@@ -302,7 +316,7 @@ export class SandboxedProvider implements CliAgentProvider {
         phase: write ? 'build' : 'review',
         treePath: req.cwd,
         treeAccess: write ? 'read-write' : 'read-only',
-        allowedHosts: this.opts.bridge.allowedHosts(this.id, model),
+        allowedHosts: this.onHost ? [] : this.opts.bridge.allowedHosts(this.id, model),
         timeoutMs: stepTimeoutMs + 2 * HOST_GRACE_MS,
         signal
       })
@@ -313,6 +327,12 @@ export class SandboxedProvider implements CliAgentProvider {
 
     const { session, repository } = opened
     try {
+      if (this.onHost !== (session.driverId === 'local')) {
+        throw new SandboxUnavailableError(
+          `The '${this.id}' login does not fit the '${session.driverId}' backend.`,
+          'This is a bug in SmartFlows. Please report it.'
+        )
+      }
       const secrets = secretValues(credentials, session.proxyUrl)
       const request = GuestRequestSchema.parse({
         op: 'agent',

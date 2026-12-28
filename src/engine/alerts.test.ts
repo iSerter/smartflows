@@ -176,7 +176,7 @@ describe('sandbox alerts', () => {
 
   it('stays silent when everything is ready or implementation is disabled', () => {
     expect(evaluate({})).toEqual([])
-    expect(evaluate(broken, { implementation: { sandbox: { allowUnsafeLocal: true } } })).toEqual([])
+    expect(evaluate(broken, { implementation: { enabled: false } })).toEqual([])
   })
 
   it('names the backend problem and its fix', () => {

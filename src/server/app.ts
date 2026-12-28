@@ -744,7 +744,12 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
               slug: c.req.param('slug'),
               action,
               config,
-              options: { wave: body.wave, subtaskId: body.subtaskId, builder: body.builder }
+              options: {
+                wave: body.wave,
+                subtaskId: body.subtaskId,
+                builder: body.builder,
+                sandbox: body.sandbox
+              }
             })
           : {}
       const preview = previewBatchCost({
@@ -762,7 +767,11 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
           ...(await collectPreviewNotes({ engine, graph, landedSubtaskIds, wave, subtaskId }))
         )
       }
-      return c.json({ ok: true, preview })
+      const localConsent =
+        action === 'implement' && config.implementation.enabled
+          ? engine.getMissingLocalConsent(c.req.param('slug'), body.sandbox)
+          : null
+      return c.json({ ok: true, preview: { ...preview, ...(localConsent ? { localConsent } : {}) } })
     } catch (err) {
       return errorResponse(c, err, 400)
     }

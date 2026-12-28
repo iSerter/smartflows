@@ -65,9 +65,10 @@ smartflows serve
 - `smartflows master <slug> [--notes "..."]` — Two-step read-only synthesis (`02-master-plan.md` + `FindingsLedgerVerifier`-checked `data/02-findings-ledger.json`) and forward-only `masterReviewPasses[]`.
 - `smartflows approve <slug> [--split]` — Human approval (including diff-based approval on direct IDE edits) and optional Subtask DAG decomposition.
 - `smartflows split <slug>` — Emit `data/03-task-graph.json` and `tasks/<slug>/subtasks/TNN-*.md` with automatic `ownedPaths` overlap serialization. It aims for 3–10 subtasks, a soft target you can change with `planning.synthesis.targetSubtasks`. Wave 0 is used only when several subtasks share a contract.
-- `smartflows implement <slug> [--wave n] [--subtask T03] [--resume]` — **Experimental.** Build the approved task graph in Docker or Tart sandboxes, with checks and cross-family code review, on its own branch. You do the merge.
+- `smartflows implement <slug> [--wave n] [--subtask T03] [--resume]` — **Experimental.** Build the approved task graph on this machine or in Docker or Tart sandboxes, with checks and cross-family code review, on its own branch. You do the merge.
 - `smartflows check <slug>` / `smartflows stop <slug>` — Run the checks again without AI, or stop a build after its current step.
-- `smartflows sandbox build` / `smartflows sandbox prune` — Build the sandbox image, or remove leftovers.
+- `smartflows allow-local <slug>` — Agree to build a task on this machine, without a sandbox.
+- `smartflows sandbox build` / `smartflows sandbox prune` — Build the image for the optional sandbox, or remove leftovers.
 - `smartflows serve [--print-systemd-unit]` — Launch the cookie-authenticated localhost server and 5-screen React Planning Workbench UI (or print a user `systemd` unit).
 - `smartflows trigger --issue <n> [--comment-id <id> | --event-id <id>]` — Thin CLI trigger for optional RelayRunner dispatch when opt-in GitHub automation is enabled.
 
@@ -90,8 +91,8 @@ If tests time out on a busy machine, limit the workers: `pnpm test --maxWorkers=
 
 - [Developer Quickstart](./docs/dev-guide/quickstart.md) — Prerequisites, global installation (`smartflows install`), `doctor` verification, end-to-end CLI & Web UI walkthrough, host-agent `SKILL.md` usage, and `smartflows.json` preset customization.
 - [Architecture & Engineering Guide](./docs/dev-guide/architecture.md) — Three-layer system diagram, Layer 1 (`@iserter/cli-agents` v0.3) read-only sandboxing & cross-process lockfiles, external scrubbed snapshots, `FindingsLedgerVerifier` & forward-only review provenance, CAS IDE edit conflict protection, localhost CSRF/DNS-rebinding security, and Phase 2/3 extension seams.
-- [Implementation Factory](./docs/dev-guide/implementation-factory.md) — Experimental sandboxed builds: workflow, gates, pause reasons, escalation, resuming and merging.
-- [Sandboxing](./docs/dev-guide/sandboxing.md) — Backends, logins, network limits, hooks, the risks you accept, and what has been tested.
+- [Implementation Factory](./docs/dev-guide/implementation-factory.md) — Experimental builds: workflow, gates, pause reasons, escalation, resuming and merging.
+- [Sandboxing](./docs/dev-guide/sandboxing.md) — Building on this machine or in a sandbox: backends, logins, network limits, hooks, the risks you accept, and what has been tested.
 - [FindingsLedgerVerifier Reference](./docs/dev-guide/FindingsLedgerVerifier.md) — How `ActiveRequiredFindings` and deterministic 100% adoption/rejection verification work across synthesis, revisions, and human edits.
 - [Opt-In GitHub Automation](./docs/dev-guide/github-automation.md) — Off by default (`github.enabled: false`). Outbound `gh` ETag poller, isolated external task worktrees, Draft PR sync at human gates, and optional RelayRunner dispatch.
 - [Always-On Linux Dev Server & Tailscale](./docs/dev-guide/dev-server-tailscale.md) — User `systemd` service setup, `tailscale serve` HTTPS access, headless CLI sign-in, and Doctor health alerts.

@@ -8,8 +8,8 @@ import {
   fakeShellResult,
   type FakeSandboxDriverOptions
 } from './drivers/fake'
-import { createUnsafeLocalDriver } from './drivers/unsafeLocal'
-import { SandboxOwnership } from './ownership'
+import { createLocalDriver } from './drivers/local'
+import { RESOURCE_PREFIX, SandboxOwnership } from './ownership'
 import { runProcess } from './process'
 import { GuestFrameParser, type GuestRequest } from './protocol'
 import { SandboxClosedError, SandboxRegistry, type SandboxRegistryOptions } from './registry'
@@ -58,7 +58,7 @@ async function setup(
     onTeardownError: (e) => teardownErrors.push(e),
     ...regOpts
   })
-  const selection = await registry.select({ config: { backend: 'fake', allowUnsafeLocal: false } })
+  const selection = await registry.select({ config: { backend: 'fake' } })
   return { driver, registry, selection, teardownErrors }
 }
 
@@ -295,43 +295,75 @@ describe('fake driver', () => {
   })
 })
 
-describe('unsafe-local driver', () => {
-  it('needs a selection made by the registry, then runs in the tree with a private HOME', async () => {
-    const warnings: string[] = []
+describe('local driver', () => {
+  const setupLocal = async (env: NodeJS.ProcessEnv = { PATH: process.env.PATH }) => {
     const registry = new SandboxRegistry({
       drivers: {
-        'unsafe-local': (deps) =>
-          createUnsafeLocalDriver({
-            ...deps,
-            runnerCommand: ['node'],
-            warn: (m) => warnings.push(m),
-            env: { PATH: process.env.PATH, HOME: '/real/home', GH_TOKEN: 'x', XDG_DATA_HOME: '/real' },
-            tmpDir: dir
-          })
+        local: (deps) => createLocalDriver({ ...deps, runnerCommand: ['node'], env, tmpDir: dir })
       },
       maxConcurrent: 1,
-      ownership
+      ownership,
+      isOwnerAlive: () => false
     })
-    const selection = await registry.select({
-      config: { backend: 'auto', allowUnsafeLocal: true },
-      override: 'unsafe-local'
-    })
-    await expect(registry.open({ ...selection }, spec('forged'))).rejects.toThrow(/opt-ins/)
+    return { registry, selection: await registry.select({ config: { backend: 'local' } }) }
+  }
+  const network = { kind: 'host' } as const
 
-    const session = await registry.open(selection, spec('u1'))
+  it('runs in the tree with the environment of the person', async () => {
+    const { registry, selection } = await setupLocal({
+      PATH: process.env.PATH, HOME: '/real/home', GH_TOKEN: 'x'
+    })
+    await expect(registry.open({ ...selection }, spec('forged', { network }))).rejects.toThrow(/not selected/)
+    const session = await registry.open(selection, spec('u1', { network }))
     expect(session).toMatchObject({ unsandboxed: true, workspacePath: tree, proxyUrl: null })
-    expect(warnings).toHaveLength(1)
-    const home = ownership.get('u1')!.resources[0]!.name
     const res = await session.exec([
       process.execPath,
       '-e',
-      'console.log(JSON.stringify([process.cwd(), process.env.HOME, process.env.SMARTFLOWS_GUEST_HOME, process.env.GH_TOKEN, process.env.XDG_DATA_HOME]))'
+      'const e = process.env; console.log(JSON.stringify([process.cwd(), e.HOME, e.GH_TOKEN, e.SMARTFLOWS_LOCAL, e.SMARTFLOWS_HOST_PID]))'
     ])
-    expect(JSON.parse(res.stdout)).toEqual([tree, home, home, null, null])
-    expect(fs.existsSync(home)).toBe(true)
+    expect(JSON.parse(res.stdout)).toEqual([tree, '/real/home', 'x', '1', String(process.pid)])
     await session.close()
-    expect(fs.existsSync(home)).toBe(false)
     expect(owned()).toEqual([])
+  })
+
+  it('claims no network limits, and no sandbox may use the network of the host', async () => {
+    const { registry, selection } = await setupLocal()
+    await expect(registry.open(selection, spec('a'))).rejects.toThrow(/cannot have the network 'none'/)
+    const fake = await setup()
+    await expect(fake.registry.open(fake.selection, spec('b', { network }))).rejects.toThrow(/network 'host'/)
+  })
+
+  it('copies the context into the tree, hidden from git, and removes it', async () => {
+    const hostPath = path.join(dir, 'context')
+    fs.mkdirSync(hostPath)
+    fs.writeFileSync(path.join(hostPath, 'plan.md'), 'plan')
+    const { registry, selection } = await setupLocal()
+    const session = await registry.open(
+      selection,
+      spec('c1', { network, readOnlyMounts: [{ name: 'context', hostPath }] })
+    )
+    const copy = session.mountPath('context')
+    expect(path.dirname(copy)).toBe(tree)
+    expect(fs.readFileSync(path.join(copy, 'plan.md'), 'utf-8')).toBe('plan')
+    expect(fs.readFileSync(path.join(copy, '.gitignore'), 'utf-8')).toBe('*\n')
+    await session.close()
+    expect(fs.readdirSync(tree)).toEqual([])
+    expect(fs.existsSync(path.join(hostPath, 'plan.md'))).toBe(true)
+  })
+
+  it('removes homes that unsafe-local of older versions left behind', async () => {
+    const home = path.join(dir, `${RESOURCE_PREFIX}old`)
+    fs.mkdirSync(home)
+    ownership.claim({ sessionId: 'old', runId: 'r', driverId: 'local' })
+    ownership.addResource('old', { kind: 'directory', name: home })
+    for (const file of fs.readdirSync(path.join(dir, 'home'), { recursive: true, encoding: 'utf-8' })) {
+      const full = path.join(dir, 'home', file)
+      if (!fs.statSync(full).isFile()) continue
+      fs.writeFileSync(full, fs.readFileSync(full, 'utf-8').replace('"local"', '"unsafe-local"'))
+    }
+    const { registry } = await setupLocal()
+    expect((await registry.reapOrphans()).reaped).toEqual([home])
+    expect(fs.existsSync(home)).toBe(false)
   })
 })
 

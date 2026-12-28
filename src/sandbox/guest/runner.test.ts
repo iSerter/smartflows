@@ -5,7 +5,13 @@ import path from 'node:path'
 import { CliAgentRegistry, FakeProvider, type CliRunRequest } from '@iserter/cli-agents'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { HardenedGit } from '../../engine/implementation/gitPlumbing'
-import { GuestFrameParser, type GuestFinalFrame, type GuestFrame } from '../protocol'
+import {
+  GuestFrameParser,
+  HOST_PID_ENV,
+  LOCAL_MODE_ENV,
+  type GuestFinalFrame,
+  type GuestFrame
+} from '../protocol'
 import { GUEST_HOME_ENV, PROXY_FILE, commandEnv, handleGuestRequest } from './runner'
 
 let tmp: string
@@ -233,5 +239,64 @@ describe('guest runner', () => {
     const rejected = await send({ ...request, hooksSourcePath: null, hooksPath: '.husky' })
     expect(rejected.final).toMatchObject({ result: { op: 'commit', exitCode: 1, commit: null } })
     expect(rejected.output).toContain('nope')
+  })
+})
+
+describe('guest runner on a person\'s machine', () => {
+  const localEnv = (over: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
+    PATH: process.env.PATH, HOME: home, [LOCAL_MODE_ENV]: '1', [HOST_PID_ENV]: '1', ...over
+  })
+  const localAgent = (overrides: Record<string, unknown> = {}) => ({
+    ...agentRequest({ guestIsBoundary: false, ...overrides }),
+    credentials: { files: [], env: {} }
+  })
+
+  it('uses the real home, writes nothing into it and lets a builder run commands', async () => {
+    const seen: CliRunRequest[] = []
+    const fake = new FakeProvider([{ output: { ok: true } }, { output: { ok: true } }])
+    const original = fake.run.bind(fake)
+    fake.run = async (request) => {
+      seen.push(request)
+      return original(request)
+    }
+    expect((await send(localAgent(), { fake, env: localEnv() })).final.t).toBe('result')
+    await send(localAgent({ mode: 'read-only' }), { fake, env: localEnv() })
+    expect(seen[0]).toMatchObject({ mode: 'write', allowCommands: true, ignoreUserMcp: true })
+    expect(seen[0]!.dangerousSkipPermissions).toBeUndefined()
+    expect(seen[1]!.allowCommands).toBeUndefined()
+    expect(fs.readdirSync(home)).toEqual([])
+  })
+
+  it('refuses logins, a proxy and skipped permissions', async () => {
+    const refused = async (request: unknown) =>
+      expect((await send(request, { env: localEnv() })).final).toMatchObject({ t: 'error' })
+    await refused(agentRequest({ guestIsBoundary: false }))
+    await refused(localAgent({ guestIsBoundary: true }))
+    await refused({ ...localAgent(), proxyUrl: 'http://proxy:1' })
+    expect(fs.readdirSync(home)).toEqual([])
+  })
+
+  it('keeps the proxy and SSH agent of the person, but no secrets', () => {
+    const env = commandEnv(
+      localEnv({ HTTPS_PROXY: 'http://corp:1', SSH_AUTH_SOCK: '/s', OPENAI_API_KEY: 'x' }), home, null, true
+    )
+    expect(env).toMatchObject({ HTTPS_PROXY: 'http://corp:1', SSH_AUTH_SOCK: '/s', GIT_TERMINAL_PROMPT: '0' })
+    for (const key of ['OPENAI_API_KEY', LOCAL_MODE_ENV, HOST_PID_ENV]) expect(env).not.toHaveProperty(key)
+  })
+
+  it('is independent of the git settings of the person', async () => {
+    fs.writeFileSync(
+      path.join(home, '.gitconfig'),
+      `[user]\n\tname = Person\n[commit]\n\tgpgSign = true\n[gpg]\n\tprogram = false\n[core]\n\thooksPath = ${home}/hooks\n\texcludesFile = ${home}/ignore\n`
+    )
+    fs.mkdirSync(path.join(home, 'hooks'))
+    fs.writeFileSync(path.join(home, 'hooks/pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    const command = 'echo two > src/a.ts && git commit -qam work && git log -1 --format=%an'
+    const { final, output } = await send(
+      { ...base(), op: 'shell', command, timeoutMs: 9000 },
+      { env: localEnv() }
+    )
+    expect(output.trim()).toBe('SmartFlows')
+    expect(final).toMatchObject({ result: { exitCode: 0 } })
   })
 })

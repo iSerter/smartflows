@@ -124,6 +124,7 @@ const PAUSE_TEXT: Record<PauseReasonWire, string> = {
   'approval-changed': 'The approved plan or its subtasks changed.',
   'branch-diverged': 'The task branch or its worktree needs a manual fix.',
   'sandbox-unavailable': 'No sandbox is available on the SmartFlows host.',
+  'local-consent': 'Building this task on the SmartFlows host needs a confirmation there.',
   'agent-unavailable': 'A coding agent that is needed is not available.',
   'resource-limit': 'A step used too much time or memory.',
   'wave-complete': 'The requested part is complete. Resume to build the rest.',

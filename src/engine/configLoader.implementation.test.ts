@@ -112,7 +112,7 @@ function setup(config: object | null, sandbox: SandboxProbeOptions) {
   }
 }
 
-const ENABLED = { preset: 'full-factory' }
+const ENABLED = { preset: 'full-factory', implementation: { sandbox: { backend: 'auto' } } }
 const sandboxAlerts = (alerts: { id: string }[]) =>
   alerts.map((a) => a.id).filter((id) => id.startsWith('sandbox-'))
 
@@ -183,7 +183,7 @@ describe('doctor sandbox section', () => {
   it('raises alerts for an enabled project, but leaves planning health alone', async () => {
     const report = await runDoctor(
       setup(
-        { ...ENABLED, implementation: { sandbox: { allowUnsafeLocal: true } } },
+        { ...ENABLED, implementation: { sandbox: { backend: 'auto', allowUnsafeLocal: true } } },
         {
           credentialBridge: bridge(['claude-code']),
           gitVersionProbe: async () => ({ ok: false, version: '2.30', minimum: '2.41' }),
@@ -194,8 +194,8 @@ describe('doctor sandbox section', () => {
     expect(sandboxAlerts(report.alerts).sort()).toEqual([
       'sandbox-builder-login-claude-opus',
       'sandbox-git-version',
-      'sandbox-no-backend',
-      'sandbox-unsafe-local'
+      'sandbox-legacy-names',
+      'sandbox-no-backend'
     ])
     expect(report.overallHealthy).toBe(true)
   })
@@ -320,6 +320,52 @@ describe('doctor sandbox section', () => {
     expect(report.alerts.find((a) => a.id === 'sandbox-image-missing')?.remediation).toContain(
       'smartflows sandbox build'
     )
+  })
+})
+
+describe('doctor for builds on this machine', () => {
+  const local = { preset: 'full-factory' }
+
+  it('needs no sandbox and reads no login file', async () => {
+    const probe = vi.fn(async () => READY)
+    const credentialBridge = bridge()
+    const report = await runDoctor(
+      setup(local, {
+        credentialBridge,
+        sandboxRegistry: registryOf([driver('local', READY), driver('tart', READY, { probe })])
+      })
+    )
+    expect(report.sandbox).toMatchObject({ configuredBackend: 'local', selected: 'local', logins: [] })
+    expect(report.sandbox?.agentProblem).toBeUndefined()
+    expect(sandboxAlerts(report.alerts)).toEqual([])
+    expect(probe).not.toHaveBeenCalled()
+    expect(credentialBridge.asked).toEqual([])
+  })
+
+  it('says when only one family can build and review', async () => {
+    const one = { claude: { provider: 'claude-code', model: 'opus', family: 'anthropic' } }
+    const params = setup(
+      {
+        agents: one,
+        planning: {
+          clarify: { enabled: false, agent: 'claude' },
+          proposals: { agents: ['claude'], blind: true },
+          synthesis: { agent: 'claude', decomposerAgent: 'claude' },
+          masterReviewPasses: []
+        },
+        implementation: {
+          enabled: true,
+          builder: { agent: 'claude' },
+          codeReviewPasses: [
+            { id: 'code', rubric: 'builtin:code-review', reviewers: 'different-family', count: 1, defaultReviseRounds: 1 }
+          ]
+        }
+      },
+      { sandboxRegistry: registryOf([driver('local', READY)]) }
+    )
+    const report = await runDoctor(params)
+    expect(report.sandbox?.agentProblem).toBeTruthy()
+    expect(report.alerts.map((a) => a.id)).toContain('local-build-agents')
   })
 })
 
@@ -456,10 +502,11 @@ describe('previewBatchCost for implementation', () => {
       }).byAgent
     expect(builds({})).toEqual({ opencode: 3, codex: 3, 'claude-opus': 3 })
     expect(builds({ builder: 'codex' })).toEqual({ codex: 9 })
-    // Antigravity cannot build, so its first fallback does.
-    expect(builds({ builder: 'agy-gemini' })).toEqual({ 'claude-opus': 9 })
+    // Antigravity cannot build in a sandbox, so its first fallback does.
+    expect(builds({ builder: 'agy-gemini', sandbox: 'docker' })).toEqual({ 'claude-opus': 9 })
+    expect(builds({ builder: 'agy-gemini' })).toEqual({ 'agy-gemini': 9 })
 
-    const full = implement('full-factory')
+    const full = implement('full-factory', { sandbox: 'docker' })
     expect(Object.keys(full.byAgent).sort()).toEqual(['claude-opus', 'opencode'])
     expect(() => implement('full-factory', { builder: 'nobody' })).toThrow(/Unknown agent/)
   })

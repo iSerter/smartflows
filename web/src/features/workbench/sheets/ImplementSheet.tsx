@@ -13,10 +13,10 @@ export interface ImplementScope {
 }
 
 const BACKEND_NAMES: Record<string, string> = {
-  auto: 'Chosen automatically (Tart or Docker)',
+  local: 'This machine, without a sandbox',
+  auto: 'Automatic sandbox (Tart or Docker)',
   docker: 'Docker container',
-  tart: 'Tart virtual machine',
-  'unsafe-local': 'None, commands run directly on this machine'
+  tart: 'Tart virtual machine'
 }
 
 function title({ subtaskId, wave, fresh }: ImplementScope): string {
@@ -39,11 +39,12 @@ export function ImplementSheet({
   projectId: string
   detail: FullTaskDetail
   busy: boolean
-  onLaunch: (payload: Record<string, unknown>) => Promise<void>
+  /** `allowLocal`: the user has just agreed to build this task on this machine. */
+  onLaunch: (payload: Record<string, unknown>, allowLocal: boolean) => Promise<void>
 }) {
   const [builder, setBuilder] = useState('')
   const [note, setNote] = useState('')
-  /** What the user has agreed to. Another builder or sandbox needs a new confirmation. */
+  /** What the user has agreed to. Another builder or notice needs a new confirmation. */
   const [confirmedFor, setConfirmedFor] = useState<string | null>(null)
 
   const open = scope !== null
@@ -65,9 +66,9 @@ export function ImplementSheet({
   })
 
   const agents: Record<string, { provider?: string; model?: string }> = detail.config?.agents ?? {}
-  const backend: string = detail.config?.implementation?.sandbox?.backend ?? 'auto'
-  const unsafe = backend === 'unsafe-local'
-  const offer = JSON.stringify([builder, unsafe])
+  const backend: string = detail.config?.implementation?.sandbox?.backend ?? 'local'
+  const consent = preview?.localConsent
+  const offer = JSON.stringify([builder, consent?.text ?? null])
   const confirmed = confirmedFor === offer
   const least = preview?.minRuns ?? preview?.totalPlannedRuns
   const most = preview?.maxRuns ?? preview?.totalPlannedRuns
@@ -78,25 +79,26 @@ export function ImplementSheet({
       onOpenChange={(o) => !o && onClose()}
       size="md"
       title={scope ? title(scope) : ''}
-      description="Agents build in a sandbox. Work lands on a separate branch after checks and review, and SmartFlows never merges it."
+      description="Agents work in a separate copy of the repository. Work lands on a separate branch after checks and review, and SmartFlows never merges it."
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
           <Button
-            variant={unsafe ? 'danger' : 'primary'}
-            disabled={busy || !confirmed || !preview}
+            variant="primary"
+            disabled={busy || !confirmed || !preview || consent?.recordable === false}
             onClick={() =>
-              void onLaunch({
+              void onLaunch(
+                {
                 ...(wave === undefined ? {} : { wave }),
                 ...(subtaskId ? { subtaskId } : {}),
                 ...(fresh ? { fresh: true } : {}),
-                // The engine wants this choice for each run, on top of the setting.
-                ...(unsafe ? { sandbox: backend } : {}),
                 ...(builder ? { builder } : {}),
                 ...(note.trim() ? { note: note.trim() } : {})
-              })
+                },
+                consent !== undefined
+              )
             }
           >
             {busy ? 'Starting…' : fresh ? 'Discard and rebuild' : 'Start build'}
@@ -105,16 +107,17 @@ export function ImplementSheet({
       }
     >
       <div className="space-y-4 text-xs">
-        {unsafe && (
+        {consent && (
           <div
-            role="alert"
-            className="flex items-start gap-2 rounded-xl border border-danger-border/45 bg-danger-bg p-3 text-danger-fg"
+            role="note"
+            className="flex items-start gap-2 rounded-xl border border-attention-border/40 bg-attention-bg p-3 text-attention-fg"
           >
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>
-              <strong>No sandbox.</strong> The <code>unsafe-local</code> backend lets builders and the
-              code they write read and change anything your user account can.
-            </span>
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <div className="space-y-2">
+              {consent.text.split('\n\n').map((paragraph) => (
+                <p key={paragraph}>{paragraph}</p>
+              ))}
+            </div>
           </div>
         )}
         {fresh && (
@@ -138,7 +141,7 @@ export function ImplementSheet({
             </dd>
           </div>
           <div className="flex flex-wrap justify-between gap-2">
-            <dt className="font-medium text-fg">Sandbox</dt>
+            <dt className="font-medium text-fg">Builds on</dt>
             <dd className="text-fg-secondary">{BACKEND_NAMES[backend] ?? backend}</dd>
           </div>
         </dl>
@@ -196,9 +199,8 @@ export function ImplementSheet({
             onChange={(e) => setConfirmedFor(e.target.checked ? offer : null)}
           />
           <span>
-            {unsafe
-              ? 'I accept that agents and their code run on this machine without a sandbox.'
-              : `I want to use my subscriptions for ${most === undefined ? 'these runs' : `up to ${most} run(s)`}.`}
+            {consent && 'I have read the notice, and this task may be built on this machine. '}
+            {`I want to use my subscriptions for ${most === undefined ? 'these runs' : `up to ${most} run(s)`}.`}
           </span>
         </label>
       </div>

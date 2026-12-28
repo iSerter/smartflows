@@ -42,6 +42,8 @@ export interface CliContext {
   createEngine(repoRoot: string): SmartFlowsEngine
   /** Throws unless the batch is small, `autoYes` is set, or a human at a terminal agrees. */
   confirm(preview: BatchCostPreview, autoYes?: boolean): Promise<void>
+  /** Null without a terminal, because then nobody can answer. */
+  ask(question: string): Promise<boolean | null>
   /** Runs this command again in the background, with `--direct --yes`. */
   spawnDetached(logFile: string): Pick<ChildProcess, 'pid' | 'once'>
   signals: SignalSource
@@ -55,7 +57,7 @@ export interface CliContext {
 
 export function createCliContext(
   program: Command,
-  required: Pick<CliContext, 'confirm' | 'spawnDetached'> & {
+  required: Pick<CliContext, 'confirm' | 'ask' | 'spawnDetached'> & {
     onEvent?: (event: SmartFlowsLiveEvent) => void
   }
 ): CliContext {
@@ -64,6 +66,7 @@ export function createCliContext(
     direct: () => Boolean(program.opts().direct),
     createEngine: (repoRoot) => new SmartFlowsEngine({ repoRoot, onEvent: required.onEvent }),
     confirm: required.confirm,
+    ask: required.ask,
     spawnDetached: required.spawnDetached,
     signals: process,
     out: (line) => console.log(line),
@@ -133,6 +136,8 @@ export function nextCommand(
       return command(ref, 'doctor')
     case 'agent-unavailable':
       return command(ref, 'doctor')
+    case 'local-consent':
+      return command(ref, 'allow-local', slug)
     default:
       return isSubtask && message.includes('--fresh')
         ? command(ref, 'implement', slug, '--subtask', scopeId, '--fresh')
@@ -252,7 +257,7 @@ export function describeImplementation(
       const subtasks = w.subtaskIds.map((id) => `${id}:${byId.get(id)?.status ?? 'unknown'}`).join(', ')
       lines.push(`  Wave ${w.wave} [${w.status}] ${subtasks}`)
     }
-    if (impl.subtasks.some((t) => t.unsandboxed)) lines.push('  ⚠ Some work was done without a sandbox.')
+    if (impl.subtasks.some((t) => t.unsandboxed)) lines.push('  Some work was done on this machine, without a sandbox.')
     lines.push(...impl.warnings.map((w) => `  ⚠ ${indent(w)}`))
   }
   if (impl.openEscalations.length > 0) lines.push(...escalationLines(ref, impl.openEscalations))
@@ -263,16 +268,19 @@ export function describeImplementation(
 export function describeSandbox(sandbox: NonNullable<DoctorReport['sandbox']>): string[] {
   const mb = (bytes: number | null): string =>
     bytes === null ? 'unknown' : `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  const local = sandbox.configuredBackend === 'local'
   const lines = [
-    `Sandbox: ${sandbox.enabled ? '' : 'implementation is disabled · '}backend=${sandbox.configuredBackend} · ${sandbox.selected ? `selected=${sandbox.selected}` : 'none ready'}`
+    `${local ? 'Builds on this machine' : 'Sandbox'}: ${sandbox.enabled ? '' : 'implementation is disabled · '}backend=${sandbox.configuredBackend} · ${sandbox.selected ? `selected=${sandbox.selected}` : 'none ready'}`
   ]
+  if (sandbox.agentProblem) lines.push(`  ✖ ${indent(sandbox.agentProblem)}`)
   if (!sandbox.selected) {
     lines.push(`  ${indent([sandbox.detail, sandbox.remediation].filter(Boolean).join(' '))}`)
   }
   for (const b of sandbox.backends) {
     const mark = b.status === 'ready' ? '✔' : '·'
-    const about = [b.version && `v${b.version}`, `image ${b.image}`, b.detail, b.remediation]
-    lines.push(`  ${mark} ${b.driverId.padEnd(13)} ${b.status} — ${indent(about.filter(Boolean).join(' · '))}`)
+    const about = [b.version && `v${b.version}`, b.driverId !== 'local' && `image ${b.image}`, b.detail, b.remediation]
+    const details = indent(about.filter(Boolean).join(' · '))
+    lines.push(`  ${mark} ${b.driverId.padEnd(13)} ${b.status}${details && ` — ${details}`}`)
   }
   if (!sandbox.git.ok) {
     lines.push(`  ✖ git ${sandbox.git.version ?? 'unknown'} is too old, ${sandbox.git.minimum} is needed`)
@@ -533,7 +541,7 @@ export function parseWave(raw: string): number {
 export function parseSandbox(raw: string): SandboxBackend {
   const parsed = SandboxBackendSchema.safeParse(raw)
   if (parsed.success) return parsed.data
-  throw new Error(`Invalid --sandbox '${raw}' (expected auto, docker, tart or unsafe-local)`)
+  throw new Error(`Invalid --sandbox '${raw}' (expected local, auto, docker or tart)`)
 }
 
 type Prepared =
@@ -579,12 +587,16 @@ async function prepareImplement(
     ctx.out(escalationLines(ref, impl.openEscalations).join('\n'))
     return { ready: false, exitCode: EXIT_PAUSED }
   }
-  if (impl.readyToMerge && wave === undefined && subtaskId === undefined) {
+  // `backend` is the one of the last run. Asked for the other environment, the gate runs again.
+  const sameBackend =
+    opts.sandbox === undefined || (opts.sandbox === 'local') === (impl.backend === 'local')
+  if (impl.readyToMerge && sameBackend && wave === undefined && subtaskId === undefined) {
     return finish({ outcome: 'ready-to-merge' })
   }
   const subtasks = selectSubtasks(graph.subtasks, impl, { wave, subtaskId })
   const preview = previewBatchCost({
-    action: 'implement', config, graph, landedSubtaskIds: impl.landedSubtaskIds, wave, subtaskId, builder
+    action: 'implement', config, graph, landedSubtaskIds: impl.landedSubtaskIds, wave, subtaskId, builder,
+    sandbox: opts.sandbox
   })
 
   const selection = await engine
@@ -597,9 +609,20 @@ async function prepareImplement(
       reasons: [{ reason: 'sandbox-unavailable', message, evidencePaths: [] }]
     })
   }
-  ctx.warn(`Implementation (experimental) of '${ref.slug}' in the ${selection.driverId} sandbox`)
+  const missing = engine.getMissingLocalConsent(ref.slug, opts.sandbox)
+  if (missing) {
+    const pause = { reason: 'local-consent' as const, message: missing.text, evidencePaths: [] }
+    // `--yes` is about the number of runs. It must not accept this for a human who never saw it.
+    let agreed: boolean | null = null
+    if (missing.recordable) {
+      agreed = await ctx.ask(`${indent(missing.text, '')}\nBuild on this machine?`)
+    }
+    if (!agreed) return finish({ outcome: 'paused', reasons: [pause] })
+    await engine.allowLocalBuild({ slug: ref.slug })
+  }
+  const place = selection.unsandboxed ? 'on this machine' : `in the ${selection.driverId} sandbox`
+  ctx.warn(`Implementation (experimental) of '${ref.slug}' ${place}`)
   ctx.warn(`  Runs: at least ${preview.minRuns ?? 0}, at worst ${preview.maxRuns ?? preview.totalPlannedRuns}`)
-  for (const w of selection.warnings) ctx.warn(`  ⚠ ${indent(w)}`)
   const dirty = await findUncommittedOwnedPaths(await HardenedGit.open(repoRoot), subtasks)
   if (dirty.length > 0) {
     const more = dirty.length > 5 ? ` and ${dirty.length - 5} more` : ''
@@ -763,7 +786,7 @@ export async function runAction(
 async function checkAction(
   ctx: CliContext,
   slug: string,
-  opts: { wave?: number; subtask?: string }
+  opts: { wave?: number; subtask?: string; sandbox?: SandboxBackend }
 ): Promise<void> {
   const { wave, subtask: subtaskId } = opts
   if (wave !== undefined && subtaskId !== undefined) {
@@ -773,7 +796,7 @@ async function checkAction(
   const engine = ctx.createEngine(repoRoot)
   const ref = { repoRoot, slug, taskDir: engine.getTaskDir(slug) }
   requireTask(ref)
-  const payload = { wave, subtaskId }
+  const payload = { wave, subtaskId, sandbox: opts.sandbox }
   let result: CheckResult | undefined
   if (!ctx.direct()) {
     const params = { config: engine.getConfig(), repoRoot, slug, action: 'check', payload }
@@ -782,6 +805,10 @@ async function checkAction(
   }
   result ??= await runDirect(ctx, engine, null, () => engine.runCheck({ slug, ...payload }))
 
+  if (result.pause) {
+    pauseLines(ref, [result.pause]).forEach((l) => ctx.out(l))
+    return ctx.setExitCode(EXIT_PAUSED)
+  }
   const what = result.source === 'integration-tip' ? 'the integration branch' : 'the latest build'
   ctx.out(`Checks of ${result.scopeId} on ${what}: ${result.passed ? 'PASSED' : 'FAILED'}`)
   for (const c of result.commands) ctx.out(`  $ ${indent(c, '    ')}`)
@@ -808,12 +835,12 @@ export function registerImplementCommands(program: Command, ctx: CliContext): vo
   program
     .command('implement <slug>')
     .description(
-      '[experimental] Build, check, review and land the approved task graph in sandboxes, on its own branch (exits 42 when paused, 0 when ready to merge)'
+      '[experimental] Build, check, review and land the approved task graph, on its own branch (exits 42 when paused, 0 when ready to merge)'
     )
     .option('--wave <n>', 'Only this wave', parseWave)
     .option('--subtask <id>', 'Only this subtask, such as T03')
     .option('--builder <agent>', 'Agent ID that builds, instead of the configured ones')
-    .option('--sandbox <driver>', 'Sandbox backend: auto, docker, tart or unsafe-local', parseSandbox)
+    .option('--sandbox <driver>', 'Where to build: local (this machine), auto, docker or tart', parseSandbox)
     .option('--resume', 'Continue all remaining work, or that of --subtask or --wave', false)
     .option('--fresh', 'Discard the unlanded work of --subtask and build it again', false)
     .option('--note <text>', 'Guidance for the builders of this run')
@@ -826,9 +853,21 @@ export function registerImplementCommands(program: Command, ctx: CliContext): vo
     .description('Run the deterministic checks on built work, without AI (exits 1 when they fail)')
     .option('--subtask <id>', 'Check this subtask')
     .option('--wave <n>', 'Check this wave', parseWave)
-    .action((slug: string, opts: { wave?: number; subtask?: string }) =>
+    .option('--sandbox <driver>', 'Where to check: local (this machine), auto, docker or tart', parseSandbox)
+    .action((slug: string, opts: { wave?: number; subtask?: string; sandbox?: SandboxBackend }) =>
       guarded(checkAction(ctx, slug, opts))
     )
+
+  program
+    .command('allow-local <slug>')
+    .description('Human decision: allow this task to be built on this machine, without a sandbox')
+    .action(async (slug: string) => {
+      const { ref } = await quickAction(ctx, slug, 'allow-local', {}, (engine) =>
+        engine.allowLocalBuild({ slug })
+      )
+      ctx.out(`'${slug}' may be built on this machine.`)
+      ctx.out(`Next: ${command(ref, 'implement', slug)}`)
+    })
 
   program
     .command('stop <slug>')

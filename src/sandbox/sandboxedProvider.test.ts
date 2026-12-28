@@ -37,7 +37,12 @@ const reply =
     for (const f of frames) opts.onStdout?.(Buffer.from(typeof f === 'string' ? f : encodeFrame(f)))
   }
 
-function setup(guests: Guest[], opts: { stage?: CredentialResult; unsandboxed?: boolean } = {}) {
+function setup(guests: Guest[], opts: {
+  stage?: CredentialResult
+  unsandboxed?: boolean
+  login?: 'staged' | 'host'
+  driverId?: SandboxSession['driverId']
+} = {}) {
   const opened: SandboxOpenRequest[] = []
   const requests: GuestRequest[] = []
   const commands: string[][] = []
@@ -53,10 +58,11 @@ function setup(guests: Guest[], opts: { stage?: CredentialResult; unsandboxed?: 
     hostRegistry: new CliAgentRegistry({ 'claude-code': new FakeProvider() }),
     bridge,
     onTeardownError,
+    login: opts.login,
     openSession: async (req) => {
       opened.push(req)
       const session: SandboxSession = {
-        id: 's', driverId: 'fake', imageDigest: null, unsandboxed: opts.unsandboxed ?? false,
+        id: 's', driverId: opts.driverId ?? 'fake', imageDigest: null, unsandboxed: opts.unsandboxed ?? false,
         workspacePath: '/workspace',
         runnerCommand: ['node', '/opt/runner.mjs'],
         proxyUrl: new SecretPayload('http://sf:proxy-token-0123456789@proxy:3128'),
@@ -250,6 +256,25 @@ describe('SandboxedProvider', () => {
     expect(await create('review').run(request())).toMatchObject({ error: { code: 'no-provider' } })
     expect(openSession).not.toHaveBeenCalled()
     await expect(create('build').run(request({ mode: 'write' }))).rejects.toThrow('opened')
+  })
+
+  it('uses the login of this machine without copying it', async () => {
+    const t = setup([reply(result())], { login: 'host', driverId: 'local', unsandboxed: true })
+    expect(await t.provider.run(request({ mode: 'write' }))).toMatchObject({ exitCode: 0 })
+    expect(await t.provider.detect()).toMatchObject({ installed: true })
+    expect(t.bridge.stage).not.toHaveBeenCalled()
+    expect(t.opened[0]!.allowedHosts).toEqual([])
+    expect(t.requests[0]).toMatchObject({ credentials: { files: [], env: {} } })
+  })
+
+  it.each([
+    ['host', 'fake'],
+    ['staged', 'local']
+  ] as const)('never uses a %s login with the %s backend', async (login, driverId) => {
+    const t = setup([reply(result())], { login, driverId })
+    await expect(t.provider.run(request({ mode: 'write' }))).rejects.toThrow(/does not fit/)
+    expect(t.requests).toEqual([])
+    expect(t.close).toHaveBeenCalled()
   })
 
   it('replaces every real provider in the run registry', () => {

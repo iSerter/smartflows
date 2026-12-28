@@ -2,7 +2,6 @@ import type { EffectiveSmartFlowsConfig } from '../schemas/config'
 import { validateGithubSafety, type GithubSafetyIssue } from '../schemas/githubSafety'
 import { alertSeverityRank, type DoctorAlert } from '../schemas/wireTypes'
 import type { GhAuthStatus } from '../github/types'
-import { UNSAFE_LOCAL_WARNING } from '../sandbox/select'
 import type { SandboxReadinessSection } from './configLoader'
 import type { CodexAuthPermsResult, HeadlessProbeResult } from './headless'
 
@@ -132,7 +131,9 @@ function collectSandboxAlerts(
       source: 'server',
       title: noImage
         ? `The ${noImage.driverId} sandbox image is missing`
-        : 'No sandbox backend is ready for implementation',
+        : sandbox.configuredBackend === 'local'
+          ? 'Builds on this machine are not possible'
+          : 'No sandbox backend is ready for implementation',
       detail: noImage?.detail ?? sandbox.detail ?? 'No backend is available.',
       ...(remediation ? { remediation } : {})
     })
@@ -168,14 +169,14 @@ function collectSandboxAlerts(
     })
   }
 
-  if (config.implementation.sandbox.allowUnsafeLocal) {
+  if (sandbox.agentProblem) {
     alerts.push({
-      id: 'sandbox-unsafe-local',
-      severity: 'warning',
-      source: 'server',
-      title: 'The unsafe-local sandbox backend is allowed',
-      detail: UNSAFE_LOCAL_WARNING,
-      remediation: 'Set `implementation.sandbox.allowUnsafeLocal` to false.'
+      id: 'local-build-agents',
+      severity: 'critical',
+      source: 'agent',
+      title: 'No agent can build or review on this machine',
+      detail: sandbox.agentProblem,
+      remediation: 'Sign in to CLIs of two different families, such as Claude Code and Codex.'
     })
   }
   return alerts
@@ -200,6 +201,8 @@ export function collectAuthAlerts(params: {
   githubSafetyIssues?: GithubSafetyIssue[]
   /** Ignored unless implementation is enabled. */
   sandbox?: SandboxReadinessSection
+  /** Deprecated names found in smartflows.json. */
+  legacySandboxNames?: string[]
 }): DoctorAlert[] {
   const alerts: DoctorAlert[] = []
   const now = params.now ?? Date.now()
@@ -368,6 +371,17 @@ export function collectAuthAlerts(params: {
         remediation: 'Regenerate unit with `smartflows serve --print-systemd-unit` so Environment=PATH includes your CLI directories.'
       })
     }
+  }
+
+  if (params.legacySandboxNames?.length) {
+    alerts.push({
+      id: 'sandbox-legacy-names',
+      severity: 'info',
+      source: 'server',
+      title: 'smartflows.json uses old sandbox names',
+      detail: `${params.legacySandboxNames.join(' and ')}: \`unsafe-local\` is now called \`local\`, and \`allowUnsafeLocal\` has no effect any more.`,
+      remediation: 'Saving the settings once removes them.'
+    })
   }
 
   // 4. Implementation sandbox rules

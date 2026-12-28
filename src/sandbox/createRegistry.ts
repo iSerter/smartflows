@@ -3,13 +3,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ImplementationSandboxSchema, type ImplementationSandboxConfig } from '../schemas/config'
 import { createDockerDriver } from './drivers/docker'
+import { createLocalDriver } from './drivers/local'
 import { createTartDriver } from './drivers/tart'
 import {
   createBubblewrapDriver,
   createRelayRunnerDriver,
   SandboxUnavailableError
 } from './drivers/unavailable'
-import { createUnsafeLocalDriver } from './drivers/unsafeLocal'
 import { SandboxOwnership } from './ownership'
 import type { ProcessRunner } from './process'
 import { SandboxRegistry, type SandboxRegistryOptions } from './registry'
@@ -91,9 +91,9 @@ export function createDefaultSandboxRegistry(
         ]),
       bwrap: () => createBubblewrapDriver({ run, platform }),
       relayrunner: () => createRelayRunnerDriver({ run, platform }),
-      'unsafe-local': ({ ownership }) =>
+      local: ({ ownership }) =>
         requireBundles(
-          createUnsafeLocalDriver({
+          createLocalDriver({
             ownership,
             runnerCommand: [process.execPath, guestRunnerPath],
             run

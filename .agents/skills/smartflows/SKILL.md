@@ -1,11 +1,11 @@
 ---
 name: smartflows
-description: Orchestrate multi-agent blind planning, cross-family code/plan reviews, verified Master Plan synthesis, subtask DAG decomposition, and sandboxed implementation over subscription coding CLIs (claude, agy, codex, opencode) using SmartFlows.
+description: Orchestrate multi-agent blind planning, cross-family code/plan reviews, verified Master Plan synthesis, subtask DAG decomposition, and implementation over subscription coding CLIs (claude, agy, codex, opencode) using SmartFlows.
 ---
 
 # SmartFlows Agent Skill
 
-Use `smartflows` whenever the user asks for airtight multi-agent planning, cross-family plan reviews, Master Plan synthesis with 100% findings-ledger verification, or subtask DAG decomposition. It can also build an approved task graph in sandboxes (`implement`, experimental).
+Use `smartflows` whenever the user asks for airtight multi-agent planning, cross-family plan reviews, Master Plan synthesis with 100% findings-ledger verification, or subtask DAG decomposition. It can also build an approved task graph (`implement`, experimental).
 
 ## Core Guardrails
 
@@ -13,8 +13,8 @@ Use `smartflows` whenever the user asks for airtight multi-agent planning, cross
 2. **Never Block Foreground Shell Tool Timeouts:** Multi-agent planning and synthesis batches take several minutes. Always launch long batches with `--detach` and wait via `smartflows wait <slug> --until-pause`.
 3. **Exit Code `42` Means Human Gate Reached (Not a Crash):** `smartflows plan`, `smartflows run`, `smartflows master`, `smartflows implement`, and `smartflows wait --until-pause` exit with code `42` when cleanly paused at the **Clarify Gate**, a **CAS Conflict**, the **Planning Workbench**, a **paused implementation**, or an **invalidated plan**.
 4. **Ask Before Building:** Ask the human before you start `smartflows implement`, and before `smartflows run` on an approved and split task when implementation is enabled, because both use many agent runs. Show them the run counts that the command prints. Add `--yes` only after they agreed. `--detach` still asks: without a terminal, a large batch needs `--yes`.
-5. **Human Decisions Stay Human:** Never run `approve`, `ack-protected-paths`, `ack-baseline` or `dismiss-escalation` on your own. Show the reason and the evidence, and run the command only when the human tells you to.
-6. **Never Use `--sandbox unsafe-local` Unasked:** It runs model-written code directly on the human's machine. Do not set `allowUnsafeLocal` either.
+5. **Human Decisions Stay Human:** Never run `approve`, `allow-local`, `ack-protected-paths`, `ack-baseline` or `dismiss-escalation` on your own. Show the reason and the evidence, and run the command only when the human tells you to.
+6. **Local Builds Need the Human's Consent:** By default, `implement` runs model-written code directly on the human's machine, without a sandbox. If it pauses with `local-consent`, show the human the whole notice. Run `smartflows allow-local <slug>` only after they agreed to it for this task. Never switch from `docker`, `tart` or `auto` to `local` unasked.
 
 ## Standard Workflow Commands
 
@@ -62,10 +62,10 @@ smartflows reopen <slug>
 
 ## Implementation (Experimental)
 
-Needs `implementation.enabled: true` in `smartflows.json`, a plan that a human approved, a task graph (`split`), and a sandbox (Docker or Tart). The result is a separate branch. The human's checkout and current branch do not change, and SmartFlows never merges.
+Needs `implementation.enabled: true` in `smartflows.json`, a plan that a human approved, a task graph (`split`), and signed-in CLIs of two different families. Builds run on this machine unless `implementation.sandbox.backend` names a sandbox (`docker`, `tart` or `auto`). The result is a separate branch. The human's checkout and current branch do not change, and SmartFlows never merges.
 
 ```bash
-# 1. Check the sandbox, and build its image once if it is missing (downloads several hundred MB)
+# 1. Check the CLIs. Only for a sandbox: build its image once if it is missing (downloads several hundred MB)
 smartflows doctor
 smartflows sandbox build
 
@@ -89,6 +89,7 @@ smartflows check <slug> --subtask T03
 smartflows stop <slug>
 
 # 6. Only when the human decided so:
+smartflows allow-local <slug>                             # build this task on this machine, without a sandbox
 smartflows ack-protected-paths <slug> --subtask T03          # accept changes to protected files
 smartflows ack-baseline <slug>                            # accept checks that failed before any subtask was built
 smartflows master <slug> --from-escalation --detach       # revise a plan that turned out wrong, then approve --split again

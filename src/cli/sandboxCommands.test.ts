@@ -50,7 +50,7 @@ function harness(options: SandboxCommandOptions = {}, sandbox?: object) {
     throw new Error('Unexpected call')
   }
   const ctx: CliContext = {
-    repoRoot: () => repo, direct: () => false, createEngine: () => engine, confirm: never,
+    repoRoot: () => repo, direct: () => false, createEngine: () => engine, confirm: never, ask: never,
     spawnDetached: never, signals, pollMs: 1,
     out: (l) => out.push(l),
     warn: (l) => warn.push(l),

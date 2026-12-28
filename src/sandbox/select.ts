@@ -2,13 +2,8 @@ import type { ImplementationSandboxConfig, SandboxBackend } from '../schemas/con
 import { SandboxUnavailableError } from './drivers/unavailable'
 import type { SandboxDriverId, SandboxReadiness } from './types'
 
-export const UNSAFE_LOCAL_WARNING =
-  'UNSANDBOXED: unsafe-local runs model-written code directly on this machine as your user, ' +
-  'with full file access and no network limit. Read-only trees and resource caps are not enforced. ' +
-  'All results are marked unsandboxed.'
-
 export interface SandboxSelectionInput {
-  config: Pick<ImplementationSandboxConfig, 'backend' | 'allowUnsafeLocal'>
+  config: Pick<ImplementationSandboxConfig, 'backend'>
   /** The explicit `--sandbox` flag. Never fill this from configuration. */
   override?: SandboxBackend
   platform: NodeJS.Platform
@@ -26,8 +21,6 @@ export type SandboxSelection =
       driverId: SandboxDriverId
       readiness: SandboxReadiness
       unsandboxed: boolean
-      /** Show these for as long as the run is visible. */
-      warnings: string[]
     }
   | {
       ok: false
@@ -38,6 +31,8 @@ export type SandboxSelection =
     }
 
 const DEFAULT_REMEDIATION = 'Run `smartflows doctor` for details.'
+const LOCAL_HINT =
+  'To build on this machine without a sandbox, set `implementation.sandbox.backend` to `local`.'
 
 export function autoCandidates(platform: NodeJS.Platform): SandboxDriverId[] {
   if (platform === 'darwin') return ['tart', 'docker']
@@ -57,13 +52,7 @@ export async function selectSandbox(input: SandboxSelectionInput): Promise<Sandb
   const { config, override, platform } = input
   const requested = override ?? config.backend
 
-  if (requested === 'unsafe-local' && (override !== 'unsafe-local' || config.allowUnsafeLocal !== true)) {
-    return unavailable(
-      'The unsafe-local backend needs both opt-ins.',
-      'Set `implementation.sandbox.allowUnsafeLocal: true` and pass `--sandbox unsafe-local`, or use Docker or Tart.'
-    )
-  }
-
+  // `local` is only ever used by name. A missing sandbox must not turn into no sandbox.
   const candidates = requested === 'auto' ? autoCandidates(platform) : [requested]
   if (candidates.length === 0) {
     return unavailable(
@@ -84,14 +73,7 @@ export async function selectSandbox(input: SandboxSelectionInput): Promise<Sandb
       }
     }
     if (readiness.available) {
-      const unsandboxed = driverId === 'unsafe-local'
-      return {
-        ok: true,
-        driverId,
-        readiness,
-        unsandboxed,
-        warnings: unsandboxed ? [UNSAFE_LOCAL_WARNING] : []
-      }
+      return { ok: true, driverId, readiness, unsandboxed: driverId === 'local' }
     }
     attempts.push({ driverId, readiness })
   }
@@ -100,7 +82,10 @@ export async function selectSandbox(input: SandboxSelectionInput): Promise<Sandb
     attempts
       .map((a) => `${a.driverId}: ${a.readiness.detail ?? 'not available.'}`)
       .join(' '),
-    attempts.map((a) => a.readiness.remediation).find(Boolean) ?? DEFAULT_REMEDIATION,
+    [
+      attempts.map((a) => a.readiness.remediation).find(Boolean) ?? DEFAULT_REMEDIATION,
+      ...(requested === 'auto' ? [LOCAL_HINT] : [])
+    ].join(' '),
     attempts
   )
 }

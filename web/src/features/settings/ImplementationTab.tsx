@@ -26,9 +26,10 @@ const HINT_CLASS = 'text-[11px] text-fg-muted'
 const BUILTIN_RUBRICS = ['builtin:code-review', 'builtin:security', 'builtin:integration-review']
 
 const BACKENDS = [
-  { id: 'auto', label: 'Automatic (Tart, then Docker on macOS; Docker on Linux)' },
+  { id: 'local', label: 'This machine (no sandbox)' },
   { id: 'docker', label: 'Docker' },
   { id: 'tart', label: 'Tart (macOS only)' },
+  { id: 'auto', label: 'Automatic sandbox (Tart, then Docker on macOS; Docker on Linux)' },
   { id: 'bwrap', label: 'Bubblewrap (not available in this version)', disabled: true },
   { id: 'relayrunner', label: 'RelayRunner (not available in this version)', disabled: true }
 ]
@@ -729,108 +730,6 @@ function SlotSection({
   )
 }
 
-function UnsafeLocalControl({
-  allowed,
-  onChange
-}: {
-  allowed: boolean
-  onChange: (allowed: boolean) => void
-}) {
-  const [confirming, setConfirming] = useState(false)
-  const [understood, setUnderstood] = useState(false)
-  const switchId = useId()
-  const wasConfirming = useRef(false)
-  // The dialog has no trigger element, so it cannot return focus by itself.
-  useEffect(() => {
-    if (wasConfirming.current && !confirming) document.getElementById(switchId)?.focus()
-    wasConfirming.current = confirming
-  }, [confirming, switchId])
-  const close = () => {
-    setConfirming(false)
-    setUnderstood(false)
-  }
-  return (
-    <div
-      className={cn(
-        'space-y-2 rounded-xl border px-3 py-2.5',
-        allowed
-          ? 'border-danger-border bg-danger-bg text-danger-fg'
-          : 'border-danger-border/40 bg-canvas text-fg'
-      )}
-    >
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-1.5 font-medium">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-danger-fg" aria-hidden="true" />
-            <span>Allow running without a sandbox (unsafe-local)</span>
-          </div>
-          <p className={cn('text-[11px]', allowed ? 'text-danger-fg' : 'text-fg-muted')}>
-            Dangerous. Builder code would run directly on this machine as your user, with access to
-            all your files and no network limit.
-          </p>
-        </div>
-        <Switch
-          id={switchId}
-          checked={allowed}
-          onCheckedChange={(next) => (next ? setConfirming(true) : onChange(false))}
-          ariaLabel="Allow running without a sandbox (unsafe-local, dangerous)"
-        />
-      </div>
-      {allowed && (
-        <p className="text-[11px] font-medium">
-          Allowed for this project. A run still uses a sandbox unless it is started with{' '}
-          <code>--sandbox unsafe-local</code>. Turn this off when you no longer need it.
-        </p>
-      )}
-      <ModalDialog
-        open={confirming}
-        onOpenChange={(open) => {
-          if (!open) close()
-        }}
-        title="Allow builder code to run on this machine?"
-        description="unsafe-local is not a sandbox."
-        footer={
-          <>
-            <Button variant="secondary" onClick={close}>
-              Keep it off
-            </Button>
-            <Button
-              variant="danger"
-              disabled={!understood}
-              onClick={() => {
-                onChange(true)
-                close()
-              }}
-            >
-              Allow unsafe-local
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-4 text-sm text-fg">
-          <ul className="list-disc space-y-1.5 pl-5">
-            <li>Code written by a model runs as your user and can read, change or delete your files.</li>
-            <li>It can reach any network address. CPU and memory limits do not apply.</li>
-            <li>
-              Each run also has to ask for it with <code>--sandbox unsafe-local</code>, and its
-              results are marked as unsandboxed.
-            </li>
-          </ul>
-          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-danger-border/40 bg-danger-bg p-3 text-danger-fg">
-            <input
-              type="checkbox"
-              checked={understood}
-              onChange={(e) => setUnderstood(e.target.checked)}
-              className="mt-1"
-            />
-            <span>I understand that builder code would run on this machine without protection.</span>
-          </label>
-        </div>
-      </ModalDialog>
-    </div>
-  )
-}
-
 export function ImplementationTab({
   raw,
   effective,
@@ -1125,19 +1024,22 @@ export function ImplementationTab({
       </SlotSection>
 
       <SlotSection
-        title="Sandbox"
-        description="Where builders, checks and reviewers run, apart from your own files."
+        title="Where to build"
+        description="Builders, checks and reviewers work in separate copies of the repository, on this machine or in a sandbox."
         {...slotProps('sandbox')}
       >
         <Field
           label="Backend"
+          hint={
+            sandbox.backend === 'local'
+              ? 'Model-written code runs as your user, with access to your files and network. The host, CPU and memory limits below apply only to a sandbox.'
+              : undefined
+          }
           error={
             issue('sandbox.backend') ??
-            (sandbox.backend === 'unsafe-local'
-              ? 'unsafe-local cannot be chosen here. It works only when a run is started with --sandbox unsafe-local. Choose another backend.'
-              : knownBackend?.disabled
-                ? 'This backend is not available in this version. Choose another one.'
-                : undefined)
+            (knownBackend?.disabled
+              ? 'This backend is not available in this version. Choose another one.'
+              : undefined)
           }
         >
           {(control) => (
@@ -1221,10 +1123,6 @@ export function ImplementationTab({
             />
           </div>
         </CollapsibleSection>
-        <UnsafeLocalControl
-          allowed={sandbox.allowUnsafeLocal}
-          onChange={(v) => setSandbox('allowUnsafeLocal', v)}
-        />
       </SlotSection>
 
       <SlotSection

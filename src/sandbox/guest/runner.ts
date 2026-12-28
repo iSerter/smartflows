@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -12,6 +13,8 @@ import {
   GUEST_PROTOCOL_VERSION,
   GuestAgentResultSchema,
   GuestRequestSchema,
+  HOST_PID_ENV,
+  LOCAL_MODE_ENV,
   MAX_REQUEST_BYTES,
   encodeFrame,
   type GuestFinalFrame,
@@ -20,6 +23,7 @@ import {
 } from '../protocol'
 import {
   GuestRepositoryError,
+  NEUTRAL_GIT_ENV,
   guestGit,
   prepareGuestRepository,
   writeGuestGitConfig
@@ -54,16 +58,24 @@ class BadRequestError extends Error {}
 export function commandEnv(
   base: NodeJS.ProcessEnv,
   home: string,
-  proxyUrl: string | null
+  proxyUrl: string | null,
+  /** On a person's machine, their proxy and SSH agent keep working. */
+  local = false
 ): Record<string, string> {
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(base)) {
-    if (value === undefined) continue
+    if (value === undefined || key === LOCAL_MODE_ENV || key === HOST_PID_ENV) continue
+    if (local && /^(SSH_AUTH_SOCK|(HTTPS?|ALL|NO)_PROXY)$/i.test(key)) {
+      env[key] = value
+      continue
+    }
     if (/(_KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS)$/i.test(key)) continue
     if (/^(GIT_|CLAUDE|CODEX|SSH_|(HTTPS?|ALL|NO)_PROXY$)/i.test(key)) continue
     env[key] = value
   }
   env.HOME = home
+  // Nobody is there to answer.
+  if (local) env.GIT_TERMINAL_PROMPT = '0'
   if (proxyUrl) {
     for (const key of ['HTTPS_PROXY', 'HTTP_PROXY']) {
       env[key] = proxyUrl
@@ -90,21 +102,24 @@ export async function handleGuestRequest(input: string, deps: GuestRunnerDeps): 
   const secretFiles: string[] = []
   let final: GuestFinalFrame
   try {
-    const home = deps.env[GUEST_HOME_ENV]
+    const local = deps.env[LOCAL_MODE_ENV] === '1'
+    const home = local ? (deps.env.HOME ?? os.homedir()) : deps.env[GUEST_HOME_ENV]
     if (!home || !path.isAbsolute(home)) {
       throw new BadRequestError(`${GUEST_HOME_ENV} must name a private directory`)
     }
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 })
+    if (!local) fs.mkdirSync(home, { recursive: true, mode: 0o700 })
     const request = parseRequest(input)
 
-    writeGuestGitConfig(home)
+    if (local) refuseSandboxRequest(request)
+    else writeGuestGitConfig(home)
     if (request.proxyUrl) secretFiles.push(writePrivate(home, PROXY_FILE, `${request.proxyUrl}\n`))
-    const env = commandEnv(deps.env, home, request.proxyUrl)
+    const env = commandEnv(deps.env, home, request.proxyUrl, local)
     if (request.repository) {
       await prepareGuestRepository({
         workspace: request.workspace,
         repository: request.repository,
         env,
+        local,
         signal: deps.signal
       })
     }
@@ -115,7 +130,9 @@ export async function handleGuestRequest(input: string, deps: GuestRunnerDeps): 
     } else if (request.op === 'shell') {
       result = await runShell(request, env, deps.signal, emit)
     } else {
-      result = await runCommit(request, env, deps.signal, emit)
+      // The user's global ignore rules must not keep files out of the commit.
+      const commitEnv = local ? { ...env, ...NEUTRAL_GIT_ENV } : env
+      result = await runCommit(request, commitEnv, deps.signal, emit)
     }
     final = { t: 'result', protocol: GUEST_PROTOCOL_VERSION, result }
     encodeFrame(final)
@@ -135,6 +152,19 @@ export async function handleGuestRequest(input: string, deps: GuestRunnerDeps): 
     for (const file of secretFiles) fs.rmSync(file, { force: true })
   }
   emit(final)
+}
+
+/** Here the home and the logins are the person's own, and nothing contains the CLI. */
+function refuseSandboxRequest(request: GuestRequest): void {
+  if (request.proxyUrl) throw new BadRequestError('A local run has no proxy')
+  if (request.op !== 'agent') return
+  const { files, env } = request.credentials
+  if (files.length > 0 || Object.keys(env).length > 0) {
+    throw new BadRequestError('A local run uses the logins of this machine')
+  }
+  if (request.agent.guestIsBoundary) {
+    throw new BadRequestError('A local run cannot skip the permissions of a CLI')
+  }
 }
 
 function parseRequest(input: string): GuestRequest {
@@ -199,7 +229,11 @@ async function runAgent(
     outputMode: agent.outputMode,
     jsonSchema: agent.jsonSchema,
     allowedTools: agent.allowedTools,
-    ...(agent.mode === 'write' && agent.guestIsBoundary ? { dangerousSkipPermissions: true } : {}),
+    ...(agent.mode === 'write'
+      ? agent.guestIsBoundary
+        ? { dangerousSkipPermissions: true }
+        : { allowCommands: true, ignoreUserMcp: true }
+      : {}),
     signal: deps.signal,
     onEvent
   }
@@ -312,6 +346,13 @@ async function main(): Promise<void> {
   const abort = new AbortController()
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     process.on(signal, () => abort.abort())
+  }
+  const hostPid = Number(process.env[HOST_PID_ENV])
+  if (hostPid > 0) {
+    // SmartFlows was killed. On this machine no container ends together with it.
+    setInterval(() => {
+      if (process.ppid !== hostPid) abort.abort()
+    }, 1000).unref()
   }
   // The host went away; nobody is left to read the answer.
   process.stdout.on('error', () => abort.abort())

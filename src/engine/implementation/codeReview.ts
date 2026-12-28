@@ -362,7 +362,7 @@ export function renderCodeReviewMarkdown(record: CodeReviewRecord): string {
     `- **Tree:** ${code(record.treeSha)}`
   ]
   if (record.sameFamilyWarning) lines.push('- **Warning:** the reviewer shares a model family with an author.')
-  if (record.unsandboxed) lines.push('- **Warning:** this review ran without a sandbox.')
+  if (record.unsandboxed) lines.push('- This review ran on the machine itself, without a sandbox.')
   if (record.reviewerVerdict && !record.approved) {
     lines.push('- **Note:** the reviewer approved, but blocking findings are open.')
   }
@@ -870,7 +870,7 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
       if (result.timedOut || attempt.outOfMemory) {
         const limit = result.timedOut
           ? `exceeded ${Math.round(timeoutMs / 1000)}s`
-          : 'exceeded the sandbox memory limit'
+          : 'exceeded the memory limit'
         return failure('resource-limit', `Reviewer '${agentId}' ${limit}.`)
       }
       if (result.error) {

@@ -24,7 +24,7 @@ function isExpiringSoon(iso: string | undefined): boolean {
   return Number.isFinite(ms) && ms - Date.now() < 7 * 24 * 3600 * 1000
 }
 
-type BackendId = 'docker' | 'tart' | 'fake' | 'unsafe-local' | 'bwrap' | 'relayrunner'
+type BackendId = 'docker' | 'tart' | 'fake' | 'local' | 'bwrap' | 'relayrunner'
 
 /**
  * Same shape as `SandboxDoctorSection` in `src/engine/configLoader.ts`, which cannot be
@@ -36,6 +36,8 @@ export interface SandboxReport {
   selected: BackendId | null
   detail?: string
   remediation?: string
+  /** Local builds only: why no builder or reviewer is available. */
+  agentProblem?: string
   tried: BackendId[]
   backends: Array<{
     driverId: BackendId
@@ -65,7 +67,7 @@ const BACKEND_LABELS: Record<BackendId, string> = {
   docker: 'Docker',
   tart: 'Tart',
   fake: 'Fake (tests only)',
-  'unsafe-local': 'unsafe-local (no sandbox)',
+  local: 'This machine (no sandbox)',
   bwrap: 'Bubblewrap',
   relayrunner: 'RelayRunner'
 }
@@ -121,11 +123,6 @@ function backendStatus(
 ): { label: string; tone: SemanticTone } {
   if (backend.status === 'skipped') return { label: 'Unknown: not checked', tone: 'neutral' }
   if (backend.status === 'timed-out') return { label: 'Unknown: check timed out', tone: 'neutral' }
-  if (backend.driverId === 'unsafe-local') {
-    return backend.status === 'ready'
-      ? { label: 'Allowed: no protection', tone: 'danger' }
-      : { label: 'Turned off', tone: 'neutral' }
-  }
   if (backend.status === 'ready') return { label: 'Ready', tone: 'success' }
   if (backend.driverId === 'bwrap' || backend.driverId === 'relayrunner') {
     return { label: 'Not available in this version', tone: 'neutral' }
@@ -141,7 +138,7 @@ function sandboxSummary(s: SandboxReport): { label: string; tone: SemanticTone; 
     return {
       label: 'Implementation is off',
       tone: 'neutral',
-      text: 'You need a sandbox only if you turn on implementation, so nothing here needs fixing now.'
+      text: 'Nothing here needs fixing until you turn on implementation.'
     }
   }
   const unknown = s.tried
@@ -151,11 +148,20 @@ function sandboxSummary(s: SandboxReport): { label: string; tone: SemanticTone; 
       )
     )
     .map((id) => BACKEND_LABELS[id])
+  if (s.selected === 'local') {
+    return s.agentProblem
+      ? { label: 'No agent available', tone: 'attention', text: s.agentProblem }
+      : {
+          label: 'Builds on this machine',
+          tone: 'success',
+          text: 'A run uses the installed CLIs and their logins directly, without a sandbox.'
+        }
+  }
   if (s.selected) {
     const name = BACKEND_LABELS[s.selected]
     return {
       label: `Would use ${name}`,
-      tone: s.selected === 'unsafe-local' ? 'danger' : 'success',
+      tone: 'success',
       text:
         unknown.length > 0
           ? `A run would use ${name} now. The state of ${unknown.join(' and ')} is unknown, and a run may prefer it.`
@@ -196,10 +202,10 @@ export function SandboxSection({ sandbox }: { sandbox: SandboxReport | undefined
   if (!sandbox) {
     return (
       <section
-        aria-label="Implementation sandbox"
+        aria-label="Implementation environment"
         className="rounded-2xl border border-hairline bg-surface p-4 space-y-1 text-xs"
       >
-        <h3 className="text-sm font-semibold text-fg">Implementation sandbox</h3>
+        <h3 className="text-sm font-semibold text-fg">Implementation environment</h3>
         <p className="text-fg-secondary">
           This report has no sandbox information, because an older version of SmartFlows made it.
           Restart the SmartFlows server, then select Re-probe.
@@ -215,14 +221,14 @@ export function SandboxSection({ sandbox }: { sandbox: SandboxReport | undefined
   )
   return (
     <section
-      aria-label="Implementation sandbox"
+      aria-label="Implementation environment"
       className="rounded-2xl border border-hairline bg-surface p-4 space-y-4 text-xs"
     >
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold text-fg">
             <Box className="h-4 w-4 text-fg-muted" aria-hidden="true" />
-            <span>Implementation sandbox</span>
+            <span>Implementation environment</span>
             <StatusPill label="Experimental" tone="attention" />
           </h3>
           <StatusPill label={summary.label} tone={summary.tone} />
@@ -274,9 +280,6 @@ export function SandboxSection({ sandbox }: { sandbox: SandboxReport | undefined
                 {b.remediation && (usable || isProblem) && (
                   <Fix label={isProblem ? 'Fix' : 'To use it'} text={b.remediation} />
                 )}
-                {b.driverId === 'unsafe-local' && b.status === 'ready' && (
-                  <Fix text="Turn off unsafe-local in the Implementation settings." />
-                )}
               </li>
             )
           })}
@@ -287,7 +290,9 @@ export function SandboxSection({ sandbox }: { sandbox: SandboxReport | undefined
         <h4 className="font-semibold text-fg">Logins for building</h4>
         {sandbox.logins.length === 0 ? (
           <p className="text-fg-secondary">
-            {sandbox.enabled
+            {sandbox.configuredBackend === 'local'
+              ? 'Builds use the logins shown under the agents.'
+              : sandbox.enabled
               ? 'No agents are configured.'
               : 'Not checked while implementation is off.'}
           </p>

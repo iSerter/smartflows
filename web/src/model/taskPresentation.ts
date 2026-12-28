@@ -283,6 +283,13 @@ export const PAUSE_REASON_PRESENTATION: Record<PauseReasonWire, PauseReasonPrese
     ctaLabel: 'Open Doctor',
     action: 'open-doctor'
   },
+  'local-consent': {
+    label: 'Needs your confirmation',
+    title: 'Building on this machine needs your confirmation',
+    guidance: 'Read the notice and confirm it, or choose a sandbox in the settings.',
+    ctaLabel: 'Review and confirm',
+    action: 'resume-implementation'
+  },
   'agent-unavailable': {
     label: 'No agent available',
     title: 'No suitable builder or reviewer is available',
@@ -293,7 +300,7 @@ export const PAUSE_REASON_PRESENTATION: Record<PauseReasonWire, PauseReasonPrese
   'resource-limit': {
     label: 'Hit a time or memory limit',
     title: 'A command ran out of time or memory',
-    guidance: 'Raise the sandbox limits in the settings or make the command lighter, then retry.',
+    guidance: 'Raise the limits in the settings or make the command lighter, then retry.',
     ctaLabel: 'See what ran out',
     action: 'resolve-implementation'
   },
@@ -473,7 +480,7 @@ export function deriveNextAction(
     const impl = state.implementation
     return {
       action: 'watch-live',
-      title: 'Building in the sandbox',
+      title: 'Building the subtasks',
       ctaLabel: 'Watch live',
       reason:
         impl && impl.subtasks.length > 0
@@ -588,7 +595,7 @@ export function deriveNextAction(
           ctaLabel: started ? 'Resume build' : 'Start build',
           reason: started
             ? 'Landed work is kept. The build continues with the remaining subtasks.'
-            : 'Agents build each subtask in a sandbox, wave by wave, and land it on a separate branch after checks and review.',
+            : 'Agents build each subtask in its own copy of the repository, wave by wave, and land it on a separate branch after checks and review.',
           tone: 'attention',
           secondaryChips
         }

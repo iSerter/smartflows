@@ -86,7 +86,7 @@ smartflows/
 │   │   ├── configLoader.ts            # Config persistence, `doctor` health, batch cost preview
 │   │   ├── workflows.ts               # SmartFlowsEngine orchestrating all task lifecycle commands
 │   │   └── implementation/            # Phase 3: git plumbing, gates, landing, scheduler, records
-│   ├── sandbox/                       # Docker and Tart drivers, egress proxy, logins, guest runner
+│   ├── sandbox/                       # Local, Docker and Tart drivers, egress proxy, logins, guest runner
 │   ├── cli/
 │   │   ├── bin.ts                     # Commander CLI, --detach worker spawn, exit-42 gates, trigger
 │   │   ├── implementCommands.ts       # implement, check, stop and the human decisions
@@ -241,7 +241,7 @@ sequenceDiagram
 
 The workflow is in the [Implementation Factory](./implementation-factory.md) guide, and the trust model in [Sandboxing](./sandboxing.md). These rules hold everywhere:
 
-1. **The host never runs builder code.** Builders, setup, checks, repository hooks and reviews run in sandboxes. On the host, SmartFlows only handles git objects, with hooks, filters and attributes of the built tree switched off (`gitPlumbing.ts`).
+1. **Builder code runs only through a driver.** Builders, setup, checks, repository hooks and reviews run through `sandbox/registry.ts`: with the default backend `local` directly on this machine, after a recorded human consent, otherwise in a sandbox. SmartFlows itself only handles git objects, with hooks, filters and attributes of the built tree switched off (`gitPlumbing.ts`).
 2. **State is computed, not stored.** Write-once JSON records and git facts go into the pure function `evaluateImplementationState`. A crash leaves nothing to repair by hand.
 3. **Every gate is tied to a tree SHA.** A pass is never carried over to different code. A review survives a rebase only if the patch is the same.
 4. **Landed subtasks are frozen.** `amendSplit.ts` puts them back unchanged when a plan is split again.
@@ -254,7 +254,8 @@ The workflow is in the [Implementation Factory](./implementation-factory.md) gui
 | `subtaskRunner.ts` | One subtask: build, audit, hooks, checks, review, repair |
 | `builder.ts`, `codeReview.ts`, `checks.ts`, `setup.ts`, `hooks.ts` | The single phases |
 | `landing.ts`, `integrationBranch.ts` | Rebase, commit, compare-and-swap, crash recovery |
-| `records.ts`, `state.ts` | Records and the state computed from them |
+| `localConsent.ts` | Whether a human agreed to build on this machine. Stored in `~/.smartflows/local-mode/`, never in the repository |
+| `records.ts`, `state.ts` | Records and the state computed from them. A check counts only in the environment it ran in |
 | `sandbox/registry.ts`, `sandbox/drivers/` | Sandbox sessions, ownership and cleanup |
 | `sandbox/authBridge.ts`, `sandbox/egressProxy.ts` | Logins and allowed hosts |
 

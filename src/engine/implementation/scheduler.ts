@@ -153,6 +153,7 @@ const REASON_ORDER: StopReason['reason'][] = [
   'approval-changed',
   'branch-diverged',
   'sandbox-unavailable',
+  'local-consent',
   'baseline-red',
   'protected-path',
   'hook-blocked',

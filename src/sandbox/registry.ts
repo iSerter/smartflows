@@ -105,7 +105,7 @@ class Limiter {
   }
 }
 
-function validateSpec(spec: SandboxSpec): void {
+function validateSpec(spec: SandboxSpec, driverId: SandboxDriverId): void {
   assertSessionId(spec.sessionId)
   const fail = (message: string): never => {
     throw new Error(`Invalid sandbox spec: ${message}`)
@@ -122,8 +122,12 @@ function validateSpec(spec: SandboxSpec): void {
   if (spec.network.kind === 'allowlist' && spec.network.hosts.length === 0) {
     fail('an allowlist network needs at least one host')
   }
-  if (spec.phase === 'checks' && spec.network.kind !== 'none') {
-    fail('the checks phase never gets a network')
+  // Nothing limits the network of this machine, so a spec must not claim that it does.
+  if ((spec.network.kind === 'host') !== (driverId === 'local')) {
+    fail(`the '${driverId}' backend cannot have the network '${spec.network.kind}'`)
+  }
+  if (spec.phase === 'checks' && driverId !== 'local' && spec.network.kind !== 'none') {
+    fail('the checks phase of a sandbox never gets a network')
   }
   if (spec.phase === 'review' && spec.treeAccess !== 'read-only') {
     fail('the review phase needs a read-only tree')
@@ -160,7 +164,7 @@ class ManagedSession implements SandboxSession {
     this.id = spec.sessionId
     this.driverId = inner.driverId
     this.imageDigest = inner.imageDigest
-    this.unsandboxed = inner.unsandboxed || inner.driverId === 'unsafe-local'
+    this.unsandboxed = inner.unsandboxed || inner.driverId === 'local'
     this.workspacePath = inner.workspacePath
     this.runnerCommand = inner.runnerCommand
     this.proxyUrl = inner.proxyUrl
@@ -252,8 +256,8 @@ export class SandboxRegistry {
   private readonly platform: NodeJS.Platform
   private readonly isOwnerAlive: OwnerCheck
   private readonly onTeardownError: (err: SandboxTeardownError) => void
-  /** Selections that passed both opt-ins, so a hand-made object cannot skip them. */
-  private readonly unsafeSelections = new WeakSet<SandboxSelection>()
+  /** Selections made by `select()`, so a hand-made object cannot leave the sandbox. */
+  private readonly localSelections = new WeakSet<SandboxSelection>()
   private readonly sessions = new Set<ManagedSession>()
   private readonly opening = new Set<Promise<unknown>>()
   private readonly shutdown = new AbortController()
@@ -292,7 +296,7 @@ export class SandboxRegistry {
   }
 
   async select(input: {
-    config: Pick<ImplementationSandboxConfig, 'backend' | 'allowUnsafeLocal'>
+    config: Pick<ImplementationSandboxConfig, 'backend'>
     override?: SandboxBackend
   }): Promise<SandboxSelection> {
     const selection = await selectSandbox({
@@ -300,7 +304,7 @@ export class SandboxRegistry {
       platform: this.platform,
       probe: (id) => this.probe(id)
     })
-    if (selection.ok && selection.driverId === 'unsafe-local') this.unsafeSelections.add(selection)
+    if (selection.ok && selection.driverId === 'local') this.localSelections.add(selection)
     return selection
   }
 
@@ -356,9 +360,9 @@ export class SandboxRegistry {
     opts: OpenSandboxOptions
   ): Promise<SandboxSession> {
     const { driverId } = requireSandbox(selection)
-    if (driverId === 'unsafe-local' && !this.unsafeSelections.has(selection)) {
+    if (driverId === 'local' && !this.localSelections.has(selection)) {
       throw new SandboxUnavailableError(
-        'The unsafe-local backend was not selected through its two opt-ins.',
+        'Building on this machine was not selected.',
         'Select it with SandboxRegistry.select().'
       )
     }
@@ -369,7 +373,7 @@ export class SandboxRegistry {
         'Run `smartflows doctor` for details.'
       )
     }
-    validateSpec(spec)
+    validateSpec(spec, driverId)
 
     const signal = opts.signal
       ? AbortSignal.any([opts.signal, this.shutdown.signal])

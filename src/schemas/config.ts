@@ -52,15 +52,19 @@ export const ReviewPassConfigSchema = z.object({
 export type ReviewPassConfig = z.infer<typeof ReviewPassConfigSchema>
 
 /** Forward-ordered implementation factory slots (Phase 3). */
-export const SandboxBackendSchema = z.enum([
+export const SANDBOX_BACKENDS = [
+  'local',
   'auto',
-  'tart',
   'docker',
+  'tart',
   'bwrap',
   'relayrunner',
-  'fake',
-  'unsafe-local'
-])
+  'fake'
+] as const
+/** `unsafe-local` is the former name of `local` and stays valid in existing files. */
+export const SandboxBackendSchema = z
+  .enum([...SANDBOX_BACKENDS, 'unsafe-local'])
+  .transform((backend) => (backend === 'unsafe-local' ? 'local' : backend))
 export type SandboxBackend = z.infer<typeof SandboxBackendSchema>
 
 export const ImplementationBuilderSchema = z.object({
@@ -82,7 +86,7 @@ export const ImplementationSetupSchema = z.object({
 export type ImplementationSetupConfig = z.infer<typeof ImplementationSetupSchema>
 
 export const ImplementationSandboxSchema = z.object({
-  backend: SandboxBackendSchema.default('auto'),
+  backend: SandboxBackendSchema.default('local'),
   image: z.string().min(1).nullable().default(null),
   maxConcurrent: z.number().int().min(1).default(2),
   cpus: z.number().int().min(1).default(4),
@@ -90,7 +94,11 @@ export const ImplementationSandboxSchema = z.object({
   checkTimeoutMinutes: z.number().min(0.1).default(20),
   setupAllowedHosts: z.array(z.string().min(1)).default(['registry.npmjs.org']),
   hookAllowedHosts: z.array(z.string().min(1)).default([]),
-  allowUnsafeLocal: z.boolean().default(false)
+  /** Deprecated and without effect. Still accepted, so that existing files stay valid. */
+  allowUnsafeLocal: z
+    .boolean()
+    .optional()
+    .transform(() => undefined)
 }).strict()
 export type ImplementationSandboxConfig = z.infer<typeof ImplementationSandboxSchema>
 

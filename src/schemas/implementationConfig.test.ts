@@ -108,15 +108,14 @@ describe('implementation config', () => {
       codeReviewPasses: [],
       integrationReviewPasses: [],
       sandbox: {
-        backend: 'auto',
+        backend: 'local',
         image: null,
         maxConcurrent: 2,
         cpus: 4,
         memoryMb: 8192,
         checkTimeoutMinutes: 20,
         setupAllowedHosts: ['registry.npmjs.org'],
-        hookAllowedHosts: [],
-        allowUnsafeLocal: false
+        hookAllowedHosts: []
       },
       integration: {
         branchPrefix: 'smartflows/',

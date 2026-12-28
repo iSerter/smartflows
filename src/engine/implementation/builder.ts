@@ -27,6 +27,7 @@ import type { SmartFlowsLiveEvent } from '../workflows'
 import { captureTree, checkoutTreeInto, createOwnedDir, exportGuestBase, removeTree } from './buildTrees'
 import { writeBuildWithCheckpoint } from './candidates'
 import {
+  AGENT_SETTINGS_GLOBS,
   PROTECTED_PATH_GLOBS,
   type BuildRequest,
   type BuilderInvoker,
@@ -34,6 +35,7 @@ import {
   type GateFailure,
   type PhaseSessionOpener
 } from './contracts'
+import { matchPathGlob } from './diffAudit'
 import type { HardenedGit } from './gitPlumbing'
 import {
   CONTEXT_FILES,
@@ -317,6 +319,7 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
         // prompt after opening, and refuses the empty one if that order ever changes.
         cliRequest.prompt = buildBuilderPrompt({
           cause: params.cause,
+          unsandboxed: session.unsandboxed,
           item,
           context: {
             dir: session.mountPath(CONTEXT_MOUNT),
@@ -514,6 +517,28 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
     }
   }
 
+  /**
+   * An earlier attempt may have written settings that loosen the permissions of the next CLI.
+   * In a sandbox that changes nothing, but here those permissions are all there is.
+   */
+  const restoreAgentSettings = async (req: BuildRequest): Promise<BuildRequest> => {
+    const { item, startTreeSha, baseTreeSha } = req
+    if (startTreeSha === baseTreeSha) return req
+    const accepted = new Set(
+      loadImplementationRecords(taskDir).decision.flatMap((d) =>
+        d.kind === 'ack-protected-paths' && d.subtaskId === item.scopeId ? d.paths : []
+      )
+    )
+    const restored = await git.restorePaths(
+      startTreeSha,
+      baseTreeSha,
+      (p) => AGENT_SETTINGS_GLOBS.some((glob) => matchPathGlob(glob, p)) && !accepted.has(p)
+    )
+    if (restored === startTreeSha) return req
+    const note = 'Changes to agent settings of an earlier attempt were undone. Do not make them again.'
+    return { ...req, startTreeSha: restored, feedback: [req.feedback, note].filter(Boolean).join('\n\n') }
+  }
+
   const buildWithFallback = async (
     req: BuildRequest,
     cause: AgentBuildCause
@@ -566,7 +591,10 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
       }
       if (signal.aborted) return stopped()
       try {
-        return await buildWithFallback(req, cause)
+        return await buildWithFallback(
+          req.ctx.unsandboxed ? await restoreAgentSettings(req) : req,
+          cause
+        )
       } catch (err) {
         // Aborting makes git, setup and sandbox calls fail in many ways. None is a defect.
         if (signal.aborted) return stopped()

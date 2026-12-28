@@ -99,18 +99,22 @@ async function confirmBatchIfRequired(
     )
   }
 
+  const agreed = await askYesNo(
+    `Planned runs (${preview.totalPlannedRuns}) exceed threshold (${preview.confirmThreshold}). Proceed?`
+  )
+  if (!agreed) throw new Error('Aborted by user.')
+}
+
+/** Null without a terminal. Ctrl-C and Ctrl-D end the command. */
+async function askYesNo(question: string): Promise<boolean | null> {
+  if (!process.stdin.isTTY) return null
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr })
   // Ctrl-C or Ctrl-D closes the prompt. Without this the process would end with exit code 0.
   const closed = new AbortController()
   rl.once('close', () => closed.abort())
   try {
-    const ans = await rl.question(
-      `Planned runs (${preview.totalPlannedRuns}) exceed threshold (${preview.confirmThreshold}). Proceed? [y/N] `,
-      { signal: closed.signal }
-    )
-    if (!/^y(?:es)?$/i.test(ans.trim())) {
-      throw new Error('Aborted by user.')
-    }
+    const answer = await rl.question(`${question} [y/N] `, { signal: closed.signal })
+    return /^y(?:es)?$/i.test(answer.trim())
   } catch (err) {
     throw closed.signal.aborted ? new Error('Aborted by user.') : err
   } finally {
@@ -181,6 +185,7 @@ export async function runCli(argv = process.argv): Promise<void> {
     .option('--direct', 'Run directly in this process without delegating to smartflows serve', false)
   const ctx = createCliContext(program, {
     confirm: confirmBatchIfRequired,
+    ask: askYesNo,
     spawnDetached,
     onEvent: printLiveEvent
   })

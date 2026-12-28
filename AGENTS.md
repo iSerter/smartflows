@@ -1,6 +1,6 @@
 # AGENTS.md
 
-SmartFlows (`@iserter/smartflows`) orchestrates coding-agent CLIs for planning, cross-reviews, a verified master plan and sandboxed implementation. TypeScript, ESM, Node >= 22, pnpm.
+SmartFlows (`@iserter/smartflows`) orchestrates coding-agent CLIs for planning, cross-reviews, a verified master plan and its implementation, on this machine or in a sandbox. TypeScript, ESM, Node >= 22, pnpm.
 
 ## Commands
 
@@ -16,13 +16,13 @@ pnpm dev:web                        # Vite dev server, proxies /api to 127.0.0.1
 
 - There is no CI and no linter. Run `pnpm typecheck && pnpm test` before you call work done, and `pnpm test:browser` too if you changed `web/` or `src/server/`.
 - If tests time out on a busy machine: `pnpm test --maxWorkers=4 --minWorkers=1`.
-- `pnpm smoke:m0` and `pnpm smoke:sandbox` use the real CLIs or sandboxes on this machine. Run them only when asked.
+- `pnpm smoke:m0`, `pnpm smoke:local` and `pnpm smoke:sandbox` use the real CLIs or sandboxes on this machine. Run them only when asked.
 
 ## Layout
 
 - `src/schemas/`: Zod schemas for config and artifacts, and the wire types shared with the browser
 - `src/engine/`: deterministic engine. `workflows.ts` holds `SmartFlowsEngine`; `implementation/` is the experimental build factory
-- `src/sandbox/`: Docker and Tart drivers, egress proxy, guest runner
+- `src/sandbox/`: local, Docker and Tart drivers, egress proxy, guest runner
 - `src/server/`: Hono API, SSE and security. `src/cli/`: Commander CLI. `src/github/`: opt-in automation
 - `web/src/`: React 19 and Tailwind v4 UI. `web/e2e/`: browser tests
 
@@ -34,7 +34,7 @@ Running the CLIs themselves (flags, env allowlist, queue) is the job of the sepa
 - **Planning and reviews are read-only.** Only the engine writes to `tasks/<slug>/`.
 - **State is computed, not stored.** `evaluateTaskState` and `evaluateImplementationState` derive it from artifacts, records and git. Don't add a "current step" field.
 - **Never overwrite human edits.** Writes to the master plan use compare-and-swap; a conflict becomes a staged candidate.
-- **The host never runs builder code.** Builds, setup, checks and repository hooks run in sandboxes.
+- **Builder code runs only through a driver.** Builds, setup, checks and repository hooks go through `src/sandbox/`, also with the default backend `local`, which has no sandbox. `local` is used only when it is configured or requested, never as a fallback, and needs a recorded human consent. An agent or `--yes` must not give it.
 - **Lock order:** landing lock first, then `task.lock`. Hold `task.lock` for milliseconds only.
 - **SSE events carry no page state.** They say what to load again. Only `web/src/state/sync.ts` decides on refetches, and start and undo buttons go through the guard in `web/src/state/actions.ts`.
 

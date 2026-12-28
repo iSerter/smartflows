@@ -136,6 +136,8 @@ export interface BatchCostPreviewDto {
   totalPlannedRuns: number
   /** Best and worst case, sent for `implement`. */
   minRuns?: number
+  /** What the human still has to agree to before a build on this machine. */
+  localConsent?: { text: string; recordable: boolean }
   maxRuns?: number
   requiresConfirmation: boolean
   confirmThreshold: number

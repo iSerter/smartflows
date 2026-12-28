@@ -315,7 +315,7 @@ describe('taskPresentation & deriveNextAction', () => {
     for (const badge of ['IMPLEMENTING', 'RUNNING'] as const) {
       const next = deriveNextAction(makeState({ badge, inFlightRuns }))
       expect(next.action).toBe('watch-live')
-      expect(next.title).toBe('Building in the sandbox')
+      expect(next.title).toBe('Building the subtasks')
     }
     expect(
       deriveNextAction(
@@ -346,7 +346,7 @@ describe('taskPresentation & deriveNextAction', () => {
 
   it('gives every pause reason its own title and one action', () => {
     const reasons = Object.keys(PAUSE_REASON_PRESENTATION) as PauseReasonWire[]
-    expect(reasons).toHaveLength(16)
+    expect(reasons).toHaveLength(17)
     const titles = reasons.map((reason) => {
       const next = deriveNextAction(
         makeState({
@@ -362,7 +362,7 @@ describe('taskPresentation & deriveNextAction', () => {
       expect(PAUSE_REASON_PRESENTATION[reason].label).not.toBe(reason)
       return next.title
     })
-    expect(new Set(titles).size).toBe(16)
+    expect(new Set(titles).size).toBe(17)
     expect(deriveNextAction(makeState({ badge: 'IMPLEMENTATION_PAUSED' })).action).toBe(
       'resolve-implementation'
     )

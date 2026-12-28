@@ -37,6 +37,7 @@ import { toIssues } from '../schemas/zodIssues'
 import { collectAuthAlerts, requiredAgentIds } from './alerts'
 import { checkCodexAuthFilePerms, probeHeadless, type HeadlessProbeResult } from './headless'
 import { checkGitVersion, type GitVersionCheck } from './implementation/gitPlumbing'
+import { findMissingAgent } from './implementation/preflight'
 import { listDependencyCaches } from './implementation/setup'
 import {
   AgentUnavailableError,
@@ -79,6 +80,8 @@ export function loadProjectConfig(repoRoot: string): {
   effective: EffectiveSmartFlowsConfig
   githubRawEnabled: boolean
   githubSafetyIssues: GithubSafetyIssue[]
+  /** Deprecated sandbox names in the file, for a hint in Doctor. */
+  legacySandboxNames: string[]
 } {
   const configPath = path.join(repoRoot, CONFIG_FILENAME)
   if (!fs.existsSync(configPath)) {
@@ -89,7 +92,8 @@ export function loadProjectConfig(repoRoot: string): {
       raw,
       effective: withReadableIssues(() => resolveEffectiveConfig(raw)),
       githubRawEnabled: false,
-      githubSafetyIssues: []
+      githubSafetyIssues: [],
+      legacySandboxNames: []
     }
   }
 
@@ -107,8 +111,18 @@ export function loadProjectConfig(repoRoot: string): {
     raw,
     effective,
     githubRawEnabled,
-    githubSafetyIssues: safety.ok ? [] : safety.issues
+    githubSafetyIssues: safety.ok ? [] : safety.issues,
+    legacySandboxNames: findLegacySandboxNames(parsedJson)
   }
+}
+
+/** Reads the file as written, because parsing already replaces these names. */
+function findLegacySandboxNames(parsedJson: any): string[] {
+  const sandbox = parsedJson?.implementation?.sandbox
+  return [
+    ...(sandbox?.backend === 'unsafe-local' ? ['`backend: "unsafe-local"`'] : []),
+    ...(sandbox?.allowUnsafeLocal !== undefined ? ['`allowUnsafeLocal`'] : [])
+  ]
 }
 
 export function saveProjectConfig(
@@ -198,8 +212,10 @@ export interface SandboxReadinessSection {
   tried: SandboxDriverId[]
   backends: SandboxBackendDoctorEntry[]
   git: GitVersionCheck
-  /** Empty while implementation is disabled, because then no login file is read. */
+  /** Logins copied into a sandbox. Empty for local builds and while implementation is disabled. */
   logins: BuilderLoginDoctorEntry[]
+  /** Local builds only: why no builder or reviewer is available. */
+  agentProblem?: string
 }
 
 export interface SandboxDoctorSection extends SandboxReadinessSection {
@@ -381,7 +397,7 @@ export interface SandboxProbeOptions {
 async function probeBackend(
   registry: SandboxRegistry,
   driverId: SandboxDriverId,
-  opts: { allowUnsafeLocal: boolean; skipTart: string | null; timeoutMs?: number }
+  opts: { skipTart: string | null; timeoutMs?: number }
 ): Promise<SandboxBackendDoctorEntry> {
   const unknown = (status: 'skipped' | 'timed-out', detail: string): SandboxBackendDoctorEntry => ({
     driverId,
@@ -391,12 +407,6 @@ async function probeBackend(
     detail
   })
   if (driverId === 'tart' && opts.skipTart) return unknown('skipped', opts.skipTart)
-  if (driverId === 'unsafe-local' && !opts.allowUnsafeLocal) {
-    return {
-      ...unknown('skipped', 'Turned off. It would run builder code directly on this machine.'),
-      status: 'unavailable'
-    }
-  }
   const timeoutMs =
     opts.timeoutMs ?? (driverId === 'tart' ? TART_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS)
   return withDeadline(
@@ -451,10 +461,16 @@ async function probeBuilderLogins(
 async function collectSandboxReadiness(
   config: EffectiveSmartFlowsConfig,
   registry: SandboxRegistry,
-  opts: SandboxProbeOptions & { readOnly: boolean }
+  opts: SandboxProbeOptions & {
+    readOnly: boolean
+    providers: Record<CliProviderId, DetectionResult>
+  }
 ): Promise<SandboxReadinessSection> {
-  const { enabled, sandbox } = config.implementation
-  const skipTart = opts.readOnly
+  const { enabled, sandbox, builder } = config.implementation
+  const local = sandbox.backend === 'local'
+  const skipTart = local
+    ? 'Not checked, because this project builds without a sandbox.'
+    : opts.readOnly
     ? 'Not checked here, because the check boots a VM. Run `smartflows doctor`.'
     : enabled
       ? null
@@ -463,14 +479,15 @@ async function collectSandboxReadiness(
     Promise.all(
       registry.driverIds.map((id) =>
         probeBackend(registry, id, {
-          allowUnsafeLocal: sandbox.allowUnsafeLocal,
           skipTart,
           timeoutMs: opts.sandboxProbeTimeoutMs
         })
       )
     ),
     (opts.gitVersionProbe ?? checkGitVersion)(),
-    enabled ? probeBuilderLogins(config, opts.credentialBridge ?? createCredentialBridge()) : []
+    enabled && !local
+      ? probeBuilderLogins(config, opts.credentialBridge ?? createCredentialBridge())
+      : []
   ])
 
   const tried: SandboxDriverId[] = []
@@ -488,8 +505,18 @@ async function collectSandboxReadiness(
       )
     }
   })
+  const agentProblem =
+    enabled && local
+      ? findMissingAgent(
+          config,
+          [builder.agent, ...Object.values(builder.perWave), ...Object.values(builder.perSubtask)],
+          opts.providers,
+          opts.providers
+        )
+      : null
   return {
     enabled,
+    ...(agentProblem ? { agentProblem } : {}),
     configuredBackend: sandbox.backend,
     selected: selection.ok ? selection.driverId : null,
     ...(selection.ok ? {} : { detail: selection.detail, remediation: selection.remediation }),
@@ -605,7 +632,7 @@ export async function collectAlertsForProject(params: SandboxProbeOptions & {
             config: config.implementation.sandbox,
             homeDir: params.homeDir
           }),
-        { ...params, readOnly: true }
+        { ...params, providers, readOnly: true }
       )
     : undefined
 
@@ -620,7 +647,8 @@ export async function collectAlertsForProject(params: SandboxProbeOptions & {
     now: params.now,
     codexAuthPerms: checkCodexAuthFilePerms(),
     githubRawEnabled: loaded.githubRawEnabled,
-    githubSafetyIssues: loaded.githubSafetyIssues
+    githubSafetyIssues: loaded.githubSafetyIssues,
+    legacySandboxNames: loaded.legacySandboxNames
   })
 }
 
@@ -702,7 +730,7 @@ export async function runDoctor(params: SandboxProbeOptions & {
       homeDir: params.homeDir
     })
   const [readiness, reapReport, disk] = await Promise.all([
-    collectSandboxReadiness(config, sandboxRegistry, { ...params, readOnly: false }),
+    collectSandboxReadiness(config, sandboxRegistry, { ...params, providers, readOnly: false }),
     reapSandboxes(sandboxRegistry),
     measureSandboxDisk(params)
   ])
@@ -719,7 +747,8 @@ export async function runDoctor(params: SandboxProbeOptions & {
     hostname,
     codexAuthPerms: checkCodexAuthFilePerms(),
     githubRawEnabled: loaded.githubRawEnabled,
-    githubSafetyIssues: loaded.githubSafetyIssues
+    githubSafetyIssues: loaded.githubSafetyIssues,
+    legacySandboxNames: loaded.legacySandboxNames
   })
 
   for (const a of alerts) {
@@ -776,8 +805,10 @@ export interface BatchCostPreview {
 
 /** Providers that a sandbox can never run in a phase, whatever this machine has installed. */
 function sandboxDetections(
-  phase: 'build' | 'review'
+  phase: 'build' | 'review',
+  backend: SandboxBackend
 ): Partial<Record<CliProviderId, DetectionResult>> {
+  if (backend === 'local') return {}
   const missing: DetectionResult = { installed: true, authStatus: 'missing' }
   return {
     ...(allowedHosts('antigravity', '').length === 0 ? { antigravity: missing } : {}),
@@ -793,6 +824,8 @@ interface ImplementPreviewInput {
   wave?: number
   subtaskId?: string
   builder?: string
+  /** Backend that overrides the configured one. */
+  sandbox?: SandboxBackend
 }
 
 /** Counts runs in the order of the pipeline: subtasks, then the gate of each finished wave. */
@@ -803,6 +836,8 @@ function previewImplement(
 ): { minRuns: number; maxRuns: number } {
   const { config, graph, wave, subtaskId } = params
   const impl = config.implementation
+  const backend = params.sandbox ?? impl.sandbox.backend
+  const place = backend === 'local' ? 'on this machine' : 'in a sandbox'
   if (!graph) {
     throw new Error('An implement preview needs the task graph. Run `smartflows split` first.')
   }
@@ -842,11 +877,11 @@ function previewImplement(
       return resolveCallableAgentId({
         requestedAgentId,
         config,
-        detections: sandboxDetections('build')
+        detections: sandboxDetections('build', backend)
       }).agentId
     } catch (err) {
       if (!(err instanceof AgentUnavailableError)) throw err
-      note(`Builder '${requestedAgentId}' cannot run in a sandbox and has no fallback.`)
+      note(`Builder '${requestedAgentId}' cannot run ${place} and has no fallback.`)
       return requestedAgentId
     }
   }
@@ -860,7 +895,7 @@ function previewImplement(
           authorAgentId,
           authorFamily: config.agents[authorAgentId]!.family,
           config,
-          detections: sandboxDetections('review'),
+          detections: sandboxDetections('review', backend),
           context: { subject: 'code', authorRole: 'builder' },
           avoidAgentIds: [...authors, ...avoid]
         }).map((r) => r.agentId)
@@ -887,7 +922,7 @@ function previewImplement(
       }
     }
     if (chosen.length === 0) {
-      note(`No configured agent can review pass '${pass.id}' in a sandbox, so a run would pause there.`)
+      note(`No configured agent can review pass '${pass.id}' ${place}, so a run would pause there.`)
     }
     return chosen
   }
@@ -960,6 +995,8 @@ export function previewBatchCost(params: {
   subtaskId?: string
   /** Agent ID that overrides every configured builder. */
   builder?: string
+  /** Backend that overrides the configured one. */
+  sandbox?: SandboxBackend
 }): BatchCostPreview {
   const { config } = params
   const byAgent: Record<string, number> = {}
@@ -1030,7 +1067,7 @@ export function previewBatchCost(params: {
   } else if (params.action === 'implement') {
     range = previewImplement(params, addRun, notes)
   } else {
-    notes.push('Checks run in the sandbox and use no AI runs.')
+    notes.push('Checks use no AI runs.')
   }
 
   const totalPlannedRuns = Object.values(byAgent).reduce((a, b) => a + b, 0)

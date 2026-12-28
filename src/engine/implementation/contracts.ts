@@ -39,6 +39,18 @@ export const PROTECTED_PATH_GLOBS: readonly string[] = [
   'smartflows.json'
 ]
 
+/** Project files that can change what a coding-agent CLI may do. */
+export const AGENT_SETTINGS_GLOBS: readonly string[] = [
+  '**/.claude/**',
+  '**/.codex/**',
+  '**/.opencode/**',
+  '**/.gemini/**',
+  '**/.agents/**',
+  '.mcp.json',
+  'opencode.json',
+  'opencode.jsonc'
+]
+
 /**
  * Files restored from the base in review trees, so a builder cannot steer its reviewer.
  * Wider than the audit list, because CLIs also load nested instruction files.

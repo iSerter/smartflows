@@ -61,13 +61,14 @@
     "test:watch": "vitest",
     "test:browser": "pnpm build:web && vitest run --config vitest.browser.config.ts",
     "smoke:m0": "tsx scripts/m0-smoke.ts",
+    "smoke:local": "tsx scripts/local-smoke.ts",
     "smoke:sandbox": "tsx scripts/sandbox-smoke.ts",
     "smartflows": "tsx src/cli/bin.ts",
     "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
   },
   "dependencies": {
     "@hono/node-server": "^1.14.1",
-    "@iserter/cli-agents": "^0.3.1",
+    "@iserter/cli-agents": "^0.4.0",
     "commander": "^13.1.0",
     "diff": "^7.0.0",
     "hono": "^4.7.4",

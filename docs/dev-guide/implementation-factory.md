@@ -1,12 +1,12 @@
 # Implementation Factory
 
-> **Experimental.** `smartflows implement` keeps this label until the [live smoke test](./sandboxing.md#smoke-test) has passed on a Mac with Tart and on a Linux host with Docker. See [what has been tested](./sandboxing.md#what-has-been-tested).
+> **Experimental.** `smartflows implement` keeps this label until it has been used in more real projects. See [what has been tested](./sandboxing.md#what-has-been-tested).
 
-After a human approves a plan and it is split into subtasks, SmartFlows can build it. AI agents write the code in sandboxes. SmartFlows checks it, has another agent family review it, and puts it on a separate branch, `smartflows/<slug>`. **You merge that branch. SmartFlows never does.**
+After a human approves a plan and it is split into subtasks, SmartFlows can build it. AI agents write the code, by default directly on your machine with the CLIs you already use. SmartFlows checks it, has another agent family review it, and puts it on a separate branch, `smartflows/<slug>`. **You merge that branch. SmartFlows never does.**
 
 Your checkout, current branch, index and stash do not change. In your working tree, SmartFlows only writes to `tasks/<slug>/`.
 
-How the sandboxes work, and what they do not protect against, is in [Sandboxing](./sandboxing.md). Read it before your first build.
+Where the code runs, how to use a sandbox instead, and which risks you accept is in [Sandboxing](./sandboxing.md). Read it before your first build.
 
 ---
 
@@ -25,8 +25,8 @@ How the sandboxes work, and what they do not protect against, is in [Sandboxing]
    }
    ```
 
-2. **Prepare a sandbox.** You need git 2.41 or later, and Docker or Tart. `smartflows doctor` shows what is missing. `smartflows sandbox build` builds the image.
-3. **Check the logins.** The builder needs a login that works in a sandbox. On macOS, Claude Code needs a [one-time token](./sandboxing.md#claude-code-on-macos). Reviews need an agent from **another** family. Codex can build but cannot review in a sandbox, and Antigravity cannot run in one yet.
+2. **Check your tools.** You need git 2.41 or later and signed-in CLIs of two **different** families, because an agent never reviews its own family's code. `smartflows doctor` shows what is missing.
+3. **Agree to local builds**, or choose a sandbox. The first `implement` of a project explains what a build on your machine means and asks once. Tasks from GitHub issues ask each time. For Docker or Tart, see [Use a sandbox](./sandboxing.md#use-a-sandbox).
 4. **Commit your work.** A build starts from the committed `HEAD`. Uncommitted changes are not part of it, and SmartFlows warns if a subtask owns such a file.
 
 ## Workflow
@@ -46,7 +46,7 @@ smartflows stop 01-my-feature              # stop after the current step
 ```mermaid
 flowchart TD
   A[Approved task graph] --> B[Baseline checks on your commit]
-  B --> C[Build a subtask in a sandbox]
+  B --> C[Build a subtask in its own copy]
   C --> D[Audit the changed files]
   D --> E[Commit hooks]
   E --> F[Checks on a clean copy]
@@ -70,8 +70,8 @@ Each gate is tied to the exact content it saw. If the code changes, the gate run
 | Gate | Uses AI | What it checks |
 |---|---|---|
 | Audit | No | Every changed path, by the classes below |
-| Hooks | No | The repository's own commit hooks, in a sandbox |
-| Checks | No | The subtask's verify commands and `implementation.checks`, without a network, on a clean copy |
+| Hooks | No | The repository's own commit hooks |
+| Checks | No | The subtask's verify commands and `implementation.checks`, on a clean copy. In a sandbox without a network |
 | Code review | Yes | `codeReviewPasses`, in order. Any `BLOCKER` or `MAJOR` finding must be fixed or answered |
 | Wave gate | Yes | Checks on the combined code, then `integrationReviewPasses` |
 
@@ -104,7 +104,8 @@ If two subtasks changed the same hot file, the second is merged onto the first a
 | `baseline-red` | The checks fail on your own commit, before any subtask | Fix them first, or accept it: `ack-baseline <slug>` |
 | `approval-changed` | The plan or task graph changed during the build | Approve and split again, then `--resume` |
 | `branch-diverged` | Someone changed the history of the integration branch | Restore the branch. SmartFlows never resets it |
-| `sandbox-unavailable` | No sandbox can start | `smartflows doctor`, or `smartflows sandbox build` |
+| `sandbox-unavailable` | The chosen backend cannot start | `smartflows doctor`, or `smartflows sandbox build` |
+| `local-consent` | Nobody has agreed yet to build this on the machine | Read the notice, then `allow-local <slug>`, or choose a sandbox |
 | `agent-unavailable` | No agent can build or review, for example because of a login or quota | `smartflows doctor`, sign in, or choose another agent |
 | `resource-limit` | A timeout or too little memory | Raise `checkTimeoutMinutes` or `memoryMb` |
 | `wave-complete` | You asked for one wave or subtask, and it is done | `--resume` |
@@ -193,7 +194,7 @@ All keys are under `implementation` in `smartflows.json`. The Settings page of t
 
 ## Limits
 
-- **Submodules** are empty folders in the sandbox, and subtasks cannot change them.
-- **Git LFS** files are pointer files in the sandbox, not the real content.
-- **Xcode and other macOS-only tools** are not available in the Linux guests.
-- Checks have no network. Tools they need must be in the image or in the cached dependencies.
+- **Submodules** are empty folders in the copies, and subtasks cannot change them.
+- **Git LFS** files are pointer files in the copies, not the real content.
+- **In a sandbox**, Xcode and other macOS-only tools are not available, and checks have no network. Tools they need must be in the image or in the cached dependencies.
+- **On this machine**, parallel subtasks share its ports and services. If your checks use a fixed port or one database, set `sandbox.maxConcurrent` to `1`.

@@ -60,7 +60,9 @@ const OwnerRecordSchema = z.object({
   version: z.literal(1),
   sessionId: z.string().regex(SESSION_ID),
   runId: z.string(),
-  driverId: z.enum(['docker', 'tart', 'fake', 'unsafe-local', 'bwrap', 'relayrunner']),
+  driverId: z
+    .enum(['docker', 'tart', 'fake', 'local', 'unsafe-local', 'bwrap', 'relayrunner'])
+    .transform((id) => (id === 'unsafe-local' ? 'local' : id)),
   pid: z.number().int().positive(),
   processStartTime: z.string(),
   createdAt: z.string(),
