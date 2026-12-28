@@ -1,0 +1,304 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-28T07:57:19.914Z",
+  "targetMasterSha256": "e38071952f4918dbc95a85408a057197e2a3ba1b551486f593ed9b685127c861",
+  "entries": [
+    {
+      "findingId": "P02-R01-A01",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Validate the workflow before creating any folder, with an error that carries all valid names",
+      "resolution": "adopted",
+      "targetHeading": "### Manifest and task creation",
+      "summaryOfChange": "`createTask` resolves the workflow and reads the brief file before the first `mkdir`. `UnknownWorkflowError` carries `validNames`, and the server maps it to 400 with the code `UNKNOWN_WORKFLOW`."
+    },
+    {
+      "findingId": "P02-R01-A02",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Keep tasks with a missing workflow readable, and offer recovery where the user sees them",
+      "resolution": "adopted",
+      "targetHeading": "### Missing workflow state and recovery",
+      "summaryOfChange": "A structured `workflowIssue` with the valid names keeps the task readable. The task appears under 'Needs your attention', and its next action is `change-workflow`, or `restore-workflow` once the implementation has started."
+    },
+    {
+      "findingId": "P02-R01-A03",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Workflow catalog with availability and a resolved summary",
+      "resolution": "adopted",
+      "targetHeading": "### Validation and the workflow catalog",
+      "summaryOfChange": "`describeWorkflows(raw)` builds one catalog for the form, Settings and the CLI, with availability, a reason, and a summary of the resolved config."
+    },
+    {
+      "findingId": "P02-R01-A04",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Per-task config in every surface that starts or previews work",
+      "resolution": "adopted",
+      "targetHeading": "### Engine accessors and one configuration per command",
+      "summaryOfChange": "A caller table assigns an accessor to the engine methods and to the early refusals and previews in the CLI and server. The CLI, Server API and startup cleanup sections apply the same rule."
+    },
+    {
+      "findingId": "P02-R01-A05",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Rename in Settings updates all config references, and agent removal checks workflows",
+      "resolution": "adopted",
+      "targetHeading": "### Web UI",
+      "summaryOfChange": "Renaming updates `defaultWorkflow`, `github.workflow` and `github.workflowLabels` together. `findAgentReferences` covers all workflows, so `AgentsTab` blocks removing an agent they need."
+    },
+    {
+      "findingId": "P02-R01-A06",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Leave the workflow absent for tasks that follow the project's default",
+      "resolution": "adopted",
+      "targetHeading": "### Manifest and task creation",
+      "summaryOfChange": "`manifest.workflow` is optional, and absent means 'follow the project'. This one rule covers existing tasks, adopted folders and new tasks without an explicit choice."
+    },
+    {
+      "findingId": "P02-R01-A07",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Separate project, tolerant task and strict task accessors, and remove the ambiguous `getConfig()`",
+      "resolution": "adopted",
+      "targetHeading": "### Engine accessors and one configuration per command",
+      "summaryOfChange": "`getProjectConfig()`, the tolerant `getTaskConfig(slug)` and the strict `requireTaskConfig(slug)` replace `getConfig()`, with a table that says which callers use which."
+    },
+    {
+      "findingId": "P02-R01-A08",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "One configuration per command, checked against the manifest when the lease is registered",
+      "resolution": "adopted",
+      "targetHeading": "### Engine accessors and one configuration per command",
+      "summaryOfChange": "Public methods resolve the config once and pass it to nested steps. `registerInFlightCommand` compares the resolved choice with `manifest.workflow` under `task.lock` and refuses on a difference."
+    },
+    {
+      "findingId": "P02-R01-A09",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Compare the rubric as part of a master pass's identity",
+      "resolution": "adopted",
+      "targetHeading": "### Rubric as part of pass identity",
+      "summaryOfChange": "`evaluatePassProvenance` accepts a review only if both `passId` and `rubric` match, for the exact SHA, for provenance, and for later passes that caused a revision."
+    },
+    {
+      "findingId": "P02-R01-A10",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "One shared, import-free layering module for Node and the browser",
+      "resolution": "adopted",
+      "targetHeading": "### Shared layering module and resolver",
+      "summaryOfChange": "`src/schemas/workflowLayers.ts` has no imports and reduces the config plus a choice to a plain raw config, which `resolveEffectiveConfig` and `computePreviewEffective` both consume."
+    },
+    {
+      "findingId": "P02-R01-A11",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Compute run counts with the real reviewer selection",
+      "resolution": "adopted",
+      "targetHeading": "### Run counts, Doctor and startup cleanup",
+      "summaryOfChange": "The `plan`, `propose` and `master` counts use `resolveCallableAgentId`, `assignCrossReviewers` and `selectMasterPassReviewers` instead of separate arithmetic."
+    },
+    {
+      "findingId": "P02-R01-A12",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "A single final integration subtask owns the browser tests",
+      "resolution": "adopted",
+      "targetHeading": "### Subtasks and order",
+      "summaryOfChange": "Subtask 10 depends on all others and is the only one that changes `web/e2e` and runs `pnpm test:browser`. The protected repository files stay unchanged, and `SKILL.md` is updated by hand after it."
+    },
+    {
+      "findingId": "P02-R01-F01",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "Named default workflows never receive project process overrides, contrary to the human's answer",
+      "resolution": "adopted",
+      "targetHeading": "### The precedence rule",
+      "summaryOfChange": "Tasks that follow the project receive its process overrides even when the default is a named workflow, whose own slots are then laid on top. Settings marks each project slot that the default workflow overrides."
+    },
+    {
+      "findingId": "P02-R01-F02",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "Storing the default's name in every new task makes later default changes alter open tasks",
+      "resolution": "adopted",
+      "targetHeading": "### Manifest and task creation",
+      "summaryOfChange": "Only an explicit choice is stored. Tasks without one follow the project, and Settings lists those open tasks before a changed default is saved."
+    },
+    {
+      "findingId": "P02-R01-F03",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "A missing workflow blocks stopping a running build and viewing implementation details",
+      "resolution": "adopted",
+      "targetHeading": "### Engine accessors and one configuration per command",
+      "summaryOfChange": "Status, implementation details, diff, stop, dismiss, local consent and `openArtifactGates` use the tolerant `getTaskConfig`. Tests cover a missing workflow during a live build and after completion."
+    },
+    {
+      "findingId": "P02-R01-F04",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "A workflow change can race with a starting command and split one batch across two configurations",
+      "resolution": "adopted",
+      "targetHeading": "### Engine accessors and one configuration per command",
+      "summaryOfChange": "One resolved config is passed through nested steps, the lease check compares the workflow under `task.lock`, and a `plan` lease covers the batch. `TaskOperations.token` also includes the workflow."
+    },
+    {
+      "findingId": "P02-R01-F05",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "Pass verification ignores the rubric, so another workflow's review can satisfy a different pass",
+      "resolution": "adopted",
+      "targetHeading": "### Rubric as part of pass identity",
+      "summaryOfChange": "Reviews must match the pass by ID and rubric. The plan states the effect on projects that changed a rubric after a review, and tests cover the same pass ID with another rubric."
+    },
+    {
+      "findingId": "P02-R01-F06",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "Label fallback trusts labels without checking who applied them, and mapped labels become triggers",
+      "resolution": "adopted",
+      "targetHeading": "### GitHub workflow selection",
+      "summaryOfChange": "Mapped labels only select a workflow. Intake reads the label events and accepts a label only if it is still present and was last applied by an allowed human. The order for several labels and the behavior on failed loads are defined."
+    },
+    {
+      "findingId": "P02-R01-F07",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "Using the task's config does not make the previewed run count accurate",
+      "resolution": "adopted",
+      "targetHeading": "### Run counts, Doctor and startup cleanup",
+      "summaryOfChange": "Counts come from the real selection functions, and `skipClarify` leaves Clarify out once it was answered for the current brief. A test per preset compares the preview with the number of fake agent starts."
+    },
+    {
+      "findingId": "P01-R01-A01",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Rename `SmartFlowsEngine.getConfig()` to `getProjectConfig()` alongside `getTaskConfig(slug)` and `requireTaskConfig(slug)`",
+      "resolution": "adopted",
+      "targetHeading": "### Engine accessors and one configuration per command",
+      "summaryOfChange": "`getConfig()` is renamed to `getProjectConfig()` and the two task accessors are added. Subtask 2 owns every caller in the engine, CLI, server and GitHub code, including the affected tests."
+    },
+    {
+      "findingId": "P01-R01-A02",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Single zero-import shared layering module (`src/schemas/workflowLayers.ts`) for Node and browser",
+      "resolution": "adopted",
+      "targetHeading": "### Shared layering module and resolver",
+      "summaryOfChange": "`workflowLayers.ts` holds the only implementation of the precedence rule. Tests check that it stays free of imports and that browser and server results are equal."
+    },
+    {
+      "findingId": "P01-R01-A03",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Exclude `implementation.sandbox`, `setup`, `worktreeSetupCmd`, `branchPrefix`, and `hotFiles` from workflow schemas",
+      "resolution": "adopted",
+      "targetHeading": "### Configuration schema and workflow contents",
+      "summaryOfChange": "These five fields are listed as project-only. The workflow schema is strict at every level and refuses them with their path, and its `integration` object contains only `reviewWaves`."
+    },
+    {
+      "findingId": "P01-R01-A04",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Rubric-aware pass provenance, preview-token CAS on workflow switches, and `manifest.workflow` in `TaskOperations.token`",
+      "resolution": "adopted",
+      "targetHeading": "### Changing the workflow of a task",
+      "summaryOfChange": "The preview returns a token that is recomputed and compared under `task.lock` before the write. Effects are compared by `(id, rubric)`, and the Server API section adds `manifest.workflow` to the activity token."
+    },
+    {
+      "findingId": "P01-R01-A05",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Exact run counts via real pairing functions and removal of `NewTaskSheet` launch overrides",
+      "resolution": "adopted",
+      "targetHeading": "### Web UI",
+      "summaryOfChange": "The form loses its agent picker and `reviewsPerPlan` and starts planning with an empty payload, as the task page does. The run counts section makes the preview use the real pairing functions."
+    },
+    {
+      "findingId": "P01-R01-A06",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Startup sandbox reaping checks default, named workflows, and existing tasks' workflows",
+      "resolution": "adopted",
+      "targetHeading": "### Run counts, Doctor and startup cleanup",
+      "summaryOfChange": "Startup cleanup runs if the project's default, a named workflow or an existing task's workflow builds, or if a task has implementation records."
+    },
+    {
+      "findingId": "P01-R01-A07",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Named workflows are invariant to `defaultWorkflow` (project process overrides apply only to built-in default)",
+      "resolution": "adopted",
+      "targetHeading": "### The precedence rule",
+      "summaryOfChange": "The invariance is adopted: a task that names a workflow resolves the same whatever the default is, and a test proves it. The part in parentheses is not adopted as written, because tasks that follow the project still receive its process overrides under a named default, in line with the human's answer."
+    },
+    {
+      "findingId": "P01-R01-A08",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Keep `manifest.preset` populated for v0.2.0 compatibility and integrate missing-workflow recovery into `deriveNextAction`/`HomeView`",
+      "resolution": "adopted",
+      "targetHeading": "### Missing workflow state and recovery",
+      "summaryOfChange": "`deriveNextAction` gets one recovery branch without reordering existing priorities, and `needsAttention(state)` covers `HomeView`, `Sidebar` and `AppShell`. The manifest section keeps writing `preset: basePreset` and accepts any string on read."
+    },
+    {
+      "findingId": "P01-R01-F01",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "Applying project process overrides to a named `defaultWorkflow` silently mutates existing tasks when the default changes",
+      "resolution": "adopted",
+      "targetHeading": "### The precedence rule",
+      "summaryOfChange": "Project process overrides never apply to a task that names a workflow, even if that workflow is the current default. Changing `defaultWorkflow` therefore cannot alter such a task."
+    },
+    {
+      "findingId": "P01-R01-F02",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "`runPlanBatch` has no overarching lease, leaving race windows where `setTaskWorkflow` succeeds mid-batch",
+      "resolution": "adopted",
+      "targetHeading": "### Engine accessors and one configuration per command",
+      "summaryOfChange": "`runPlanBatch` holds a `plan` lease from before the context build until after the cross-reviews, or until an early pause at the Clarify Gate. `approve --split` passes its resolved workflow on, and the lease check of the split refuses a change in between."
+    },
+    {
+      "findingId": "P01-R01-F03",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "Stopping writes of `manifest.preset` unnecessarily breaks older SmartFlows readers and overlooks `adoptExistingTaskFolder`",
+      "resolution": "adopted",
+      "targetHeading": "### Manifest and task creation",
+      "summaryOfChange": "Creating, adopting and changing a task all write `preset: basePreset`, so v0.2.0 can read new manifests. On read, `preset` becomes an optional string that is never used for resolution."
+    },
+    {
+      "findingId": "P01-R01-F04",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "Missing-workflow handling breaks terminal tasks, leaves broken Web UI primary CTAs, and blocks GitHub `openArtifactGates`",
+      "resolution": "adopted",
+      "targetHeading": "### Missing workflow state and recovery",
+      "summaryOfChange": "Closed tasks keep `done`. When no run is live, `deriveNextAction` checks the issue directly after closed tasks and before `CONFLICT`, and blocked tasks appear in the attention list. `openArtifactGates` uses the tolerant accessor."
+    },
+    {
+      "findingId": "P01-R01-F05",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "GitHub `workflowLabels` omits `actor.type === 'User'`, oldest-first event pagination, and `validateGithubSafety` signature updates",
+      "resolution": "adopted",
+      "targetHeading": "### GitHub workflow selection",
+      "summaryOfChange": "Intake requires `actor.type === 'User'`, reads all event pages, and keeps the issue queued if they cannot be read. `validateGithubSafety` and `effectiveGithubEnabled` get a required list of valid names, so the compiler finds every caller."
+    },
+    {
+      "findingId": "P01-R01-F06",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "`previewBatchCost` pairing refactor needs synchronous `detections`/`skipClarify` inputs and error handling for unavailable reviewers",
+      "resolution": "adopted",
+      "targetHeading": "### Run counts, Doctor and startup cleanup",
+      "summaryOfChange": "`previewBatchCost` stays synchronous with optional `detections` and `skipClarify` inputs. `AgentUnavailableError` and `NoReviewerAvailableError` become notes instead of a failed preview."
+    }
+  ]
+}

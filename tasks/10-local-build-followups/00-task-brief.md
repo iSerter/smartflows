@@ -13,6 +13,10 @@ Found while building task 09 (local implementation). None of them blocks local b
 7. **`local` is untested on Linux.** Run `pnpm smoke:local` there, and add the results to `docs/dev-guide/sandboxing.md`.
 8. **Doctor and unusual reviewer lists.** With explicit reviewers, no fallbacks and a builder that is also a reviewer, the message says "unavailable (excluded)". It should say that an agent cannot review its own work.
 9. **One flaky test.** `scheduler.test.ts` › "runs three waves to the end" expected T02 before T03, but both build in parallel. It failed once on a busy machine.
+10. **`wait` right after `--detach` can return too early.** `smartflows master --detach` followed at once by `wait --until-pause` reported the badge from before the run, with exit code `42`, because the detached process had not registered itself yet. `--detach` should return only once the run is registered.
+11. **No check for the integrated result only.** `implementation.checks` run for every subtask and every wave. A slow command, such as `pnpm test:browser`, can only be attached to a final subtask. Consider a separate list for the last wave.
+12. **Files under `.agents/` cannot be built locally.** Changes there are undone before every repair, and reviewers see the base version. This repository ships `.agents/skills/smartflows/SKILL.md`, so it has to be updated by hand. Say so in the split prompt, or allow a path that a subtask owns and a human accepted.
+13. **Non-blocking review notes do not reach the split.** Useful notes of a master plan review are lost unless a human requests a revision.
 
 ## Out of scope
 

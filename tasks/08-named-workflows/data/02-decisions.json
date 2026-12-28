@@ -1,0 +1,210 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-28T07:57:19.914Z",
+  "targetMasterSha256": "e38071952f4918dbc95a85408a057197e2a3ba1b551486f593ed9b685127c861",
+  "executiveSummary": "A task either follows the project (no workflow stored) or names a workflow, which is a built-in preset or an entry of `workflows` in smartflows.json. One import-free module, `workflowLayers.ts`, reduces the config plus that choice to an ordinary raw config for both the Node and the browser resolver. The engine replaces `getConfig()` with a project accessor, a tolerant task accessor and a strict one. Each command resolves its config once, and its lease is checked against the manifest. All 33 required items are adopted. P01-R01-A07 is adopted in substance only: named workflows never change with the default, but tasks that follow the project still receive its process overrides when the default is a named workflow. This interprets the human's precedence answer, and the plan asks for confirmation at approval. This revision applies the seven points of NOTE-02: SKILL.md is updated by hand, every subtask leaves typecheck and unit tests green, subtask 8 owns the shared client files, the `plan` lease also ends before a Clarify pause is reported, verification and merge readiness are gated on the workflow issue, the next-action order stays as it is, and a GitHub issue with an unusable workflow never blocks the queue.",
+  "decisions": [
+    {
+      "id": "D01",
+      "topic": "How project overrides combine with a workflow",
+      "chosenDesign": "A task that follows the project gets the base preset, all project overrides, and the slots of a named default workflow on top. A task that names a workflow gets the base preset, the project's repository facts and the workflow's own slots, but never the project's process overrides.",
+      "rejectedAlternatives": [
+        "P01: apply project process overrides whenever the task's workflow is the current default, even if the task names it",
+        "P02: never apply project process overrides to a named default workflow"
+      ],
+      "rationale": "P01's rule lets a change of the default alter tasks that name a workflow. P02's rule silently disables top-level settings once a named default is set, contrary to the human's answer. Separating 'follows' from 'names' avoids both. It interprets that answer, so the plan asks for confirmation at approval.",
+      "sourceIds": [
+        "P01-R01-F01",
+        "P01-R01-A07",
+        "P02-R01-F01"
+      ]
+    },
+    {
+      "id": "D02",
+      "topic": "What a task stores",
+      "chosenDesign": "`manifest.workflow` holds only an explicit choice, and absent means 'follow the project'. `manifest.preset` is still written with the base preset for v0.2.0, accepts any string on read, and is never used for resolution.",
+      "rejectedAlternatives": [
+        "Store the current default's name in every new task",
+        "Stop writing `manifest.preset`",
+        "Store a copy of the workflow in the task"
+      ],
+      "rationale": "One rule covers old and new tasks and keeps today's live behavior. Explicit choices stay recognizable, older versions can read new manifests, and tasks broken by an invalid preset become readable again.",
+      "sourceIds": [
+        "P02-R01-A06",
+        "P02-R01-F02",
+        "P01-R01-F03",
+        "P01-R01-A08"
+      ]
+    },
+    {
+      "id": "D03",
+      "topic": "Where the precedence rule is implemented",
+      "chosenDesign": "The import-free module `src/schemas/workflowLayers.ts` reduces the raw config plus a choice to an ordinary raw config. The existing Node and browser resolvers both consume it.",
+      "rejectedAlternatives": [
+        "Add branches to `resolveEffectiveConfig` and write a separate browser resolver"
+      ],
+      "rationale": "Settings previews unsaved drafts in the browser, so two implementations could drift apart. One pure module follows the pattern of `githubSafety.ts` and respects the browser import guards.",
+      "sourceIds": [
+        "P01-R01-A02",
+        "P02-R01-A10"
+      ]
+    },
+    {
+      "id": "D04",
+      "topic": "What a workflow may contain and extend",
+      "chosenDesign": "`extends` is required and names a built-in preset. A workflow may set agents, fallbacks, planning slots, `enabled`, `builder`, `checks`, review passes and `reviewWaves`. Sandbox, setup, branch prefix and hot files stay project-only. `defaultWorkflow` accepts presets and project workflows.",
+      "rejectedAlternatives": [
+        "Workflows that extend other workflows, with cycle detection",
+        "Allow the full `implementation` section in a workflow",
+        "Restrict `defaultWorkflow` to entries of `workflows`"
+      ],
+      "rationale": "No label or manifest can then change isolation or setup commands, and the sandbox slot limit stays shared. Built-in bases avoid cycles and cascading renames, and chaining can be added later without breaking files.",
+      "sourceIds": [
+        "P01-R01-A03"
+      ]
+    },
+    {
+      "id": "D05",
+      "topic": "Engine access to configuration",
+      "chosenDesign": "`getConfig()` is replaced by `getProjectConfig()`, the tolerant `getTaskConfig(slug)` and the strict `requireTaskConfig(slug)`. Work that starts or opens a gate uses the strict one. Status, details, diff, stop, dismiss and `openArtifactGates` use the tolerant one.",
+      "rejectedAlternatives": [
+        "Keep `getConfig()` and add one throwing task accessor for all task methods"
+      ],
+      "rationale": "The rename makes the compiler find every caller. The tolerant accessor keeps a running build stoppable and finished tasks viewable when a workflow is missing.",
+      "sourceIds": [
+        "P01-R01-A01",
+        "P02-R01-A04",
+        "P02-R01-A07",
+        "P02-R01-F03"
+      ]
+    },
+    {
+      "id": "D06",
+      "topic": "Races between commands and workflow changes",
+      "chosenDesign": "Each command resolves its config once and passes it on. The lease registration compares the workflow with the manifest under `task.lock`. `runPlanBatch` holds a `plan` lease across the batch and ends it before the status is read and `task-updated` is sent, also when it pauses at the Clarify Gate. The server's activity token includes the workflow.",
+      "rejectedAlternatives": [
+        "Rely on in-flight checks and `expectedActivity` only",
+        "Re-read the config in every nested step",
+        "End the `plan` lease only when the method returns"
+      ],
+      "rationale": "Leases start after the config is resolved, and a batch currently has gaps between its steps. CLI processes do not share the server's counters, so the check must happen on disk under the lock. A lease that is still open when the status is read would report `RUNNING` and make GitHub sync skip the pause (NOTE-02, point 4).",
+      "sourceIds": [
+        "P01-R01-F02",
+        "P02-R01-F04",
+        "P02-R01-A08",
+        "P01-R01-A04",
+        "NOTE-02"
+      ]
+    },
+    {
+      "id": "D07",
+      "topic": "Changing a task's workflow",
+      "chosenDesign": "The user previews the effects and confirms, and a token is compared under `task.lock` before the write. The approval is withdrawn only if the new workflow has an unverified pass that was not already open. Passes are compared by ID and rubric. Changes are refused once any implementation record exists.",
+      "rejectedAlternatives": [
+        "Withdraw the approval whenever any pass of the new workflow is unverified",
+        "Compare passes by ID only"
+      ],
+      "rationale": "This follows the human's answer that changes are allowed until the implementation starts. Comparing with the passes that were already open protects approvals of human-edited plans, and the rubric prevents a review for one workflow from verifying a different pass.",
+      "sourceIds": [
+        "P01-R01-A04",
+        "P02-R01-A09",
+        "P02-R01-F05"
+      ]
+    },
+    {
+      "id": "D08",
+      "topic": "Missing or broken workflows",
+      "chosenDesign": "Saving is strict. On load, a broken named workflow is only unavailable, and invalid GitHub targets turn automation off with an alert. Affected tasks stay readable with a `workflowIssue`, pause, and offer recovery. `allPassesVerified` and `readyToMerge` are gated explicitly with `!workflowIssue`. `deriveNextAction` checks the issue after closed tasks and before `CONFLICT`, only when no run is live. No badge is added.",
+      "rejectedAlternatives": [
+        "Fail the whole config load for any invalid workflow or GitHub reference",
+        "Show only a banner on the task page",
+        "Add a new lifecycle badge",
+        "Only mark each pass as unverified",
+        "Move live runs above conflicts and clarifications in the next-action order"
+      ],
+      "rationale": "One mistake in the file should not lock unrelated tasks, which matches the existing GitHub safety rule. An empty pass list would count as verified without an explicit gate, and existing tests assert the current next-action order (NOTE-02, points 5 and 6).",
+      "sourceIds": [
+        "P02-R01-A02",
+        "P02-R01-A03",
+        "P01-R01-F04",
+        "P01-R01-A08",
+        "NOTE-02"
+      ]
+    },
+    {
+      "id": "D09",
+      "topic": "How GitHub issues choose a workflow",
+      "chosenDesign": "`github.workflowLabels` only selects. During intake, the worker reads all label events and accepts a mapped label only if it is still present and was last applied by an allowed human. Otherwise `github.workflow`, `github.preset` or the project applies. If the workflow is unknown or unavailable, the worker raises an alert, stops before the worktree is created, keeps the issue queued for a retry, and goes on with later issues.",
+      "rejectedAlternatives": [
+        "Mapped labels also trigger an intake",
+        "Read the issue's current labels without checking who applied them",
+        "Throw an error or stop the queue when a workflow cannot be used"
+      ],
+      "rationale": "Ordinary labels such as `bug` must not start planning runs, and the issue's label list does not say who set a label. An exception in `processOne` would end the whole drain, so one misconfigured issue could block all later ones (NOTE-02, point 7).",
+      "sourceIds": [
+        "P02-R01-F06",
+        "P01-R01-F05",
+        "NOTE-02"
+      ]
+    },
+    {
+      "id": "D10",
+      "topic": "Run counts and starting from the New Task form",
+      "chosenDesign": "`previewBatchCost` stays synchronous and uses the real agent and reviewer selection with optional `detections` and `skipClarify`. The form shows a read-only summary, drops the agent picker and `reviewsPerPlan`, and starts planning with an empty payload.",
+      "rejectedAlternatives": [
+        "Only pass the task's config to the existing arithmetic",
+        "Keep the agent picker and send agents when they were customized"
+      ],
+      "rationale": "The old arithmetic differs from the real pairing even with the right config. One-off agents from the form are lost when planning pauses at Clarify, so removing them guarantees that the form and the task page start the same runs.",
+      "sourceIds": [
+        "P02-R01-A11",
+        "P02-R01-F07",
+        "P01-R01-A05",
+        "P01-R01-F06"
+      ]
+    },
+    {
+      "id": "D11",
+      "topic": "Settings, names and references",
+      "chosenDesign": "Renaming a workflow updates all references in the config, while tasks are listed but not rewritten. Removal is blocked while the config refers to the workflow, and agent removal checks all workflows. Unknown names are refused before any folder is created.",
+      "rejectedAlternatives": [
+        "Rewrite open tasks automatically on a rename",
+        "Leave references to be fixed by hand"
+      ],
+      "rationale": "Tasks store only a name and may live in other worktrees or branches, so rewriting them is unreliable. Keeping the config consistent and listing affected tasks avoids silent breakage.",
+      "sourceIds": [
+        "P02-R01-A01",
+        "P02-R01-A05"
+      ]
+    },
+    {
+      "id": "D12",
+      "topic": "Startup cleanup of sandboxes",
+      "chosenDesign": "Cleanup at startup runs if the project's default, a named workflow or an existing task's workflow builds, or if a task has implementation records.",
+      "rejectedAlternatives": [
+        "Check only the project's default for cleanup"
+      ],
+      "rationale": "A task can build even though the project's default does not, and would otherwise leave sandboxes behind.",
+      "sourceIds": [
+        "P01-R01-A06"
+      ]
+    },
+    {
+      "id": "D13",
+      "topic": "Delivery order and ownership of shared files",
+      "chosenDesign": "There are ten subtasks, and typecheck and all unit tests pass after each one. Subtask 2 owns every caller of the renamed `getConfig()` with the affected tests. Subtask 8 owns all additions to `router.ts` and `api.ts`, and subtask 9 depends on it. Only subtask 10 changes `web/e2e` and runs `pnpm test:browser`. No subtask changes `SKILL.md`; a human updates it on the finished branch before the merge.",
+      "rejectedAlternatives": [
+        "Update `SKILL.md` in subtask 10",
+        "Let subtasks 8 and 9 run in parallel and both change the shared client files",
+        "Leave callers outside the engine to subtasks 5, 6 and 7",
+        "Run browser tests in several subtasks"
+      ],
+      "rationale": "NOTE-01 requires a single final integration subtask for the browser tests. NOTE-02 (points 1 to 3) sets the other rules: local builds undo changes under `.agents/` before repairs and reviewers see its base version, a partial rename would break typecheck, and two owners of the same client files would conflict.",
+      "sourceIds": [
+        "P02-R01-A12",
+        "NOTE-01",
+        "NOTE-02"
+      ]
+    }
+  ]
+}
