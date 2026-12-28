@@ -456,11 +456,12 @@ function findLatestAgentMasterSha(manifest: TaskManifest): string | null {
 /**
  * Evaluates ordered `masterReviewPasses[]` provenance validity (§3.3 item 4):
  * - Pass P_j is `exact_sha` verified if an approved review for `passId === P_j.id`
- *   exists on `targetAgentSha256`.
+ *   and `rubric === P_j.rubric` exists on `targetAgentSha256`.
  * - Pass P_j (j < k) is `provenance` verified if it was approved on an earlier
  *   revision `sha_j` in `masterPlan.history`, AND every subsequent revision after
  *   `sha_j` up to `targetAgentSha256` has a `revisionCause` triggered by a later
- *   pass `P_k` (k >= j + 1) whose blocking findings are 100% present in `02-findings-ledger.json`.
+ *   pass `P_k` (k >= j + 1) whose review matches `P_k`'s `rubric` and whose
+ *   blocking findings are 100% present in `02-findings-ledger.json`.
  */
 export function evaluatePassProvenance(params: {
   passes: ReviewPassConfig[]
@@ -486,7 +487,9 @@ export function evaluatePassProvenance(params: {
   const history = manifest.masterPlan?.history ?? []
 
   return passes.map((pass, passIdx) => {
-    const passReviews = masterReviews.filter((r) => r.passId === pass.id)
+    const passReviews = masterReviews.filter(
+      (r) => r.passId === pass.id && r.rubric === pass.rubric
+    )
     const exact = [...passReviews]
       .reverse()
       .find((r) => r.targetSha256 === targetAgentSha256 && r.approved)
@@ -521,7 +524,12 @@ export function evaluatePassProvenance(params: {
             break
           }
           const causeReview = reviewsById.get(revEntry.revisionCause.reviewId)
-          if (!causeReview) {
+          const causePass = passes[causePassIdx]!
+          if (
+            !causeReview ||
+            causeReview.rubric !== causePass.rubric ||
+            (causeReview.passId !== undefined && causeReview.passId !== causePass.id)
+          ) {
             provenanceIntact = false
             break
           }

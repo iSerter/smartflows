@@ -55,6 +55,7 @@ import type {
   TaskOriginWire,
   TaskWorkflowWire,
   UnreadableTaskWire,
+  WorkflowChangePreviewWire,
   WorkflowIssueWire
 } from '../schemas/wireTypes'
 import { describeReadError } from '../schemas/zodIssues'
@@ -155,6 +156,7 @@ import {
   type ScrubbedSnapshotHandle
 } from './snapshots'
 import { evaluatePassProvenance, evaluateTaskState, type EvaluatedTaskState } from './state'
+import { WorkflowChangeRefusedError, computeWorkflowChange } from './workflowChange'
 import { validateAndNormalizeTaskGraph } from './taskGraph'
 import { indexPath as getWorktreeIndexPath, readIndex, removeEntry, validateIndex } from './taskWorktrees'
 import {
@@ -492,6 +494,105 @@ export class SmartFlowsEngine {
       config: res.config,
       workflow: res.workflow
     }
+  }
+
+  async previewTaskWorkflow(
+    slug: string,
+    choice: WorkflowChoice
+  ): Promise<WorkflowChangePreviewWire> {
+    const loaded = loadProjectConfig(this.configRoot)
+    const cleanSlug = sanitizeSlug(slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(cleanSlug, loaded.effective)
+      if (loc.kind === 'worktree') {
+        return loc.engine.previewTaskWorkflow(cleanSlug, choice)
+      }
+    }
+    const taskDir = await this.requireTask(cleanSlug, loaded.effective)
+    await reapStaleInFlightRuns(taskDir)
+    const manifest = loadManifest(taskDir)
+    const liveRuns = loadLiveRuns(taskDir)
+    return computeWorkflowChange({
+      taskDir,
+      manifest,
+      rawConfig: loaded.raw,
+      toChoice: choice,
+      liveRuns
+    }).preview
+  }
+
+  async setTaskWorkflow(params: {
+    slug: string
+    workflow: WorkflowChoice
+    token: string
+  }): Promise<EvaluatedTaskState> {
+    const initialConfig = this.getProjectConfig()
+    const cleanSlug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(cleanSlug, initialConfig)
+      if (loc.kind === 'worktree') {
+        return loc.engine.setTaskWorkflow({ ...params, slug: cleanSlug })
+      }
+    }
+    const taskDir = await this.requireTask(cleanSlug, initialConfig)
+    await reapStaleInFlightRuns(taskDir)
+
+    let nextConfig!: EffectiveSmartFlowsConfig
+    let nextState!: EvaluatedTaskState
+    let changeReason!: string
+
+    await withTaskLock(taskDir, () => {
+      const loaded = loadProjectConfig(this.configRoot)
+      const manifest = loadManifest(taskDir)
+      const liveRuns = loadLiveRuns(taskDir)
+      const computed = computeWorkflowChange({
+        taskDir,
+        manifest,
+        rawConfig: loaded.raw,
+        toChoice: params.workflow,
+        liveRuns
+      })
+
+      if (computed.preview.token !== params.token) {
+        throw new WorkflowChangeRefusedError(
+          'WORKFLOW_CHANGE_STALE_TOKEN',
+          'Workflow change preview is stale because the task or configuration changed. Preview again before applying.'
+        )
+      }
+
+      if (params.workflow === null) {
+        manifest.workflow = undefined
+      } else {
+        manifest.workflow = params.workflow
+      }
+      manifest.preset = computed.toBasePreset
+      if (computed.preview.approvalWithdrawn) {
+        manifest.approval = undefined
+      }
+      saveManifestUnsafe(taskDir, manifest)
+
+      nextConfig = computed.toConfig
+      nextState = computed.toState
+      const label =
+        params.workflow === null
+          ? `follow project (${computed.preview.to.name})`
+          : computed.preview.to.name
+      changeReason = computed.preview.approvalWithdrawn
+        ? `Changed workflow to ${label} (approval withdrawn)`
+        : `Changed workflow to ${label}`
+    })
+
+    this.emitTaskUpdated(cleanSlug, nextState.badge, changeReason)
+
+    this.autoCommitTask({
+      repoRoot: this.repoRoot,
+      tasksDir: nextConfig.tasksDir,
+      slug: cleanSlug,
+      message: `chore(smartflows): set task ${cleanSlug} workflow`,
+      config: nextConfig
+    })
+
+    return nextState
   }
 
   private readCachedWorktreeIndex(): TaskWorktreeIndex {
