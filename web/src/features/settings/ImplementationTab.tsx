@@ -15,6 +15,7 @@ import {
   type RawConfigObject,
   type ReviewPassDraft
 } from '../../model/settingsModel'
+import type { WorkflowSlotSource } from '../../model/workflowSettings'
 import { Button, CollapsibleSection, ModalDialog, StatusPill, Switch } from '../../ui'
 
 const INPUT_CLASS =
@@ -35,10 +36,14 @@ const BACKENDS = [
 ]
 
 /** The server names array items by index or by ID, so a field may have several paths. */
-function findIssue(issues: ConfigValidationIssue[], ...paths: string[]): string | undefined {
+function findIssue(
+  issues: ConfigValidationIssue[],
+  prefix: string,
+  ...paths: string[]
+): string | undefined {
   return issues.find((issue) =>
     paths.some((p) => {
-      const path = `implementation.${p}`
+      const path = `${prefix}.${p}`
       return issue.path === path || issue.path.startsWith(`${path}.`)
     })
   )?.message
@@ -454,6 +459,7 @@ function OverrideEditor({
 
 function PassListEditor({
   slot,
+  issuePrefix,
   passes,
   agents,
   issues,
@@ -461,6 +467,7 @@ function PassListEditor({
   onChange
 }: {
   slot: 'codeReviewPasses' | 'integrationReviewPasses'
+  issuePrefix: string
   passes: ReviewPassDraft[]
   agents: AgentMap
   issues: ConfigValidationIssue[]
@@ -516,7 +523,7 @@ function PassListEditor({
         {passes.map((p, idx) => {
           const explicit = Array.isArray(p.reviewers) ? p.reviewers : null
           const issue = (field: string) =>
-            findIssue(issues, `${slot}.${idx}.${field}`, `${slot}[${p.id}].${field}`)
+            findIssue(issues, issuePrefix, `${slot}.${idx}.${field}`, `${slot}[${p.id}].${field}`)
           const duplicateId = passes.some((other, i) => i !== idx && other.id === p.id)
           const limited = (explicit ?? []).filter((id) => sandboxLimit(agents, id, 'review'))
           const reviewerIds = [...new Set([...agentIds, ...(explicit ?? [])])]
@@ -677,6 +684,10 @@ function SlotSection({
   description,
   overridden,
   preset,
+  scope = 'project',
+  source,
+  overriddenByDefaultWorkflow,
+  overriddenFieldNote,
   onReset,
   children
 }: {
@@ -684,11 +695,28 @@ function SlotSection({
   description?: React.ReactNode
   overridden: boolean
   preset: string
+  scope?: 'project' | 'workflow'
+  source?: WorkflowSlotSource
+  overriddenByDefaultWorkflow?: string | null
+  overriddenFieldNote?: string
   onReset: () => void
   children: React.ReactNode
 }) {
   const headingId = useId()
   const headingRef = useRef<HTMLHeadingElement>(null)
+  const pill =
+    scope === 'workflow'
+      ? source === 'workflow'
+        ? { label: 'From workflow', tone: 'human' as const }
+        : source === 'project'
+          ? { label: 'From project', tone: 'info' as const }
+          : { label: `From preset ${preset}`, tone: 'neutral' as const }
+      : {
+          label: overridden ? 'Override' : `From preset ${preset}`,
+          tone: overridden ? ('human' as const) : ('neutral' as const)
+        }
+  const canReset = scope === 'workflow' ? source === 'workflow' : overridden
+
   return (
     <section aria-labelledby={headingId} className={CARD_CLASS}>
       <div className="space-y-1">
@@ -702,16 +730,23 @@ function SlotSection({
             >
               {title}
             </h3>
-            <StatusPill
-              label={overridden ? 'Override' : `From preset ${preset}`}
-              tone={overridden ? 'human' : 'neutral'}
-            />
+            <StatusPill label={pill.label} tone={pill.tone} />
+            {scope === 'project' && overriddenByDefaultWorkflow && (
+              <StatusPill
+                label={
+                  overriddenFieldNote
+                    ? `${overriddenFieldNote} overridden by default workflow ${overriddenByDefaultWorkflow}`
+                    : `Overridden by default workflow ${overriddenByDefaultWorkflow}`
+                }
+                tone="attention"
+              />
+            )}
           </div>
-          {overridden && (
+          {canReset && (
             <Button
               variant="ghost"
               size="xs"
-              aria-label={`Reset ${title} to preset`}
+              aria-label={scope === 'workflow' ? `Reset ${title}` : `Reset ${title} to preset`}
               onClick={() => {
                 onReset()
                 // The button disappears, which would drop keyboard focus.
@@ -719,7 +754,7 @@ function SlotSection({
               }}
             >
               <RotateCcw className="h-3 w-3" aria-hidden="true" />
-              <span>Reset to preset</span>
+              <span>{scope === 'workflow' ? 'Reset' : 'Reset to preset'}</span>
             </Button>
           )}
         </div>
@@ -730,9 +765,35 @@ function SlotSection({
   )
 }
 
+/**
+ * Writes only `implementation.integration.reviewWaves` for workflow-scoped edits,
+ * without adding project-only `branchPrefix` or `hotFiles` keys that the strict schema rejects.
+ */
+export function setWorkflowIntegrationReviewWaves(
+  raw: RawConfigObject,
+  reviewWaves: 'every' | 'final'
+): RawConfigObject {
+  const next = structuredClone(raw)
+  const existingIntegration =
+    next.implementation?.integration &&
+    typeof next.implementation.integration === 'object' &&
+    !Array.isArray(next.implementation.integration)
+      ? next.implementation.integration
+      : {}
+  next.implementation = {
+    ...next.implementation,
+    integration: { ...existingIntegration, reviewWaves }
+  }
+  return next
+}
+
 export function ImplementationTab({
   raw,
   effective,
+  scope = 'project',
+  issuePrefix = '',
+  slotSources,
+  overriddenByDefaultWorkflow,
   serverIssues = [],
   onChangeRaw,
   onOpenDoctor,
@@ -740,9 +801,13 @@ export function ImplementationTab({
 }: {
   raw: RawConfigObject
   effective: any
+  scope?: 'project' | 'workflow'
+  issuePrefix?: string
+  slotSources?: Partial<Record<ImplementationSlot, WorkflowSlotSource>>
+  overriddenByDefaultWorkflow?: Partial<Record<ImplementationSlot, string | null>>
   serverIssues?: ConfigValidationIssue[]
   onChangeRaw: (next: RawConfigObject) => void
-  onOpenDoctor: () => void
+  onOpenDoctor?: () => void
   onOpenJson: () => void
 }) {
   // `effective` already contains the raw slots, and applying them again changes nothing.
@@ -750,9 +815,12 @@ export function ImplementationTab({
   const draft = getImplementationDraft(raw, inherited)
   const agents: AgentMap = effective?.agents ?? {}
   const preset: string = effective?.preset ?? 'plan-standard'
-  const issues = serverIssues.filter((i) => /^implementation(\.|$)/.test(i.path))
+  const fullPrefix = issuePrefix ? `${issuePrefix}implementation` : 'implementation'
+  const issues = serverIssues.filter(
+    (i) => i.path === fullPrefix || i.path.startsWith(`${fullPrefix}.`)
+  )
 
-  const malformed = findMalformedSlot(draft)
+  const malformed = findMalformedSlot(draft, DEFAULT_IMPLEMENTATION_CONFIG, fullPrefix)
   if (malformed) {
     return (
       <div
@@ -787,13 +855,20 @@ export function ImplementationTab({
     field: F,
     value: ImplementationDraft['integration'][F]
   ) => onChangeRaw(setImplementationField(raw, 'integration', field, value, inherited))
+  const setWorkflowReviewWaves = (reviewWaves: 'every' | 'final') =>
+    onChangeRaw(setWorkflowIntegrationReviewWaves(raw, reviewWaves))
 
   const slotProps = (slot: ImplementationSlot) => ({
     overridden: isImplementationSlotOverridden(raw, slot),
     preset,
+    scope,
+    source:
+      slotSources?.[slot] ??
+      (isImplementationSlotOverridden(raw, slot) ? ('workflow' as const) : ('preset' as const)),
+    overriddenByDefaultWorkflow: overriddenByDefaultWorkflow?.[slot] ?? null,
     onReset: () => onChangeRaw(resetRawSlot(raw, `implementation.${slot}`))
   })
-  const issue = (...paths: string[]) => findIssue(issues, ...paths)
+  const issue = (...paths: string[]) => findIssue(issues, fullPrefix, ...paths)
 
   const { builder, setup, sandbox, integration } = draft
   const builderLimit = sandboxLimit(agents, builder.agent, 'build')
@@ -810,22 +885,26 @@ export function ImplementationTab({
 
   return (
     <div className="space-y-5 text-xs">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-semibold text-fg">Implementation</h2>
-            <StatusPill label="Experimental" tone="attention" />
+      {scope === 'project' && (
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-semibold text-fg">Implementation</h2>
+              <StatusPill label="Experimental" tone="attention" />
+            </div>
+            <p className="max-w-2xl text-sm text-fg-secondary">
+              Builds the subtasks of an approved plan in a sandbox, checks and reviews the code, and
+              lands it on a separate branch. This feature is experimental, so read the result before
+              you merge it.
+            </p>
           </div>
-          <p className="max-w-2xl text-sm text-fg-secondary">
-            Builds the subtasks of an approved plan in a sandbox, checks and reviews the code, and
-            lands it on a separate branch. This feature is experimental, so read the result before
-            you merge it.
-          </p>
+          {onOpenDoctor && (
+            <Button variant="secondary" size="sm" onClick={onOpenDoctor}>
+              Check this machine in Doctor
+            </Button>
+          )}
         </div>
-        <Button variant="secondary" size="sm" onClick={onOpenDoctor}>
-          Check this machine in Doctor
-        </Button>
-      </div>
+      )}
 
       {issues.length > 0 && (
         <div className="space-y-1 rounded-xl border border-danger-border/40 bg-danger-bg p-3 text-danger-fg">
@@ -937,61 +1016,65 @@ export function ImplementationTab({
         />
       </SlotSection>
 
-      <SlotSection
-        title="Setup command"
-        description="Prepares a fresh copy of the repository, for example by installing dependencies."
-        {...slotProps('worktreeSetupCmd')}
-      >
-        <TextField
-          label="Command (blank for none)"
-          placeholder="pnpm install --frozen-lockfile"
-          value={draft.worktreeSetupCmd ?? ''}
-          error={issue('worktreeSetupCmd')}
-          onChange={(v) => setSlot('worktreeSetupCmd', v.trim() ? v : null)}
-        />
-      </SlotSection>
+      {scope === 'project' && (
+        <>
+          <SlotSection
+            title="Setup command"
+            description="Prepares a fresh copy of the repository, for example by installing dependencies."
+            {...slotProps('worktreeSetupCmd')}
+          >
+            <TextField
+              label="Command (blank for none)"
+              placeholder="pnpm install --frozen-lockfile"
+              value={draft.worktreeSetupCmd ?? ''}
+              error={issue('worktreeSetupCmd')}
+              onChange={(v) => setSlot('worktreeSetupCmd', v.trim() ? v : null)}
+            />
+          </SlotSection>
 
-      <SlotSection
-        title="Setup cache"
-        description="Keeps installed dependencies between runs."
-        {...slotProps('setup')}
-      >
-        <div className="grid gap-3 sm:grid-cols-2">
-          <NumberField
-            label="Setup timeout (minutes)"
-            min={0.1}
-            integer={false}
-            value={setup.timeoutMinutes}
-            error={issue('setup.timeoutMinutes')}
-            onChange={(v) => setSetup('timeoutMinutes', v)}
-          />
-          <TextField
-            label="Lockfile command (blank for none)"
-            hint="Runs when a builder changes one of the cache key files."
-            placeholder="pnpm install --lockfile-only"
-            value={setup.lockfileCmd ?? ''}
-            error={issue('setup.lockfileCmd')}
-            onChange={(v) => setSetup('lockfileCmd', v.trim() ? v : null)}
-          />
-          <ListField
-            label="Cache key files"
-            itemName="cache key file"
-            hint="A change in one of these files starts a new cache."
-            placeholder="pnpm-lock.yaml"
-            values={setup.cacheKeyFiles}
-            error={issue('setup.cacheKeyFiles')}
-            onChange={(v) => setSetup('cacheKeyFiles', v)}
-          />
-          <ListField
-            label="Cached paths"
-            itemName="cached path"
-            placeholder="node_modules"
-            values={setup.cachePaths}
-            error={issue('setup.cachePaths')}
-            onChange={(v) => setSetup('cachePaths', v)}
-          />
-        </div>
-      </SlotSection>
+          <SlotSection
+            title="Setup cache"
+            description="Keeps installed dependencies between runs."
+            {...slotProps('setup')}
+          >
+            <div className="grid gap-3 sm:grid-cols-2">
+              <NumberField
+                label="Setup timeout (minutes)"
+                min={0.1}
+                integer={false}
+                value={setup.timeoutMinutes}
+                error={issue('setup.timeoutMinutes')}
+                onChange={(v) => setSetup('timeoutMinutes', v)}
+              />
+              <TextField
+                label="Lockfile command (blank for none)"
+                hint="Runs when a builder changes one of the cache key files."
+                placeholder="pnpm install --lockfile-only"
+                value={setup.lockfileCmd ?? ''}
+                error={issue('setup.lockfileCmd')}
+                onChange={(v) => setSetup('lockfileCmd', v.trim() ? v : null)}
+              />
+              <ListField
+                label="Cache key files"
+                itemName="cache key file"
+                hint="A change in one of these files starts a new cache."
+                placeholder="pnpm-lock.yaml"
+                values={setup.cacheKeyFiles}
+                error={issue('setup.cacheKeyFiles')}
+                onChange={(v) => setSetup('cacheKeyFiles', v)}
+              />
+              <ListField
+                label="Cached paths"
+                itemName="cached path"
+                placeholder="node_modules"
+                values={setup.cachePaths}
+                error={issue('setup.cachePaths')}
+                onChange={(v) => setSetup('cachePaths', v)}
+              />
+            </div>
+          </SlotSection>
+        </>
+      )}
 
       <SlotSection
         title="Code review passes"
@@ -1000,6 +1083,7 @@ export function ImplementationTab({
       >
         <PassListEditor
           slot="codeReviewPasses"
+          issuePrefix={fullPrefix}
           passes={draft.codeReviewPasses}
           agents={agents}
           issues={issues}
@@ -1015,6 +1099,7 @@ export function ImplementationTab({
       >
         <PassListEditor
           slot="integrationReviewPasses"
+          issuePrefix={fullPrefix}
           passes={draft.integrationReviewPasses}
           agents={agents}
           issues={issues}
@@ -1023,128 +1108,144 @@ export function ImplementationTab({
         />
       </SlotSection>
 
-      <SlotSection
-        title="Where to build"
-        description="Builders, checks and reviewers work in separate copies of the repository, on this machine or in a sandbox."
-        {...slotProps('sandbox')}
-      >
-        <Field
-          label="Backend"
-          hint={
-            sandbox.backend === 'local'
-              ? 'Model-written code runs as your user, with access to your files and network. The host, CPU and memory limits below apply only to a sandbox.'
-              : undefined
-          }
-          error={
-            issue('sandbox.backend') ??
-            (knownBackend?.disabled
-              ? 'This backend is not available in this version. Choose another one.'
-              : undefined)
-          }
+      {scope === 'project' && (
+        <SlotSection
+          title="Where to build"
+          description="Builders, checks and reviewers work in separate copies of the repository, on this machine or in a sandbox."
+          {...slotProps('sandbox')}
         >
-          {(control) => (
-            <select
-              {...control}
-              value={sandbox.backend}
-              onChange={(e) => setSandbox('backend', e.target.value)}
-              className={INPUT_CLASS}
-            >
-              {!knownBackend && <option value={sandbox.backend}>{sandbox.backend}</option>}
-              {BACKENDS.map((b) => (
-                <option key={b.id} value={b.id} disabled={b.disabled}>
-                  {b.label}
-                </option>
-              ))}
-            </select>
-          )}
-        </Field>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <ListField
-            label="Hosts allowed during setup"
-            itemName="setup host"
+          <Field
+            label="Backend"
             hint={
-              <>
-                Host names such as <code>registry.npmjs.org</code> or <code>*.example.com</code>.
-              </>
+              sandbox.backend === 'local'
+                ? 'Model-written code runs as your user, with access to your files and network. The host, CPU and memory limits below apply only to a sandbox.'
+                : undefined
             }
-            placeholder="registry.npmjs.org"
-            values={sandbox.setupAllowedHosts}
-            error={issue('sandbox.setupAllowedHosts')}
-            onChange={(v) => setSandbox('setupAllowedHosts', v)}
-          />
-          <ListField
-            label="Hosts allowed for git hooks"
-            itemName="hook host"
-            hint="With an empty list, git hooks have no network access."
-            placeholder="example.com"
-            values={sandbox.hookAllowedHosts}
-            error={issue('sandbox.hookAllowedHosts')}
-            onChange={(v) => setSandbox('hookAllowedHosts', v)}
-          />
-        </div>
-        <CollapsibleSection
-          triggerLabel={hasLimitIssue ? 'Advanced limits (contains an error)' : 'Advanced limits'}
-        >
+            error={
+              issue('sandbox.backend') ??
+              (knownBackend?.disabled
+                ? 'This backend is not available in this version. Choose another one.'
+                : undefined)
+            }
+          >
+            {(control) => (
+              <select
+                {...control}
+                value={sandbox.backend}
+                onChange={(e) => setSandbox('backend', e.target.value)}
+                className={INPUT_CLASS}
+              >
+                {!knownBackend && <option value={sandbox.backend}>{sandbox.backend}</option>}
+                {BACKENDS.map((b) => (
+                  <option key={b.id} value={b.id} disabled={b.disabled}>
+                    {b.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
           <div className="grid gap-3 sm:grid-cols-2">
-            <NumberField
-              label="Sandboxes at the same time"
-              min={1}
-              value={sandbox.maxConcurrent}
-              error={issue('sandbox.maxConcurrent')}
-              onChange={(v) => setSandbox('maxConcurrent', v)}
+            <ListField
+              label="Hosts allowed during setup"
+              itemName="setup host"
+              hint={
+                <>
+                  Host names such as <code>registry.npmjs.org</code> or <code>*.example.com</code>.
+                </>
+              }
+              placeholder="registry.npmjs.org"
+              values={sandbox.setupAllowedHosts}
+              error={issue('sandbox.setupAllowedHosts')}
+              onChange={(v) => setSandbox('setupAllowedHosts', v)}
             />
-            <NumberField
-              label="CPUs per sandbox"
-              min={1}
-              value={sandbox.cpus}
-              error={issue('sandbox.cpus')}
-              onChange={(v) => setSandbox('cpus', v)}
-            />
-            <NumberField
-              label="Memory per sandbox (MB)"
-              min={256}
-              value={sandbox.memoryMb}
-              error={issue('sandbox.memoryMb')}
-              onChange={(v) => setSandbox('memoryMb', v)}
-            />
-            <NumberField
-              label="Check timeout (minutes)"
-              min={0.1}
-              integer={false}
-              value={sandbox.checkTimeoutMinutes}
-              error={issue('sandbox.checkTimeoutMinutes')}
-              onChange={(v) => setSandbox('checkTimeoutMinutes', v)}
-            />
-            <TextField
-              label="Custom image (blank for the default)"
-              value={sandbox.image ?? ''}
-              error={issue('sandbox.image')}
-              onChange={(v) => setSandbox('image', v.trim() ? v : null)}
+            <ListField
+              label="Hosts allowed for git hooks"
+              itemName="hook host"
+              hint="With an empty list, git hooks have no network access."
+              placeholder="example.com"
+              values={sandbox.hookAllowedHosts}
+              error={issue('sandbox.hookAllowedHosts')}
+              onChange={(v) => setSandbox('hookAllowedHosts', v)}
             />
           </div>
-        </CollapsibleSection>
-      </SlotSection>
+          <CollapsibleSection
+            triggerLabel={hasLimitIssue ? 'Advanced limits (contains an error)' : 'Advanced limits'}
+          >
+            <div className="grid gap-3 sm:grid-cols-2">
+              <NumberField
+                label="Sandboxes at the same time"
+                min={1}
+                value={sandbox.maxConcurrent}
+                error={issue('sandbox.maxConcurrent')}
+                onChange={(v) => setSandbox('maxConcurrent', v)}
+              />
+              <NumberField
+                label="CPUs per sandbox"
+                min={1}
+                value={sandbox.cpus}
+                error={issue('sandbox.cpus')}
+                onChange={(v) => setSandbox('cpus', v)}
+              />
+              <NumberField
+                label="Memory per sandbox (MB)"
+                min={256}
+                value={sandbox.memoryMb}
+                error={issue('sandbox.memoryMb')}
+                onChange={(v) => setSandbox('memoryMb', v)}
+              />
+              <NumberField
+                label="Check timeout (minutes)"
+                min={0.1}
+                integer={false}
+                value={sandbox.checkTimeoutMinutes}
+                error={issue('sandbox.checkTimeoutMinutes')}
+                onChange={(v) => setSandbox('checkTimeoutMinutes', v)}
+              />
+              <TextField
+                label="Custom image (blank for the default)"
+                value={sandbox.image ?? ''}
+                error={issue('sandbox.image')}
+                onChange={(v) => setSandbox('image', v.trim() ? v : null)}
+              />
+            </div>
+          </CollapsibleSection>
+        </SlotSection>
+      )}
 
       <SlotSection
-        title="Integration branch"
-        description="Finished subtasks land here. SmartFlows never merges it for you."
+        title={scope === 'workflow' ? 'Integration reviews' : 'Integration branch'}
+        description={
+          scope === 'workflow'
+            ? 'Controls how often integration review passes run. Branch prefix and hot files stay project-level.'
+            : 'Finished subtasks land here. SmartFlows never merges it for you.'
+        }
+        overriddenFieldNote={scope === 'project' ? 'Review waves' : undefined}
         {...slotProps('integration')}
       >
-        <div className="grid gap-3 sm:grid-cols-2">
-          <TextField
-            label="Branch prefix"
-            required
-            hint="Tasks that come from GitHub use their own branch."
-            value={integration.branchPrefix}
-            error={issue('integration.branchPrefix')}
-            onChange={(v) => setIntegration('branchPrefix', v)}
-          />
+        <div className={scope === 'project' ? 'grid gap-3 sm:grid-cols-2' : 'max-w-sm'}>
+          {scope === 'project' && (
+            <TextField
+              label="Branch prefix"
+              required
+              hint="Tasks that come from GitHub use their own branch."
+              value={integration.branchPrefix}
+              error={issue('integration.branchPrefix')}
+              onChange={(v) => setIntegration('branchPrefix', v)}
+            />
+          )}
           <Field label="Run integration reviews" error={issue('integration.reviewWaves')}>
             {(control) => (
               <select
                 {...control}
                 value={integration.reviewWaves}
-                onChange={(e) => setIntegration('reviewWaves', e.target.value as 'every' | 'final')}
+                onChange={(e) => {
+                  const nextVal = e.target.value as 'every' | 'final'
+                  if (scope === 'workflow') {
+                    setWorkflowReviewWaves(nextVal)
+                  } else {
+                    setIntegration('reviewWaves', nextVal)
+                  }
+                }}
                 className={INPUT_CLASS}
               >
                 <option value="every">After every wave</option>
@@ -1153,15 +1254,17 @@ export function ImplementationTab({
             )}
           </Field>
         </div>
-        <ListField
-          label="Hot files"
-          itemName="hot file"
-          hint="Shared files that any subtask may change, such as manifests and lockfiles. Patterns are allowed."
-          placeholder="**/package.json"
-          values={integration.hotFiles}
-          error={issue('integration.hotFiles')}
-          onChange={(v) => setIntegration('hotFiles', v)}
-        />
+        {scope === 'project' && (
+          <ListField
+            label="Hot files"
+            itemName="hot file"
+            hint="Shared files that any subtask may change, such as manifests and lockfiles. Patterns are allowed."
+            placeholder="**/package.json"
+            values={integration.hotFiles}
+            error={issue('integration.hotFiles')}
+            onChange={(v) => setIntegration('hotFiles', v)}
+          />
+        )}
       </SlotSection>
     </div>
   )

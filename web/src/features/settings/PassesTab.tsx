@@ -10,10 +10,14 @@ import { Button, StatusPill } from '../../ui'
 export function PassesTab({
   raw,
   effective,
+  scope = 'project',
+  overriddenByDefaultWorkflow,
   onChangeRaw
 }: {
   raw: RawConfigObject
   effective: any
+  scope?: 'project' | 'workflow'
+  overriddenByDefaultWorkflow?: string | null
   onChangeRaw: (next: RawConfigObject) => void
 }) {
   const overridden = raw.planning?.masterReviewPasses !== undefined
@@ -37,12 +41,26 @@ export function PassesTab({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold text-fg">Master Review Passes</h2>
             <StatusPill
-              label={overridden ? 'Custom override' : `Inherited from ${effective?.preset}`}
+              label={
+                scope === 'workflow'
+                  ? overridden
+                    ? 'From workflow'
+                    : `From preset ${effective?.preset}`
+                  : overridden
+                    ? 'Custom override'
+                    : `Inherited from ${effective?.preset}`
+              }
               tone={overridden ? 'human' : 'neutral'}
             />
+            {scope === 'project' && overriddenByDefaultWorkflow && (
+              <StatusPill
+                label={`Overridden by default workflow ${overriddenByDefaultWorkflow}`}
+                tone="attention"
+              />
+            )}
           </div>
           <p className="text-xs text-fg-secondary">
             Forward-only ordered verification passes evaluated after master plan synthesis.
@@ -57,7 +75,7 @@ export function PassesTab({
               onClick={() => onChangeRaw(resetRawSlot(raw, 'planning.masterReviewPasses'))}
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset to preset</span>
+              <span>{scope === 'workflow' ? 'Reset' : 'Reset to preset'}</span>
             </Button>
           )}
           <Button

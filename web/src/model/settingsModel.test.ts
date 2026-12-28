@@ -5,6 +5,7 @@ import {
   DEFAULT_IMPLEMENTATION_CONFIG,
   UNREAD_CONFIG,
   computePreviewEffective,
+  computeProjectPreviewEffective,
   configWasSaved,
   editConfigText,
   editTargetSubtasks,
@@ -252,6 +253,124 @@ describe('settingsModel', () => {
     expect(
       findAgentReferences('codex', { implementation: { ...implementation, enabled: false } })
     ).toEqual([])
+  })
+
+  it('finds agent references across workflows that inherit project agents and skips self-contained workflows', () => {
+    const raw: RawConfigObject = {
+      version: 1,
+      preset: 'plan-standard',
+      agents: {
+        'claude-opus': { provider: 'claude-code', model: 'claude-opus-4-6', family: 'anthropic' },
+        'agy-gemini': { provider: 'antigravity', model: 'gemini', family: 'google' },
+        'custom-a': { provider: 'opencode', model: 'm', family: 'other' }
+      },
+      workflows: {
+        bugfix: {
+          extends: 'quick-build',
+          planning: {
+            proposals: { agents: ['claude-opus', 'custom-a'] }
+          },
+          implementation: {
+            enabled: true,
+            builder: { agent: 'custom-a' }
+          }
+        },
+        isolated: {
+          extends: 'plan-standard',
+          agents: {
+            'custom-a': { provider: 'opencode', model: 'other', family: 'other' },
+            'claude-opus': { provider: 'claude-code', model: 'claude-opus-4-6', family: 'anthropic' }
+          },
+          planning: {
+            proposals: { agents: ['custom-a'] }
+          }
+        }
+      }
+    }
+    const effective = computePreviewEffective(raw, BUILTIN_PRESETS)
+    const refs = findAgentReferences('custom-a', effective, raw, BUILTIN_PRESETS)
+    expect(refs).toEqual([
+      'workflows.bugfix.planning.proposals.agents',
+      'workflows.bugfix.implementation.builder.agent'
+    ])
+  })
+
+  it('computes project preview without defaultWorkflow overrides so project edits never copy workflow values', () => {
+    const raw: RawConfigObject = {
+      version: 1,
+      preset: 'plan-standard',
+      defaultWorkflow: 'feature',
+      planning: {
+        proposals: { agents: ['claude-opus'] },
+        masterReviewPasses: [
+          {
+            id: 'proj-pass',
+            rubric: 'builtin:security',
+            reviewers: 'different-family',
+            count: 1,
+            defaultReviseRounds: 1
+          }
+        ]
+      },
+      workflows: {
+        feature: {
+          extends: 'full-factory',
+          agents: {
+            'wf-only': { provider: 'opencode', model: 'm', family: 'other' }
+          },
+          planning: {
+            proposals: { agents: ['wf-only'] },
+            masterReviewPasses: []
+          },
+          implementation: {
+            integration: { reviewWaves: 'final' }
+          }
+        }
+      }
+    }
+
+    const projectEffective = computeProjectPreviewEffective(raw, BUILTIN_PRESETS)
+
+    // Base preset comes from defaultWorkflow.extends ('full-factory'), not raw.preset
+    expect(projectEffective.preset).toBe('full-factory')
+
+    // Planning proposals shows the project's ['claude-opus'], not the workflow's ['wf-only']
+    expect(projectEffective.planning.proposals.agents).toEqual(['claude-opus'])
+    const editedProposals = {
+      ...structuredClone(raw),
+      planning: {
+        ...raw.planning,
+        proposals: {
+          ...projectEffective.planning.proposals,
+          agents: [...projectEffective.planning.proposals.agents, 'agy-gemini']
+        }
+      }
+    }
+    expect(editedProposals.planning.proposals.agents).toEqual(['claude-opus', 'agy-gemini'])
+
+    // Master review passes shows the project's pass, not the workflow's empty list
+    expect(projectEffective.planning.masterReviewPasses.map((p: any) => p.id)).toEqual(['proj-pass'])
+
+    // Agents shows the base preset's agents, not the workflow's 'wf-only'
+    expect(Object.hasOwn(projectEffective.agents, 'wf-only')).toBe(false)
+    expect(Object.hasOwn(projectEffective.agents, 'claude-opus')).toBe(true)
+
+    // Agent removal check for a workflow with its own agents does not flag 'wf-only'
+    expect(findAgentReferences('wf-only', projectEffective, raw, BUILTIN_PRESETS)).toEqual([])
+
+    // Editing integration.branchPrefix starts from base preset's reviewWaves ('every'), not workflow's 'final'
+    const editedIntegration = setImplementationField(
+      raw,
+      'integration',
+      'branchPrefix',
+      'proj/',
+      projectEffective.implementation
+    )
+    expect(editedIntegration.implementation?.integration).toEqual({
+      ...BUILTIN_PRESETS['full-factory'].implementation.integration,
+      branchPrefix: 'proj/'
+    })
+    expect(editedIntegration.implementation?.integration?.reviewWaves).toBe('every')
   })
 })
 

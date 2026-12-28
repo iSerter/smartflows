@@ -1,4 +1,4 @@
-import { AlertTriangle, ExternalLink, Plus, RotateCcw, X } from 'lucide-react'
+import { AlertTriangle, ExternalLink, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import React, { useMemo, useState } from 'react'
 import type { ConfigValidationIssue } from '../../api'
@@ -10,6 +10,13 @@ import {
   validateGithubDraft,
   type RawConfigObject
 } from '../../model/settingsModel'
+import {
+  getPresetNames,
+  getProjectWorkflowNames,
+  removeGithubWorkflowLabel,
+  setGithubWorkflow,
+  setGithubWorkflowLabel
+} from '../../model/workflowSettings'
 import { errorMessage, githubQuery } from '../../state/queries'
 import { Button, StatusPill, Switch } from '../../ui'
 
@@ -124,6 +131,38 @@ export function GitHubTab({
 
   const setField = (path: string, value: unknown) => {
     onChangeRaw(setGithubField(raw, path, value))
+  }
+
+  const projectWorkflowNames = useMemo(() => getProjectWorkflowNames(raw), [raw])
+  const builtinPresetNames = useMemo(() => {
+    const projectSet = new Set(projectWorkflowNames)
+    const fromValid = validWorkflowNames.filter((n) => !projectSet.has(n))
+    return fromValid.length > 0 ? fromValid : getPresetNames()
+  }, [projectWorkflowNames, validWorkflowNames])
+
+  const selectedWorkflow = draft.workflow ?? draft.preset ?? ''
+  const isLegacyPresetOnly = Boolean(raw.github?.preset && !raw.github?.workflow)
+  const workflowLabels = draft.workflowLabels ?? {}
+  const [newLabelKey, setNewLabelKey] = useState('')
+  const [newLabelTarget, setNewLabelTarget] = useState(validWorkflowNames[0] ?? 'plan-standard')
+  const [labelError, setLabelError] = useState<string | null>(null)
+
+  const handleAddWorkflowLabel = () => {
+    const label = newLabelKey.trim()
+    if (!label) {
+      setLabelError('Enter a GitHub label name.')
+      return
+    }
+    if (Object.hasOwn(workflowLabels, label)) {
+      setLabelError(`Label "${label}" is already mapped.`)
+      return
+    }
+    const target = validWorkflowNames.includes(newLabelTarget)
+      ? newLabelTarget
+      : (validWorkflowNames[0] ?? 'plan-standard')
+    onChangeRaw(setGithubWorkflowLabel(raw, label, target))
+    setNewLabelKey('')
+    setLabelError(null)
   }
 
   const detectedRepo = ghStatus?.repo || doctor?.github?.repo || null
@@ -335,19 +374,164 @@ export function GitHubTab({
           </div>
 
           <div className="space-y-1">
-            <label className="block text-fg-secondary">Preset override (optional)</label>
+            <label className="block text-fg-secondary">Workflow override (optional)</label>
             <select
-              value={draft.preset ?? ''}
-              onChange={(e) => setField('preset', e.target.value || null)}
+              aria-label="GitHub workflow override"
+              value={selectedWorkflow}
+              onChange={(e) => onChangeRaw(setGithubWorkflow(raw, e.target.value || null))}
               className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-fg"
             >
-              <option value="">Use project preset</option>
-              <option value="plan-standard">plan-standard</option>
-              <option value="plan-deep">plan-deep</option>
-              <option value="full-factory">full-factory</option>
-              <option value="quick-build">quick-build</option>
+              <option value="">Follow project default</option>
+              {selectedWorkflow && !validWorkflowNames.includes(selectedWorkflow) && (
+                <option value={selectedWorkflow}>{selectedWorkflow} (unknown)</option>
+              )}
+              {projectWorkflowNames.length > 0 && (
+                <optgroup label="Project workflows">
+                  {projectWorkflowNames.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="Built-in presets">
+                {builtinPresetNames.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </optgroup>
             </select>
+            {isLegacyPresetOnly && (
+              <p className="text-[11px] text-fg-muted">
+                Currently set via legacy <code>github.preset</code> (<code>{raw.github?.preset}</code>
+                ). Changing this writes <code>github.workflow</code>.
+              </p>
+            )}
+            {allIssues.get('github.workflow') && (
+              <p className="text-[11px] text-danger-fg">{allIssues.get('github.workflow')}</p>
+            )}
           </div>
+        </div>
+
+        {/* Workflow label mapping */}
+        <div className="space-y-2 rounded-xl border border-hairline bg-canvas/50 p-3">
+          <div>
+            <div className="font-medium text-fg">Workflow label mapping</div>
+            <p className="text-[11px] text-fg-muted">
+              Map exact GitHub labels to workflows. These labels only select the workflow; the
+              trigger label or slash command above still starts intake.
+            </p>
+          </div>
+
+          {Object.keys(workflowLabels).length > 0 && (
+            <div className="space-y-1.5">
+              {Object.keys(workflowLabels).map((label) => {
+                if (!Object.hasOwn(workflowLabels, label)) return null
+                const target = workflowLabels[label] ?? ''
+                const rowError = allIssues.get(`github.workflowLabels.${label}`)
+                return (
+                  <div key={label} className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="min-w-[140px] flex-1 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-fg">
+                        {label}
+                      </code>
+                      <select
+                        aria-label={`Workflow for label ${label}`}
+                        value={target}
+                        onChange={(e) =>
+                          onChangeRaw(setGithubWorkflowLabel(raw, label, e.target.value))
+                        }
+                        className="min-w-[160px] rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-fg"
+                      >
+                        {target && !validWorkflowNames.includes(target) && (
+                          <option value={target}>{target} (unknown)</option>
+                        )}
+                        {projectWorkflowNames.length > 0 && (
+                          <optgroup label="Project workflows">
+                            {projectWorkflowNames.map((name) => (
+                              <option key={name} value={name}>
+                                {name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <optgroup label="Built-in presets">
+                          {builtinPresetNames.map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      </select>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        aria-label={`Remove label mapping ${label}`}
+                        onClick={() => onChangeRaw(removeGithubWorkflowLabel(raw, label))}
+                        className="text-danger-fg hover:bg-danger-bg"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                    {rowError && <p className="text-[11px] text-danger-fg">{rowError}</p>}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <input
+              type="text"
+              aria-label="New workflow label"
+              placeholder="workflow:feature"
+              value={newLabelKey}
+              onChange={(e) => {
+                setNewLabelKey(e.target.value)
+                setLabelError(null)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  handleAddWorkflowLabel()
+                }
+              }}
+              className="min-w-[160px] flex-1 rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-xs text-fg"
+            />
+            <select
+              aria-label="Workflow for new label"
+              value={
+                validWorkflowNames.includes(newLabelTarget)
+                  ? newLabelTarget
+                  : (validWorkflowNames[0] ?? '')
+              }
+              onChange={(e) => setNewLabelTarget(e.target.value)}
+              className="min-w-[160px] rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-fg"
+            >
+              {projectWorkflowNames.length > 0 && (
+                <optgroup label="Project workflows">
+                  {projectWorkflowNames.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="Built-in presets">
+                {builtinPresetNames.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+            <Button variant="secondary" size="xs" onClick={handleAddWorkflowLabel}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>Add mapping</span>
+            </Button>
+          </div>
+          {labelError && <p className="text-[11px] text-danger-fg">{labelError}</p>}
         </div>
 
         <div className="grid gap-3 sm:grid-cols-3">

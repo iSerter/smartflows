@@ -49,14 +49,31 @@ function TargetSubtasksInput({
 export function PlanningTab({
   raw,
   effective,
+  scope = 'project',
+  overriddenByDefaultWorkflow,
   onChangeRaw
 }: {
   raw: RawConfigObject
   effective: any
+  scope?: 'project' | 'workflow'
+  overriddenByDefaultWorkflow?: Partial<
+    Record<'clarify' | 'proposals' | 'crossReview' | 'synthesis', string | null>
+  >
   onChangeRaw: (next: RawConfigObject) => void
 }) {
   const agentIds = Object.keys(effective?.agents ?? {})
   const effPlan = effective?.planning ?? {}
+  const presetName = effective?.preset ?? 'plan-standard'
+  const slotPill = (overridden: boolean) =>
+    scope === 'workflow'
+      ? {
+          label: overridden ? 'From workflow' : `From preset ${presetName}`,
+          tone: overridden ? ('human' as const) : ('neutral' as const)
+        }
+      : {
+          label: overridden ? 'Override' : 'Inherited',
+          tone: overridden ? ('human' as const) : ('neutral' as const)
+        }
   const targetSubtasks: TargetSubtasks = { ...DEFAULT_TARGET_SUBTASKS, ...effPlan.synthesis?.targetSubtasks }
   const commitTargetSubtasks = (next: TargetSubtasks) => updateSlot('synthesis', { targetSubtasks: next })
 
@@ -76,12 +93,15 @@ export function PlanningTab({
       {/* Clarify Gate */}
       <section className="rounded-2xl border border-hairline bg-surface p-4 space-y-3 text-xs">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-fg">Clarify Gate</h3>
-            <StatusPill
-              label={raw.planning?.clarify ? 'Override' : 'Inherited'}
-              tone={raw.planning?.clarify ? 'human' : 'neutral'}
-            />
+            <StatusPill {...slotPill(Boolean(raw.planning?.clarify))} />
+            {scope === 'project' && overriddenByDefaultWorkflow?.clarify && (
+              <StatusPill
+                label={`Overridden by default workflow ${overriddenByDefaultWorkflow.clarify}`}
+                tone="attention"
+              />
+            )}
           </div>
           {raw.planning?.clarify && (
             <Button
@@ -124,12 +144,15 @@ export function PlanningTab({
       {/* Proposals */}
       <section className="rounded-2xl border border-hairline bg-surface p-4 space-y-3 text-xs">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-fg">Plan Proposals</h3>
-            <StatusPill
-              label={raw.planning?.proposals ? 'Override' : 'Inherited'}
-              tone={raw.planning?.proposals ? 'human' : 'neutral'}
-            />
+            <StatusPill {...slotPill(Boolean(raw.planning?.proposals))} />
+            {scope === 'project' && overriddenByDefaultWorkflow?.proposals && (
+              <StatusPill
+                label={`Overridden by default workflow ${overriddenByDefaultWorkflow.proposals}`}
+                tone="attention"
+              />
+            )}
           </div>
           {raw.planning?.proposals && (
             <Button
@@ -187,12 +210,15 @@ export function PlanningTab({
       {/* Cross-Review */}
       <section className="rounded-2xl border border-hairline bg-surface p-4 space-y-3 text-xs">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-fg">Cross-Review</h3>
-            <StatusPill
-              label={raw.planning?.crossReview ? 'Override' : 'Inherited'}
-              tone={raw.planning?.crossReview ? 'human' : 'neutral'}
-            />
+            <StatusPill {...slotPill(Boolean(raw.planning?.crossReview))} />
+            {scope === 'project' && overriddenByDefaultWorkflow?.crossReview && (
+              <StatusPill
+                label={`Overridden by default workflow ${overriddenByDefaultWorkflow.crossReview}`}
+                tone="attention"
+              />
+            )}
           </div>
           {raw.planning?.crossReview && (
             <Button
@@ -252,12 +278,15 @@ export function PlanningTab({
       {/* Synthesis */}
       <section className="rounded-2xl border border-hairline bg-surface p-4 space-y-3 text-xs">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-fg">Synthesis &amp; Decomposition</h3>
-            <StatusPill
-              label={raw.planning?.synthesis ? 'Override' : 'Inherited'}
-              tone={raw.planning?.synthesis ? 'human' : 'neutral'}
-            />
+            <StatusPill {...slotPill(Boolean(raw.planning?.synthesis))} />
+            {scope === 'project' && overriddenByDefaultWorkflow?.synthesis && (
+              <StatusPill
+                label={`Overridden by default workflow ${overriddenByDefaultWorkflow.synthesis}`}
+                tone="attention"
+              />
+            )}
           </div>
           {raw.planning?.synthesis && (
             <Button

@@ -442,6 +442,38 @@ export function computePreviewEffective(
 }
 
 /**
+ * Computes the project-level effective preview without laying a named `defaultWorkflow`'s
+ * own slot overrides on top. Project tabs edit the project's own slots against the base
+ * preset (`defaultWorkflow`'s `extends` when a named default is active), so workflow
+ * overrides never mask or overwrite project settings.
+ */
+export function computeProjectPreviewEffective(
+  raw: RawConfigObject,
+  presets: Record<string, any>
+): any {
+  if (!raw.defaultWorkflow) {
+    return computePreviewEffective(raw, presets, null)
+  }
+  const wf =
+    raw.workflows &&
+    typeof raw.workflows === 'object' &&
+    Object.hasOwn(raw.workflows, raw.defaultWorkflow)
+      ? raw.workflows[raw.defaultWorkflow]
+      : undefined
+  const basePreset =
+    wf &&
+    typeof wf === 'object' &&
+    typeof wf.extends === 'string' &&
+    Object.hasOwn(presets, wf.extends)
+      ? wf.extends
+      : Object.hasOwn(presets, raw.defaultWorkflow)
+        ? raw.defaultWorkflow
+        : (raw.preset ?? 'plan-standard')
+  const { defaultWorkflow: _ignoredDefault, workflows: _ignoredWorkflows, ...withoutDefault } = raw
+  return computePreviewEffective({ ...withoutDefault, preset: basePreset }, presets, null)
+}
+
+/**
  * Applies typed text to one bound of the soft subtask target. Returns null when the text is
  * not an integer >= 1. When the bounds cross, the other bound moves to match.
  */
@@ -575,50 +607,74 @@ export function validateGithubDraft(
   return res.ok ? [] : res.issues
 }
 
-/**
- * Mirrors server `validateAgentReferences` plus fallback references so the UI can block
- * agent removal and tell the user every slot referencing that agent.
- */
-export function findAgentReferences(agentId: string, effectiveConfig: any): string[] {
+function collectAgentReferences(agentId: string, config: any, prefix: string): string[] {
+  const p = (path: string) => (prefix ? `${prefix}${path}` : path)
   const refs: string[] = []
-  const planning = effectiveConfig?.planning
+  const planning = config?.planning
   if (planning?.clarify?.enabled && planning.clarify.agent === agentId) {
-    refs.push('planning.clarify.agent')
+    refs.push(p('planning.clarify.agent'))
   }
   if (Array.isArray(planning?.proposals?.agents) && planning.proposals.agents.includes(agentId)) {
-    refs.push('planning.proposals.agents')
+    refs.push(p('planning.proposals.agents'))
   }
   if (planning?.synthesis?.agent === agentId) {
-    refs.push('planning.synthesis.agent')
+    refs.push(p('planning.synthesis.agent'))
   }
   if (planning?.synthesis?.decomposerAgent === agentId) {
-    refs.push('planning.synthesis.decomposerAgent')
+    refs.push(p('planning.synthesis.decomposerAgent'))
   }
   for (const pass of planning?.masterReviewPasses ?? []) {
     if (Array.isArray(pass.reviewers) && pass.reviewers.includes(agentId)) {
-      refs.push(`planning.masterReviewPasses[${pass.id}].reviewers`)
+      refs.push(p(`planning.masterReviewPasses[${pass.id}].reviewers`))
     }
   }
-  const impl = effectiveConfig?.implementation
+  const impl = config?.implementation
   if (impl?.enabled) {
-    if (impl.builder?.agent === agentId) refs.push('implementation.builder.agent')
+    if (impl.builder?.agent === agentId) refs.push(p('implementation.builder.agent'))
     for (const key of ['perWave', 'perSubtask'] as const) {
       for (const [target, id] of Object.entries(impl.builder?.[key] ?? {})) {
-        if (id === agentId) refs.push(`implementation.builder.${key}[${target}]`)
+        if (id === agentId) refs.push(p(`implementation.builder.${key}[${target}]`))
       }
     }
     for (const slot of ['codeReviewPasses', 'integrationReviewPasses'] as const) {
       for (const pass of impl[slot] ?? []) {
         if (Array.isArray(pass.reviewers) && pass.reviewers.includes(agentId)) {
-          refs.push(`implementation.${slot}[${pass.id}].reviewers`)
+          refs.push(p(`implementation.${slot}[${pass.id}].reviewers`))
         }
       }
     }
   }
-  const fallbacks: Record<string, string[]> = effectiveConfig?.fallbacks ?? {}
+  const fallbacks: Record<string, string[]> = config?.fallbacks ?? {}
   for (const [owner, chain] of Object.entries(fallbacks)) {
     if (owner !== agentId && Array.isArray(chain) && chain.includes(agentId)) {
-      refs.push(`fallbacks.${owner}`)
+      refs.push(p(`fallbacks.${owner}`))
+    }
+  }
+  return refs
+}
+
+/**
+ * Mirrors server `validateAgentReferences` plus fallback references so the UI can block
+ * agent removal and tell the user every slot referencing that agent, including project workflows
+ * that inherit the project's agents.
+ */
+export function findAgentReferences(
+  agentId: string,
+  effectiveConfig: any,
+  raw?: RawConfigObject,
+  presets?: Record<string, any>
+): string[] {
+  const refs = collectAgentReferences(agentId, effectiveConfig, '')
+  const workflows = raw?.workflows
+  if (workflows && typeof workflows === 'object' && !Array.isArray(workflows)) {
+    for (const wfName of Object.keys(workflows)) {
+      if (!Object.hasOwn(workflows, wfName)) continue
+      const wf = workflows[wfName]
+      if (!wf || typeof wf !== 'object' || Array.isArray(wf)) continue
+      // A workflow that defines its own agents does not depend on the project's.
+      if (wf.agents !== undefined) continue
+      const wfEffective = presets ? computePreviewEffective(raw, presets, wfName) : wf
+      refs.push(...collectAgentReferences(agentId, wfEffective, `workflows.${wfName}.`))
     }
   }
   return refs

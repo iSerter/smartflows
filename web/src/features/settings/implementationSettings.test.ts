@@ -11,9 +11,15 @@ import {
   updateRawPreset,
   type RawConfigObject
 } from '../../model/settingsModel'
+import { applyWorkflowEditorRaw, workflowToEditorRaw } from '../../model/workflowSettings'
 import { DoctorTab, SandboxSection, type SandboxReport } from './DoctorTab'
-import { findMalformedSlot, ImplementationTab } from './ImplementationTab'
+import {
+  findMalformedSlot,
+  ImplementationTab,
+  setWorkflowIntegrationReviewWaves
+} from './ImplementationTab'
 import { parseConfigIssues } from './SettingsView'
+import { WorkflowsTab } from './WorkflowsTab'
 
 const noop = () => {}
 
@@ -120,6 +126,146 @@ describe('ImplementationTab', () => {
     const raw = { version: 1, implementation: { checks: 'make' } } as unknown as RawConfigObject
     expect(renderTab(raw)).toContain('implementation.checks')
     expect(findMalformedSlot(BUILTIN_PRESETS['full-factory'].implementation)).toBeNull()
+  })
+
+  it('in workflow scope hides project-only cards, shows slot sources, and prefixes server issues', () => {
+    const projectRaw: RawConfigObject = {
+      version: 1,
+      preset: 'plan-standard',
+      implementation: { checks: ['pnpm test'] },
+      workflows: {
+        bugfix: {
+          extends: 'quick-build',
+          implementation: {
+            enabled: true,
+            integration: { reviewWaves: 'final' }
+          }
+        }
+      }
+    }
+    const wfEditorRaw = workflowToEditorRaw(projectRaw.workflows!.bugfix)
+    const wfEffective = computePreviewEffective(projectRaw, BUILTIN_PRESETS, 'bugfix')
+    const html = renderToStaticMarkup(
+      createElement(ImplementationTab, {
+        scope: 'workflow',
+        issuePrefix: 'workflows.bugfix.',
+        raw: wfEditorRaw,
+        effective: wfEffective,
+        slotSources: {
+          enabled: 'workflow',
+          builder: 'preset',
+          checks: 'project',
+          codeReviewPasses: 'preset',
+          integrationReviewPasses: 'preset',
+          integration: 'workflow'
+        },
+        serverIssues: [
+          { path: 'workflows.bugfix.implementation.builder.agent', message: 'Unknown workflow builder' },
+          { path: 'implementation.builder.agent', message: 'Project error should be ignored' }
+        ],
+        onChangeRaw: noop,
+        onOpenJson: noop
+      })
+    )
+
+    // Project-only cards and fields are hidden
+    expect(html).not.toContain('Setup command')
+    expect(html).not.toContain('Setup cache')
+    expect(html).not.toContain('Where to build')
+    expect(html).not.toContain('>Branch prefix</label>')
+    expect(html).not.toContain('>Hot files</label>')
+    expect(html).not.toContain('Check this machine in Doctor')
+
+    // Workflow-allowed cards and slot sources are shown
+    expect(html).toContain('Integration reviews')
+    expect(html).toContain('Run integration reviews')
+    expect(html).toContain('>From workflow<')
+    expect(html).toContain('>From project<')
+    expect(html).toContain('>From preset quick-build<')
+
+    // Prefixed server issue appears; unprefixed project issue does not
+    expect(html).toContain('Unknown workflow builder')
+    expect(html).not.toContain('Project error should be ignored')
+
+    // ImplementationTab's workflow-scope write path writes ONLY reviewWaves in integration
+    const fromTab = setWorkflowIntegrationReviewWaves(wfEditorRaw, 'every')
+    expect(fromTab.implementation?.integration).toEqual({ reviewWaves: 'every' })
+    expect('branchPrefix' in (fromTab.implementation?.integration ?? {})).toBe(false)
+    expect('hotFiles' in (fromTab.implementation?.integration ?? {})).toBe(false)
+
+    // Also works when workflow had no prior implementation.integration object
+    const fromFresh = setWorkflowIntegrationReviewWaves({ version: 1, preset: 'quick-build' }, 'final')
+    expect(fromFresh.implementation).toEqual({ integration: { reviewWaves: 'final' } })
+
+    const edited = applyWorkflowEditorRaw(projectRaw, 'bugfix', fromTab)
+    expect(edited.workflows?.bugfix?.implementation?.integration).toEqual({ reviewWaves: 'every' })
+    expect(() => RawSmartFlowsConfigSchema.parse(edited)).not.toThrow()
+  })
+
+  it('in project scope marks slots overridden by the default workflow', () => {
+    const raw: RawConfigObject = {
+      version: 1,
+      preset: 'plan-standard',
+      defaultWorkflow: 'feature',
+      workflows: {
+        feature: {
+          extends: 'full-factory',
+          implementation: { checks: ['pnpm test'], integration: { reviewWaves: 'final' } }
+        }
+      }
+    }
+    const html = renderToStaticMarkup(
+      createElement(ImplementationTab, {
+        raw,
+        effective: computePreviewEffective(raw, BUILTIN_PRESETS),
+        overriddenByDefaultWorkflow: { checks: 'feature', integration: 'feature' },
+        onChangeRaw: noop,
+        onOpenDoctor: noop,
+        onOpenJson: noop
+      })
+    )
+    expect(html).toContain('Overridden by default workflow feature')
+    expect(html).toContain('Review waves overridden by default workflow feature')
+  })
+})
+
+describe('WorkflowsTab', () => {
+  it('renders project workflows, built-in presets, broken reasons, and workflow-scoped server issues', () => {
+    const raw: RawConfigObject = {
+      version: 1,
+      preset: 'plan-standard',
+      workflows: {
+        bugfix: { extends: 'quick-build', description: 'Fast bug fixes' }
+      }
+    }
+    const html = renderToStaticMarkup(
+      createElement(WorkflowsTab, {
+        raw,
+        presets: BUILTIN_PRESETS,
+        catalog: [
+          {
+            choice: 'bugfix',
+            name: 'bugfix',
+            kind: 'workflow',
+            basePreset: 'quick-build',
+            isDefault: false,
+            available: false,
+            unavailableReason: 'Unknown agent ghost'
+          }
+        ],
+        tasks: [],
+        serverIssues: [
+          { path: 'workflows.bugfix.planning.proposals.agents', message: 'Unknown agent ghost' }
+        ],
+        onChangeRaw: noop,
+        onOpenJson: noop
+      })
+    )
+    expect(html).toContain('bugfix')
+    expect(html).toContain('plan-standard')
+    expect(html).toContain('plan-deep')
+    expect(html).toContain('Unknown agent ghost')
+    expect(html).toContain('Broken')
   })
 })
 

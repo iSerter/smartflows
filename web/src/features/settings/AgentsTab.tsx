@@ -6,15 +6,41 @@ import {
   resetRawSlot,
   type RawConfigObject
 } from '../../model/settingsModel'
+import type { WorkflowSlotSource } from '../../model/workflowSettings'
 import { Button, StatusPill, Switch, pushToast } from '../../ui'
+
+function sourcePill(
+  scope: 'project' | 'workflow',
+  overridden: boolean,
+  source: WorkflowSlotSource | undefined,
+  preset: string | undefined
+) {
+  if (scope === 'workflow') {
+    if (source === 'workflow') return { label: 'From workflow', tone: 'human' as const }
+    if (source === 'project') return { label: 'From project', tone: 'info' as const }
+    return { label: `From preset ${preset ?? 'plan-standard'}`, tone: 'neutral' as const }
+  }
+  return {
+    label: overridden ? 'Custom override' : `Inherited from ${preset}`,
+    tone: overridden ? ('human' as const) : ('neutral' as const)
+  }
+}
 
 export function AgentsTab({
   raw,
   effective,
+  scope = 'project',
+  presets,
+  slotSources,
+  overriddenByDefaultWorkflow,
   onChangeRaw
 }: {
   raw: RawConfigObject
   effective: any
+  scope?: 'project' | 'workflow'
+  presets?: Record<string, any>
+  slotSources?: { agents?: WorkflowSlotSource; fallbacks?: WorkflowSlotSource }
+  overriddenByDefaultWorkflow?: { agents?: string | null; fallbacks?: string | null }
   onChangeRaw: (next: RawConfigObject) => void
 }) {
   const [newId, setNewId] = useState('')
@@ -64,7 +90,10 @@ export function AgentsTab({
   }
 
   const handleRemoveAgent = (id: string) => {
-    const refs = findAgentReferences(id, effective)
+    const refs =
+      scope === 'project'
+        ? findAgentReferences(id, effective, raw, presets)
+        : findAgentReferences(id, effective)
     if (refs.length > 0) {
       setBlockedRemove({ id, refs })
       return
@@ -94,12 +123,18 @@ export function AgentsTab({
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-fg">Agents</h2>
-              <StatusPill
-                label={agentsOverridden ? 'Custom override' : `Inherited from ${effective?.preset}`}
-                tone={agentsOverridden ? 'human' : 'neutral'}
-              />
+              {(() => {
+                const pill = sourcePill(scope, agentsOverridden, slotSources?.agents, effective?.preset)
+                return <StatusPill label={pill.label} tone={pill.tone} />
+              })()}
+              {scope === 'project' && overriddenByDefaultWorkflow?.agents && (
+                <StatusPill
+                  label={`Overridden by default workflow ${overriddenByDefaultWorkflow.agents}`}
+                  tone="attention"
+                />
+              )}
             </div>
             <p className="text-xs text-fg-secondary">
               Configure provider, model, family, reasoning effort, and subscription-auth enforcement.
@@ -112,7 +147,7 @@ export function AgentsTab({
               onClick={() => onChangeRaw(resetRawSlot(raw, 'agents'))}
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset to preset</span>
+              <span>{scope === 'workflow' ? 'Reset' : 'Reset to preset'}</span>
             </Button>
           )}
         </div>
@@ -128,7 +163,7 @@ export function AgentsTab({
               ))}
             </ul>
             <div className="text-[11px]">
-              Reassign those slots in Planning, Passes, or Fallbacks first.
+              Reassign those slots in Planning, Passes, Implementation, Workflows, or Fallbacks first.
             </div>
           </div>
         )}
@@ -255,12 +290,23 @@ export function AgentsTab({
       <section className="space-y-3 border-t border-hairline pt-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-fg">Fallback Chains</h2>
-              <StatusPill
-                label={fallbacksOverridden ? 'Custom override' : `Inherited from ${effective?.preset}`}
-                tone={fallbacksOverridden ? 'human' : 'neutral'}
-              />
+              {(() => {
+                const pill = sourcePill(
+                  scope,
+                  fallbacksOverridden,
+                  slotSources?.fallbacks,
+                  effective?.preset
+                )
+                return <StatusPill label={pill.label} tone={pill.tone} />
+              })()}
+              {scope === 'project' && overriddenByDefaultWorkflow?.fallbacks && (
+                <StatusPill
+                  label={`Overridden by default workflow ${overriddenByDefaultWorkflow.fallbacks}`}
+                  tone="attention"
+                />
+              )}
             </div>
             <p className="text-xs text-fg-secondary">
               Ordered fallback agents tried automatically if a primary CLI hits quota or auth failure.
@@ -273,7 +319,7 @@ export function AgentsTab({
               onClick={() => onChangeRaw(resetRawSlot(raw, 'fallbacks'))}
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset to preset</span>
+              <span>{scope === 'workflow' ? 'Reset' : 'Reset to preset'}</span>
             </Button>
           )}
         </div>
