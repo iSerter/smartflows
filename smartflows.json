@@ -9,11 +9,29 @@
       "family": "anthropic",
       "effort": "high"
     },
+    "claude-opus-medium": {
+      "provider": "claude-code",
+      "model": "opus",
+      "family": "anthropic",
+      "effort": "medium"
+    },
+    "claude-sonnet": {
+      "provider": "claude-code",
+      "model": "sonnet",
+      "family": "anthropic",
+      "effort": "medium"
+    },
     "agy-gemini": {
       "provider": "antigravity",
       "model": "gemini-4-neon-high",
       "family": "google",
       "effort": "high"
+    },
+    "agy-gemini-medium": {
+      "provider": "antigravity",
+      "model": "gemini-4-neon-medium",
+      "family": "google",
+      "effort": "medium"
     },
     "codex": {
       "provider": "codex",
@@ -28,16 +46,33 @@
       "effort": "medium"
     }
   },
+  "planning": {
+    "clarify": { "enabled": true, "agent": "claude-opus" },
+    "proposals": { "agents": ["claude-opus", "agy-gemini"], "blind": true },
+    "synthesis": {
+      "agent": "claude-opus",
+      "decomposerAgent": "claude-opus",
+      "maxAutoRevisionsPerInvocation": 2
+    },
+    "masterReviewPasses": [
+      {
+        "id": "sufficiency",
+        "rubric": "builtin:plan-sufficiency",
+        "reviewers": ["agy-gemini"],
+        "defaultReviseRounds": 1
+      }
+    ]
+  },
   "implementation": {
     "enabled": true,
+    "builder": { "agent": "claude-sonnet" },
     "worktreeSetupCmd": "pnpm install --frozen-lockfile",
     "checks": ["pnpm typecheck", "pnpm test --maxWorkers=4 --minWorkers=1"],
     "codeReviewPasses": [
       {
         "id": "code-review",
         "rubric": "builtin:code-review",
-        "reviewers": "different-family",
-        "count": 1,
+        "reviewers": ["claude-opus-medium"],
         "defaultReviseRounds": 1
       }
     ],
@@ -45,8 +80,7 @@
       {
         "id": "integration-review",
         "rubric": "builtin:integration-review",
-        "reviewers": "different-family",
-        "count": 1,
+        "reviewers": ["agy-gemini"],
         "defaultReviseRounds": 1
       }
     ],
