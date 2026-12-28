@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "slug": "10-local-build-followups",
+  "createdAt": "2026-12-27T15:23:31.814Z",
+  "updatedAt": "2026-12-27T15:23:31.814Z",
+  "preset": "plan-standard",
+  "brief": {
+    "path": "00-task-brief.md",
+    "sha256": "92cce0f9b6c94d7288b7a9a2c76611d7dae54d980aad2a1cd917f0298263936b"
+  },
+  "proposals": [],
+  "proposalReviews": [],
+  "masterReviews": []
+}
