@@ -14,7 +14,9 @@ import {
 import { computeRepoId } from '../engine/utils'
 import type { SmartFlowsEngine, SmartFlowsLiveEvent } from '../engine/workflows'
 import { effectiveGithubEnabled } from '../schemas/githubSafety'
+import { BUILTIN_PRESETS } from '../schemas/presets'
 import type { DoctorAlert } from '../schemas/wireTypes'
+import { workflowNames } from '../schemas/workflowLayers'
 import { GhCliTransport } from './ghTransport'
 import { IntakeWorker } from './intake'
 import { ProjectPoller } from './poller'
@@ -170,7 +172,7 @@ export class GithubPollerManager {
     const loaded = loadProjectConfig(proj.path)
     const cfg = loaded.effective
 
-    if (!effectiveGithubEnabled(cfg.github)) {
+    if (!effectiveGithubEnabled(cfg.github, workflowNames(loaded.raw, BUILTIN_PRESETS))) {
       await this.teardownProject(projectId)
       this.inactiveStatusByProject.set(projectId, {
         state: 'disabled',
@@ -394,7 +396,8 @@ export class GithubPollerManager {
   private async onMilestone(rt: ManagedProjectRuntime, event: MilestoneEvent): Promise<void> {
     if (this.stopped || this.runtimes.get(rt.projectId) !== rt) return
     // The settings may have changed since the last reconcile.
-    if (!effectiveGithubEnabled(loadProjectConfig(rt.repoRoot).effective.github)) return
+    const loaded = loadProjectConfig(rt.repoRoot)
+    if (!effectiveGithubEnabled(loaded.effective.github, workflowNames(loaded.raw, BUILTIN_PRESETS))) return
     let outcome: SyncOutcome
     try {
       outcome = await rt.syncer.syncMilestone(event)
@@ -469,8 +472,9 @@ export class GithubPollerManager {
       return { httpStatus: 403, body: { rejected: 'disabled' } }
     }
 
-    const cfg = loadProjectConfig(rt.repoRoot).effective.github
-    if (!effectiveGithubEnabled(cfg)) {
+    const loaded = loadProjectConfig(rt.repoRoot)
+    const cfg = loaded.effective.github
+    if (!effectiveGithubEnabled(cfg, workflowNames(loaded.raw, BUILTIN_PRESETS))) {
       return { httpStatus: 403, body: { rejected: 'disabled' } }
     }
 
@@ -744,7 +748,8 @@ export function createGithubManagerIfNeeded(
   if (!forceCreate) {
     const anyEnabled = opts.listProjects().some((p) => {
       try {
-        return effectiveGithubEnabled(loadProjectConfig(p.path).effective.github)
+        const loaded = loadProjectConfig(p.path)
+        return effectiveGithubEnabled(loaded.effective.github, workflowNames(loaded.raw, BUILTIN_PRESETS))
       } catch {
         return false
       }

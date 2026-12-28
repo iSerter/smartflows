@@ -4,6 +4,10 @@ import {
   type GithubSafetyIssue
 } from '../../../src/schemas/githubSafety'
 import { DEFAULT_TARGET_SUBTASKS, type TargetSubtasks } from '../../../src/schemas/subtaskSizing'
+import {
+  flattenWorkflow,
+  type WorkflowChoice
+} from '../../../src/schemas/workflowLayers'
 
 export interface RawGithubConfigObject {
   enabled?: boolean
@@ -24,6 +28,8 @@ export interface RawGithubConfigObject {
   createDraftPr?: boolean
   workbenchBaseUrl?: string | null
   preset?: string | null
+  workflow?: string | null
+  workflowLabels?: Record<string, string>
 }
 
 export const DEFAULT_GITHUB_CONFIG: GithubConfigLike = {
@@ -44,7 +50,9 @@ export const DEFAULT_GITHUB_CONFIG: GithubConfigLike = {
   branchPrefix: 'smartflows/',
   createDraftPr: true,
   workbenchBaseUrl: null,
-  preset: null
+  preset: null,
+  workflow: null,
+  workflowLabels: {}
 }
 
 export type ReviewPassDraft = NonNullable<
@@ -139,6 +147,8 @@ export interface RawConfigObject {
   version?: 1
   tasksDir?: string
   preset?: string
+  defaultWorkflow?: string
+  workflows?: Record<string, any>
   agents?: Record<string, any>
   fallbacks?: Record<string, string[]>
   planning?: {
@@ -347,38 +357,87 @@ export function resetRawSlot(
 
 /**
  * Computes effective view from raw + preset template for display/placeholders,
- * mirroring server `resolveEffectiveConfig` slot override semantics.
+ * mirroring server `resolveWorkflow` / `resolveEffectiveConfig` slot override semantics.
  */
 export function computePreviewEffective(
   raw: RawConfigObject,
-  presets: Record<string, any>
+  presets: Record<string, any>,
+  choice: WorkflowChoice = null
 ): any {
-  const presetName = raw.preset ?? 'plan-standard'
+  const flat = flattenWorkflow(raw, choice, presets) as RawConfigObject
+  const presetName = flat.preset ?? 'plan-standard'
   const preset = structuredClone(presets[presetName] ?? presets['plan-standard'] ?? {})
+
+  const agents = flat.agents
+    ? Object.fromEntries(
+        Object.entries(structuredClone(flat.agents)).map(([id, cfg]: [string, any]) => [
+          id,
+          { effort: 'medium', requireSubscriptionAuth: true, ...cfg }
+        ])
+      )
+    : preset.agents ?? {}
+
+  const masterReviewPasses =
+    flat.planning?.masterReviewPasses !== undefined
+      ? structuredClone(flat.planning.masterReviewPasses)
+      : preset.planning?.masterReviewPasses ?? []
+
+  const sumReviseRounds = masterReviewPasses.reduce(
+    (acc: number, p: { defaultReviseRounds?: number }) => acc + (p.defaultReviseRounds ?? 0),
+    0
+  )
+
+  const synthesisBase =
+    flat.planning?.synthesis !== undefined
+      ? {
+          allowAutoApproveForSplit: false,
+          targetSubtasks: { ...DEFAULT_TARGET_SUBTASKS },
+          ...structuredClone(flat.planning.synthesis)
+        }
+      : preset.planning?.synthesis
+
+  const synthesis = synthesisBase
+    ? {
+        ...synthesisBase,
+        maxAutoRevisionsPerInvocation:
+          synthesisBase.maxAutoRevisionsPerInvocation ?? Math.max(1, sumReviseRounds)
+      }
+    : undefined
+
   return {
     ...preset,
+    ...(flat.$schema ? { $schema: flat.$schema } : {}),
     version: 1,
     preset: presetName,
-    tasksDir: raw.tasksDir ?? preset.tasksDir,
-    agents: raw.agents ? structuredClone(raw.agents) : preset.agents ?? {},
-    fallbacks: raw.fallbacks ? structuredClone(raw.fallbacks) : preset.fallbacks ?? {},
+    tasksDir: flat.tasksDir ?? preset.tasksDir,
+    agents,
+    fallbacks: flat.fallbacks ? structuredClone(flat.fallbacks) : preset.fallbacks ?? {},
     planning: {
-      clarify: raw.planning?.clarify ?? preset.planning?.clarify,
-      proposals: raw.planning?.proposals ?? preset.planning?.proposals,
-      crossReview: raw.planning?.crossReview ?? preset.planning?.crossReview,
-      // The server fills this field from the schema default, never from the preset.
-      synthesis: raw.planning?.synthesis
-        ? { targetSubtasks: { ...DEFAULT_TARGET_SUBTASKS }, ...raw.planning.synthesis }
-        : preset.planning?.synthesis,
-      masterReviewPasses:
-        raw.planning?.masterReviewPasses ?? preset.planning?.masterReviewPasses ?? []
+      clarify:
+        flat.planning?.clarify !== undefined
+          ? structuredClone(flat.planning.clarify)
+          : preset.planning?.clarify,
+      proposals:
+        flat.planning?.proposals !== undefined
+          ? { blind: true, ...structuredClone(flat.planning.proposals) }
+          : preset.planning?.proposals,
+      crossReview:
+        flat.planning?.crossReview !== undefined
+          ? {
+              policy: 'different-family',
+              rubric: 'builtin:cross-review',
+              ...structuredClone(flat.planning.crossReview)
+            }
+          : preset.planning?.crossReview,
+      synthesis,
+      masterReviewPasses
     },
-    concurrency: { ...(preset.concurrency ?? {}), ...(raw.concurrency ?? {}) },
-    git: { ...(preset.git ?? {}), ...(raw.git ?? {}) },
-    safety: { ...(preset.safety ?? {}), ...(raw.safety ?? {}) },
-    server: { ...(preset.server ?? {}), ...(raw.server ?? {}) },
-    github: getGithubDraft(raw, preset.github),
-    implementation: getImplementationDraft(raw, preset.implementation)
+    concurrency: { ...(preset.concurrency ?? {}), ...(flat.concurrency ?? {}) },
+    git: { ...(preset.git ?? {}), ...(flat.git ?? {}) },
+    safety: { ...(preset.safety ?? {}), ...(flat.safety ?? {}) },
+    server: { ...(preset.server ?? {}), ...(flat.server ?? {}) },
+    github: getGithubDraft(flat, preset.github),
+    implementation: getImplementationDraft(flat, preset.implementation)
   }
 }
 
@@ -473,6 +532,11 @@ export function getGithubDraft(
   return {
     ...base,
     ...override,
+    workflow: 'workflow' in override ? override.workflow ?? null : base.workflow,
+    workflowLabels:
+      override.workflowLabels !== undefined
+        ? structuredClone(override.workflowLabels)
+        : structuredClone(base.workflowLabels),
     triggers: {
       label:
         override.triggers && 'label' in override.triggers
@@ -503,8 +567,11 @@ export function setGithubField(
   return next
 }
 
-export function validateGithubDraft(draft: GithubConfigLike): GithubSafetyIssue[] {
-  const res = validateGithubSafety(draft)
+export function validateGithubDraft(
+  draft: GithubConfigLike,
+  validWorkflowNames: readonly string[]
+): GithubSafetyIssue[] {
+  const res = validateGithubSafety(draft, validWorkflowNames)
   return res.ok ? [] : res.issues
 }
 

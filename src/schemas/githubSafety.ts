@@ -22,6 +22,8 @@ export interface GithubConfigLike {
   createDraftPr: boolean
   workbenchBaseUrl: string | null
   preset: string | null
+  workflow: string | null
+  workflowLabels: Record<string, string>
 }
 
 export interface GithubSafetyIssue {
@@ -36,7 +38,10 @@ export type GithubSafetyResult =
 const GITHUB_REPO_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/
 const BRANCH_PREFIX_SAFE_RE = /^[A-Za-z0-9._/-]+\/$/
 
-export function validateGithubSafety(g: GithubConfigLike): GithubSafetyResult {
+export function validateGithubSafety(
+  g: GithubConfigLike,
+  validWorkflowNames: readonly string[]
+): GithubSafetyResult {
   const issues: GithubSafetyIssue[] = []
 
   const nonEmptyActors = (g.allowedActors ?? [])
@@ -96,6 +101,34 @@ export function validateGithubSafety(g: GithubConfigLike): GithubSafetyResult {
     })
   }
 
+  if (g.preset && g.workflow && g.preset !== g.workflow) {
+    issues.push({
+      path: 'github.workflow',
+      message: `github.workflow ('${g.workflow}') and github.preset ('${g.preset}') cannot have different values.`
+    })
+  }
+
+  const validSet = new Set(validWorkflowNames)
+  if (g.workflow !== null && g.workflow !== undefined && !validSet.has(g.workflow)) {
+    issues.push({
+      path: 'github.workflow',
+      message: `Unknown workflow '${g.workflow}'. Valid workflows: ${validWorkflowNames.join(', ')}.`
+    })
+  }
+
+  if (g.workflowLabels && typeof g.workflowLabels === 'object') {
+    for (const label of Object.keys(g.workflowLabels)) {
+      if (!Object.hasOwn(g.workflowLabels, label)) continue
+      const target = g.workflowLabels[label]
+      if (!target || !validSet.has(target)) {
+        issues.push({
+          path: `github.workflowLabels.${label}`,
+          message: `Unknown workflow '${target ?? ''}' for label '${label}'. Valid workflows: ${validWorkflowNames.join(', ')}.`
+        })
+      }
+    }
+  }
+
   if (issues.length > 0) {
     return { ok: false, issues }
   }
@@ -106,6 +139,9 @@ export function validateGithubSafety(g: GithubConfigLike): GithubSafetyResult {
  * Load-time gate: an unsafe enabled config is treated as disabled (with a critical
  * alert surfaced separately) so local workflows are never locked out.
  */
-export function effectiveGithubEnabled(g: GithubConfigLike): boolean {
-  return Boolean(g.enabled) && validateGithubSafety(g).ok
+export function effectiveGithubEnabled(
+  g: GithubConfigLike,
+  validWorkflowNames: readonly string[]
+): boolean {
+  return Boolean(g.enabled) && validateGithubSafety(g, validWorkflowNames).ok
 }

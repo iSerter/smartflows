@@ -31,7 +31,14 @@ import {
   validateGithubSafety,
   type GithubSafetyIssue
 } from '../schemas/githubSafety'
-import { resolveEffectiveConfig } from '../schemas/presets'
+import {
+  BUILTIN_PRESETS,
+  UnknownWorkflowError,
+  WorkflowUnavailableError,
+  resolveEffectiveConfig,
+  resolveWorkflow
+} from '../schemas/presets'
+import { workflowNames } from '../schemas/workflowLayers'
 import type { DoctorAlert } from '../schemas/wireTypes'
 import { toIssues } from '../schemas/zodIssues'
 import { collectAuthAlerts, requiredAgentIds } from './alerts'
@@ -100,8 +107,9 @@ export function loadProjectConfig(repoRoot: string): {
   const parsedJson = JSON.parse(fs.readFileSync(configPath, 'utf-8'))
   const raw = withReadableIssues(() => RawSmartFlowsConfigSchema.parse(parsedJson))
   const effective = withReadableIssues(() => resolveEffectiveConfig(raw))
+  const validNames = workflowNames(raw, BUILTIN_PRESETS)
   const githubRawEnabled = effective.github.enabled
-  const safety = validateGithubSafety(effective.github)
+  const safety = validateGithubSafety(effective.github, validNames)
   if (githubRawEnabled && !safety.ok) {
     effective.github = { ...effective.github, enabled: false }
   }
@@ -130,10 +138,63 @@ export function saveProjectConfig(
   rawInput: unknown
 ): { configPath: string; effective: EffectiveSmartFlowsConfig } {
   const raw = withReadableIssues(() => RawSmartFlowsConfigSchema.parse(rawInput))
-  const effective = withReadableIssues(() => resolveEffectiveConfig(raw))
-  const safety = validateGithubSafety(effective.github)
+  let effective: EffectiveSmartFlowsConfig
+  try {
+    effective = withReadableIssues(() => resolveEffectiveConfig(raw))
+  } catch (err) {
+    if (err instanceof UnknownWorkflowError) {
+      throw new ConfigValidationError([{ path: 'defaultWorkflow', message: err.message }])
+    }
+    if (err instanceof WorkflowUnavailableError) {
+      const isCustomDefault = Boolean(
+        raw.defaultWorkflow && raw.workflows && Object.hasOwn(raw.workflows, raw.defaultWorkflow)
+      )
+      const issuePath = isCustomDefault
+        ? err.path
+          ? `workflows.${raw.defaultWorkflow}.${err.path}`
+          : `workflows.${raw.defaultWorkflow}`
+        : err.path ?? ''
+      throw new ConfigValidationError([{ path: issuePath, message: err.reason }])
+    }
+    throw err
+  }
+
+  const issues: GithubSafetyIssue[] = []
+  if (raw.workflows) {
+    for (const wfName of Object.keys(raw.workflows)) {
+      if (!Object.hasOwn(raw.workflows, wfName)) continue
+      try {
+        resolveWorkflow(raw, wfName)
+      } catch (err) {
+        if (err instanceof WorkflowUnavailableError) {
+          issues.push({
+            path: err.path ? `workflows.${wfName}.${err.path}` : `workflows.${wfName}`,
+            message: err.reason
+          })
+        } else if (err instanceof ZodError) {
+          for (const iss of toIssues(err)) {
+            issues.push({
+              path: iss.path ? `workflows.${wfName}.${iss.path}` : `workflows.${wfName}`,
+              message: iss.message
+            })
+          }
+        } else {
+          issues.push({
+            path: `workflows.${wfName}`,
+            message: err instanceof Error ? err.message : String(err)
+          })
+        }
+      }
+    }
+  }
+
+  const validNames = workflowNames(raw, BUILTIN_PRESETS)
+  const safety = validateGithubSafety(effective.github, validNames)
   if (!safety.ok) {
-    throw new ConfigValidationError(safety.issues)
+    issues.push(...safety.issues)
+  }
+  if (issues.length > 0) {
+    throw new ConfigValidationError(issues)
   }
   const configPath = path.join(repoRoot, CONFIG_FILENAME)
   writeJsonAtomic(configPath, raw)
@@ -648,6 +709,7 @@ export async function collectAlertsForProject(params: SandboxProbeOptions & {
     codexAuthPerms: checkCodexAuthFilePerms(),
     githubRawEnabled: loaded.githubRawEnabled,
     githubSafetyIssues: loaded.githubSafetyIssues,
+    validWorkflowNames: workflowNames(loaded.raw, BUILTIN_PRESETS),
     legacySandboxNames: loaded.legacySandboxNames
   })
 }
@@ -748,6 +810,7 @@ export async function runDoctor(params: SandboxProbeOptions & {
     codexAuthPerms: checkCodexAuthFilePerms(),
     githubRawEnabled: loaded.githubRawEnabled,
     githubSafetyIssues: loaded.githubSafetyIssues,
+    validWorkflowNames: workflowNames(loaded.raw, BUILTIN_PRESETS),
     legacySandboxNames: loaded.legacySandboxNames
   })
 

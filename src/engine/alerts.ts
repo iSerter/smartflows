@@ -1,4 +1,4 @@
-import type { EffectiveSmartFlowsConfig } from '../schemas/config'
+import { PRESET_NAMES, type EffectiveSmartFlowsConfig } from '../schemas/config'
 import { validateGithubSafety, type GithubSafetyIssue } from '../schemas/githubSafety'
 import { alertSeverityRank, type DoctorAlert } from '../schemas/wireTypes'
 import type { GhAuthStatus } from '../github/types'
@@ -199,6 +199,7 @@ export function collectAuthAlerts(params: {
   codexAuthPerms?: CodexAuthPermsResult
   githubRawEnabled?: boolean
   githubSafetyIssues?: GithubSafetyIssue[]
+  validWorkflowNames?: readonly string[]
   /** Ignored unless implementation is enabled. */
   sandbox?: SandboxReadinessSection
   /** Deprecated names found in smartflows.json. */
@@ -273,7 +274,7 @@ export function collectAuthAlerts(params: {
   const safety =
     params.githubSafetyIssues && params.githubSafetyIssues.length > 0
       ? { ok: false as const, issues: params.githubSafetyIssues }
-      : validateGithubSafety(config.github)
+      : validateGithubSafety(config.github, params.validWorkflowNames ?? PRESET_NAMES)
   const rawEnabled = params.githubRawEnabled ?? config.github.enabled
   const effectivelyEnabled = rawEnabled && safety.ok
 

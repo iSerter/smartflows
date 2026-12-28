@@ -13,6 +13,12 @@ import {
   type RawSmartFlowsConfig
 } from './config'
 import { DEFAULT_TARGET_SUBTASKS } from './subtaskSizing'
+import {
+  defaultWorkflowName,
+  flattenWorkflow,
+  workflowNames,
+  type WorkflowChoice
+} from './workflowLayers'
 
 export function buildDefaultAgents(effort: Effort = 'medium'): Record<string, AgentConfig> {
   return {
@@ -135,7 +141,9 @@ const BASE_SHARED = {
     branchPrefix: 'smartflows/',
     createDraftPr: true,
     workbenchBaseUrl: null,
-    preset: null
+    preset: null,
+    workflow: null,
+    workflowLabels: {}
   }
 }
 
@@ -310,8 +318,88 @@ export function getPresetTemplate(preset: PresetName = 'plan-standard'): Effecti
   return structuredClone(BUILTIN_PRESETS[preset])
 }
 
+export class UnknownWorkflowError extends Error {
+  readonly workflowName: string
+  readonly validNames: string[]
+
+  constructor(workflowName: string, validNames: string[]) {
+    super(`Unknown workflow '${workflowName}'. Valid workflows: ${validNames.join(', ')}`)
+    this.name = 'UnknownWorkflowError'
+    this.workflowName = workflowName
+    this.validNames = [...validNames]
+  }
+}
+
+export class WorkflowUnavailableError extends Error {
+  readonly workflowName: string
+  readonly reason: string
+  readonly path?: string
+
+  constructor(workflowName: string, reason: string, path?: string) {
+    super(`Workflow '${workflowName}' is unavailable: ${reason}`)
+    this.name = 'WorkflowUnavailableError'
+    this.workflowName = workflowName
+    this.reason = reason
+    if (path !== undefined) this.path = path
+  }
+}
+
+export interface ResolvedWorkflow {
+  choice: WorkflowChoice
+  name: string
+  basePreset: PresetName
+  config: EffectiveSmartFlowsConfig
+}
+
+class AgentReferenceError extends Error {
+  readonly path: string
+
+  constructor(where: string, id: string, known: Set<string>) {
+    super(`Config error: ${where} references unknown agent '${id}'. Defined agents: ${[...known].join(', ')}`)
+    this.name = 'AgentReferenceError'
+    this.path = where
+  }
+}
+
 /**
- * Resolves user `smartflows.json` over its chosen preset template.
+ * Resolves a project `smartflows.json` plus a task's workflow choice (`null` to
+ * follow the project, or a named preset / project workflow) into an effective
+ * configuration.
+ */
+export function resolveWorkflow(
+  rawInput?: unknown,
+  choice: WorkflowChoice = null
+): ResolvedWorkflow {
+  const raw: RawSmartFlowsConfig = RawSmartFlowsConfigSchema.parse(rawInput ?? { version: 1 })
+  const validNames = workflowNames(raw, BUILTIN_PRESETS)
+  const name = choice === null ? defaultWorkflowName(raw) : choice
+
+  const isPreset = Object.hasOwn(BUILTIN_PRESETS, name)
+  const isCustom = Boolean(raw.workflows && Object.hasOwn(raw.workflows, name))
+  if (!isPreset && !isCustom) {
+    throw new UnknownWorkflowError(name, validNames)
+  }
+
+  const basePreset: PresetName = isCustom ? raw.workflows![name]!.extends : (name as PresetName)
+  const flattened = flattenWorkflow(raw, choice, BUILTIN_PRESETS)
+  const flatRaw: RawSmartFlowsConfig = RawSmartFlowsConfigSchema.parse(flattened)
+
+  try {
+    const config = resolvePlainRawConfig(flatRaw, basePreset)
+    return { choice, name, basePreset, config }
+  } catch (err) {
+    if (err instanceof AgentReferenceError) {
+      throw new WorkflowUnavailableError(name, err.message, err.path)
+    }
+    if (err instanceof WorkflowUnavailableError || err instanceof UnknownWorkflowError) {
+      throw err
+    }
+    throw new WorkflowUnavailableError(name, err instanceof Error ? err.message : String(err))
+  }
+}
+
+/**
+ * Resolves user `smartflows.json` over its chosen preset template (or `defaultWorkflow`).
  *
  * Enforces §4.1 Unambiguous Slot Override Rule:
  * Any top-level slot specified under `planning` (`clarify`, `proposals`,
@@ -319,8 +407,13 @@ export function getPresetTemplate(preset: PresetName = 'plan-standard'): Effecti
  * as a whole — arrays replace cleanly and are never implicitly merged.
  */
 export function resolveEffectiveConfig(rawInput?: unknown): EffectiveSmartFlowsConfig {
-  const raw: RawSmartFlowsConfig = RawSmartFlowsConfigSchema.parse(rawInput ?? { version: 1 })
-  const presetName: PresetName = raw.preset ?? 'plan-standard'
+  return resolveWorkflow(rawInput, null).config
+}
+
+function resolvePlainRawConfig(
+  raw: RawSmartFlowsConfig,
+  presetName: PresetName
+): EffectiveSmartFlowsConfig {
   const preset = getPresetTemplate(presetName)
 
   const agents = raw.agents ? structuredClone(raw.agents) : preset.agents
@@ -390,6 +483,14 @@ export function resolveEffectiveConfig(rawInput?: unknown): EffectiveSmartFlowsC
     github: {
       ...preset.github,
       ...(raw.github ?? {}),
+      workflow:
+        raw.github && 'workflow' in raw.github
+          ? raw.github.workflow ?? null
+          : preset.github.workflow,
+      workflowLabels:
+        raw.github?.workflowLabels !== undefined
+          ? structuredClone(raw.github.workflowLabels)
+          : structuredClone(preset.github.workflowLabels),
       triggers: {
         label:
           raw.github?.triggers && 'label' in raw.github.triggers
@@ -418,7 +519,7 @@ function validateAgentReferences(cfg: EffectiveSmartFlowsConfig): void {
   const known = new Set(Object.keys(cfg.agents))
   const check = (id: string, where: string): void => {
     if (!known.has(id)) {
-      throw new Error(`Config error: ${where} references unknown agent '${id}'. Defined agents: ${[...known].join(', ')}`)
+      throw new AgentReferenceError(where, id, known)
     }
   }
 

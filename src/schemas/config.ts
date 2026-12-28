@@ -27,6 +27,23 @@ export const PresetNameSchema = z.enum([
 ])
 export type PresetName = z.infer<typeof PresetNameSchema>
 
+export const PRESET_NAMES = PresetNameSchema.options
+
+export const WORKFLOW_NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/
+
+const RESERVED_WORKFLOW_NAMES = new Set<string>([
+  ...PRESET_NAMES,
+  'constructor',
+  'prototype'
+])
+
+export const WorkflowNameSchema = z
+  .string()
+  .regex(WORKFLOW_NAME_RE, 'Workflow name must match ^[a-z0-9][a-z0-9-]{0,39}$')
+  .refine((name) => !RESERVED_WORKFLOW_NAMES.has(name), {
+    message: 'Workflow name cannot be a built-in preset name, "constructor", or "prototype"'
+  })
+
 export const AgentConfigSchema = z.object({
   provider: CliProviderIdSchema,
   model: z.string().min(1),
@@ -239,7 +256,9 @@ export const GithubConfigBaseSchema = z.object({
   branchPrefix: z.string().min(1),
   createDraftPr: z.boolean(),
   workbenchBaseUrl: z.string().min(1).nullable(),
-  preset: PresetNameSchema.nullable()
+  preset: PresetNameSchema.nullable(),
+  workflow: z.string().min(1).nullable(),
+  workflowLabels: z.record(z.string().min(1), z.string().min(1))
 }).strict()
 export type GithubConfig = z.infer<typeof GithubConfigBaseSchema>
 
@@ -247,6 +266,33 @@ export const RawGithubConfigSchema = GithubConfigBaseSchema.partial().extend({
   triggers: GithubTriggersSchema.partial().optional()
 })
 export type RawGithubConfig = z.infer<typeof RawGithubConfigSchema>
+
+export const WorkflowImplementationIntegrationSchema = z.object({
+  reviewWaves: z.enum(['every', 'final'])
+}).strict()
+export type WorkflowImplementationIntegrationConfig = z.infer<
+  typeof WorkflowImplementationIntegrationSchema
+>
+
+export const WorkflowImplementationConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  builder: ImplementationBuilderSchema.optional(),
+  checks: z.array(z.string().min(1)).optional(),
+  codeReviewPasses: z.array(ReviewPassConfigSchema).optional(),
+  integrationReviewPasses: z.array(ReviewPassConfigSchema).optional(),
+  integration: WorkflowImplementationIntegrationSchema.optional()
+}).strict()
+export type WorkflowImplementationConfig = z.infer<typeof WorkflowImplementationConfigSchema>
+
+export const WorkflowConfigSchema = z.object({
+  extends: PresetNameSchema,
+  description: z.string().optional(),
+  agents: z.record(z.string(), AgentConfigSchema).optional(),
+  fallbacks: z.record(z.string(), z.array(z.string())).optional(),
+  planning: PlanningConfigPartialSchema.optional(),
+  implementation: WorkflowImplementationConfigSchema.optional()
+}).strict()
+export type WorkflowConfig = z.infer<typeof WorkflowConfigSchema>
 
 /**
  * User-authored `smartflows.json` input schema. Any omitted top-level slot falls
@@ -258,6 +304,8 @@ export const RawSmartFlowsConfigSchema = z.object({
   version: z.literal(1).default(1),
   tasksDir: z.string().min(1).optional(),
   preset: PresetNameSchema.optional(),
+  defaultWorkflow: z.string().min(1).optional(),
+  workflows: z.record(WorkflowNameSchema, WorkflowConfigSchema).optional(),
   agents: z.record(z.string(), AgentConfigSchema).optional(),
   fallbacks: z.record(z.string(), z.array(z.string())).optional(),
   planning: PlanningConfigPartialSchema.optional(),

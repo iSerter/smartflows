@@ -89,6 +89,7 @@ export function GitHubTab({
   projectId,
   raw,
   effective,
+  validWorkflowNames,
   serverIssues,
   doctor,
   onChangeRaw
@@ -96,6 +97,7 @@ export function GitHubTab({
   projectId: string
   raw: RawConfigObject
   effective: any
+  validWorkflowNames: readonly string[]
   serverIssues?: ConfigValidationIssue[]
   doctor?: any | null
   onChangeRaw: (next: RawConfigObject) => void
@@ -109,7 +111,10 @@ export function GitHubTab({
     [raw, effective?.github]
   )
 
-  const clientIssues = useMemo(() => validateGithubDraft(draft), [draft])
+  const clientIssues = useMemo(
+    () => validateGithubDraft(draft, validWorkflowNames),
+    [draft, validWorkflowNames]
+  )
   const allIssues = useMemo(() => {
     const map = new Map<string, string>()
     for (const iss of clientIssues) map.set(iss.path, iss.message)

@@ -84,9 +84,11 @@ describe('wireTypes compile-time parity', () => {
     expect(_errorCodes).toBe(true)
   })
 
-  it('has no imports, because the browser and the worker load it', () => {
-    const source = fs.readFileSync(new URL('./wireTypes.ts', import.meta.url), 'utf-8')
-    expect(source).not.toMatch(/^\s*(import|export\s[^\n]*\sfrom)\b|\brequire\(|\bimport\(/m)
+  it('has no imports in wireTypes, workflowLayers and githubSafety, because the browser loads them', () => {
+    for (const file of ['./wireTypes.ts', './workflowLayers.ts', './githubSafety.ts']) {
+      const source = fs.readFileSync(new URL(file, import.meta.url), 'utf-8')
+      expect(source, file).not.toMatch(/^\s*(import|export\s[^\n]*\sfrom)\b|\brequire\(|\bimport\(/m)
+    }
   })
 
   it('orders DoctorAlert severities via alertSeverityRank', () => {

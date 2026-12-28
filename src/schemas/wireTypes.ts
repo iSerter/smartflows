@@ -300,6 +300,68 @@ export interface GithubStatusWire {
   backoffUntil?: string
 }
 
+export interface WorkflowSummaryWire {
+  clarify: boolean
+  planners: string[]
+  reviewsPerProposal: number | 'all-peers'
+  masterReviewPasses: string[]
+  codeReviewPasses: string[]
+  integrationReviewPasses: string[]
+  builds: boolean
+}
+
+export type WorkflowCatalogKind = 'project-default' | 'workflow' | 'preset'
+
+export interface WorkflowCatalogEntryWire {
+  choice: string | null
+  name: string
+  kind: WorkflowCatalogKind
+  description?: string
+  basePreset: string
+  isDefault: boolean
+  available: boolean
+  unavailableReason?: string
+  summary?: WorkflowSummaryWire
+}
+
+export interface WorkflowIssueWire {
+  name: string
+  reason: string
+  validNames: string[]
+  canChange: boolean
+}
+
+export interface TaskWorkflowWire {
+  choice: string | null
+  name: string
+  issue?: WorkflowIssueWire
+}
+
+export interface WorkflowPassRefWire {
+  id: string
+  rubric: string
+}
+
+export interface WorkflowChangeSnapshotWire {
+  choice: string | null
+  name: string
+  badge: TaskLifecycleBadge
+  nextRunStep: string
+  canSplit: boolean
+  canImplement: boolean
+}
+
+export interface WorkflowChangePreviewWire {
+  token: string
+  from: WorkflowChangeSnapshotWire
+  to: WorkflowChangeSnapshotWire
+  passesBecomingOpen: WorkflowPassRefWire[]
+  passesStayingVerified: WorkflowPassRefWire[]
+  passesDisappearing: WorkflowPassRefWire[]
+  approvalWithdrawn: boolean
+  notes: string[]
+}
+
 export function alertSeverityRank(sev: DoctorAlertSeverity): number {
   switch (sev) {
     case 'critical':

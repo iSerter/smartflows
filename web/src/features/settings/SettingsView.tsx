@@ -9,6 +9,7 @@ import {
 import { LoadNotice, RefreshNotice } from '../../app/LoadNotice'
 import { cn } from '../../lib/cn'
 import type { SettingsTabId } from '../../lib/router'
+import { workflowNames } from '../../../../src/schemas/workflowLayers'
 import {
   UNREAD_CONFIG,
   computePreviewEffective,
@@ -49,7 +50,7 @@ const TABS: Array<{ id: SettingsTabId; label: string }> = [
  * field, so it can be shown next to it.
  */
 export function parseConfigIssues(message: string): ConfigValidationIssue[] {
-  const reference = /^Config error: (\S+) (references unknown agent .*)$/s.exec(message)
+  const reference = /(?:^|:\s+)Config error: (\S+) (references unknown agent .*)$/s.exec(message)
   return reference ? [{ path: reference[1]!, message: `This ${reference[2]!}` }] : []
 }
 
@@ -111,6 +112,16 @@ export function SettingsView({
 
   const effectivePreview = useMemo(
     () => computePreviewEffective(rawDraft, presets),
+    [rawDraft, presets]
+  )
+  const validWorkflowNames = useMemo(
+    () =>
+      workflowNames(
+        rawDraft,
+        Object.keys(presets).length > 0
+          ? presets
+          : ['plan-standard', 'plan-deep', 'full-factory', 'quick-build']
+      ),
     [rawDraft, presets]
   )
 
@@ -351,6 +362,7 @@ export function SettingsView({
             projectId={projectId}
             raw={rawDraft}
             effective={effectivePreview}
+            validWorkflowNames={validWorkflowNames}
             serverIssues={serverIssues.filter((i) => i.path.startsWith('github'))}
             doctor={doctor.data ?? null}
             onChangeRaw={handleVisualChange}

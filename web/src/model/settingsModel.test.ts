@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { BUILTIN_PRESETS, resolveEffectiveConfig } from '../../../src/schemas/presets'
+import { PRESET_NAMES } from '../../../src/schemas/config'
+import { BUILTIN_PRESETS, resolveEffectiveConfig, resolveWorkflow } from '../../../src/schemas/presets'
 import {
   DEFAULT_IMPLEMENTATION_CONFIG,
   UNREAD_CONFIG,
@@ -116,14 +117,79 @@ describe('settingsModel', () => {
 
     const draft = getGithubDraft(enabled)
     expect(draft.enabled).toBe(true)
-    const issues = validateGithubDraft(draft)
+    const issues = validateGithubDraft(draft, PRESET_NAMES)
     expect(issues.some((i) => i.path === 'github.allowedActors')).toBe(true)
 
     const withActor = setGithubField(enabled, 'allowedActors', ['alice'])
     const withNullSlash = setGithubField(withActor, 'triggers.slashCommand', null)
     const validDraft = getGithubDraft(withNullSlash)
     expect(validDraft.triggers.slashCommand).toBeNull()
-    expect(validateGithubDraft(validDraft)).toEqual([])
+    expect(validateGithubDraft(validDraft, PRESET_NAMES)).toEqual([])
+  })
+
+  it('matches server resolveWorkflow across configs with workflows and choices', () => {
+    const raw: RawConfigObject = {
+      version: 1,
+      preset: 'plan-standard',
+      defaultWorkflow: 'feature',
+      planning: {
+        clarify: { enabled: false, agent: 'claude-opus' },
+        synthesis: { agent: 'claude-opus', decomposerAgent: 'claude-opus' }
+      },
+      implementation: {
+        enabled: true,
+        checks: ['pnpm typecheck'],
+        worktreeSetupCmd: 'pnpm install',
+        integration: { branchPrefix: 'proj/', reviewWaves: 'every' }
+      },
+      workflows: {
+        feature: {
+          extends: 'full-factory',
+          description: 'New features',
+          planning: {
+            masterReviewPasses: [
+              {
+                id: 'sec',
+                rubric: 'builtin:security',
+                reviewers: 'different-family',
+                count: 1,
+                defaultReviseRounds: 3
+              }
+            ]
+          },
+          implementation: {
+            integration: { reviewWaves: 'final' }
+          }
+        },
+        bugfix: {
+          extends: 'quick-build',
+          planning: { masterReviewPasses: [] },
+          implementation: { checks: ['pnpm test'] }
+        }
+      }
+    }
+
+    for (const choice of [null, 'feature', 'bugfix', 'plan-deep', 'quick-build', 'full-factory']) {
+      expect(computePreviewEffective(raw, BUILTIN_PRESETS, choice), String(choice)).toEqual(
+        resolveWorkflow(raw, choice).config
+      )
+    }
+
+    // Without defaultWorkflow, partial synthesis gets maxAutoRevisionsPerInvocation = Math.max(1, sum)
+    const zeroReviseRaw: RawConfigObject = {
+      version: 1,
+      planning: {
+        synthesis: { agent: 'claude-opus', decomposerAgent: 'claude-opus' },
+        masterReviewPasses: []
+      }
+    }
+    expect(computePreviewEffective(zeroReviseRaw, BUILTIN_PRESETS)).toEqual(
+      resolveEffectiveConfig(zeroReviseRaw)
+    )
+    expect(
+      computePreviewEffective(zeroReviseRaw, BUILTIN_PRESETS).planning.synthesis
+        .maxAutoRevisionsPerInvocation
+    ).toBe(1)
   })
 
   it('mirrors server defaults and whole-slot override results', () => {
