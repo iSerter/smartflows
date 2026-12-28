@@ -63,6 +63,9 @@ const _errorCodes: AssertEqual<
   | 'ALREADY_RUNNING'
   | 'COMMAND_CONFLICT'
   | 'CAS_CONFLICT'
+  | 'UNKNOWN_WORKFLOW'
+  | 'WORKFLOW_CHANGE_STALE_TOKEN'
+  | 'WORKFLOW_CHANGE_REFUSED'
 > = true
 
 describe('wireTypes compile-time parity', () => {

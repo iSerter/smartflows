@@ -55,7 +55,20 @@ export class TaskOperations {
         'This task just changed. Check its current state, then start again.'
       )
     }
-    if (action === 'plan' && this.list(params).some((op) => op.action === 'plan')) {
+    const active = this.list(params)
+    if (action === 'set-workflow' && active.length > 0) {
+      throw new StartRefusedError(
+        'ALREADY_RUNNING',
+        'Cannot change workflow while another operation is active for this task.'
+      )
+    }
+    if (active.some((op) => op.action === 'set-workflow')) {
+      throw new StartRefusedError(
+        'ALREADY_RUNNING',
+        'A workflow change is already in progress for this task.'
+      )
+    }
+    if (action === 'plan' && active.some((op) => op.action === 'plan')) {
       throw new StartRefusedError('ALREADY_RUNNING', 'A planning batch is already running for this task.')
     }
     return this.track(params)
@@ -108,6 +121,7 @@ export class TaskOperations {
       entry?.active.map((op) => op.id) ?? [],
       entry?.started ?? 0,
       state.inFlightRuns.map((r) => r.runId),
+      manifest.workflow ?? null,
       manifest.proposals.map((p) => [p.id, p.status]),
       manifest.proposalReviews.map((r) => r.id),
       manifest.masterReviews.map((r) => r.id),

@@ -60,6 +60,8 @@ describe('an unknown project', () => {
     ['POST', `${task}/notes`, { text: 'x' }],
     ['POST', `${task}/clarify`, { answers: {} }],
     ['POST', `${task}/preview`, { action: 'plan' }],
+    ['POST', `${task}/workflow/preview`, { workflow: 'plan-deep' }],
+    ['POST', `${task}/actions/set-workflow`, { workflow: 'plan-deep', token: 'tok' }],
     ['POST', '/api/github/tasks/one/sync', {}],
     ['DELETE', '/api/github/tasks/one', {}],
     ...[
