@@ -22,6 +22,7 @@ import {
   ProposalReviewArtifactSchema,
   TaskGraphArtifactSchema,
   SubtaskNodeSchema,
+  ManualWorkSchema,
   type ClarificationsArtifact,
   type DecisionsArtifact,
   type HumanNote,
@@ -74,6 +75,7 @@ import { AmendSplitPayloadSchema, type DecisionRecord } from '../schemas/impleme
 import { isClarifyAnsweredForCurrentBrief } from './clarifyGate'
 import { loadProjectConfig, runDoctor, type DoctorReport } from './configLoader'
 import { applyTaskGitignorePolicy, maybeAutoCommitTask } from './gitPolicy'
+import { findAgentSettingsPaths } from './implementation/agentSettingsPaths'
 import { AmendSplitError, applyAmendSplit } from './implementation/amendSplit'
 import type {
   CheckOptions,
@@ -226,6 +228,27 @@ export type SmartFlowsLiveEvent =
     }
   | { type: 'project-updated' }
   | { type: 'projects-updated' }
+
+/**
+ * Remarks that did not block the approved plan: notes, and `MODERATE` or `MINOR` findings.
+ * Reviews of other versions of the plan do not count.
+ */
+function collectPlanReviewNotes(
+  taskDir: string,
+  reviews: ReadonlyArray<{ jsonPath: string; targetSha256: string }>,
+  approvedSha256: string
+): string[] {
+  return reviews
+    .filter((r) => r.targetSha256 === approvedSha256)
+    .flatMap((r) => {
+      const review = readJsonIfExists(path.join(taskDir, r.jsonPath), MasterReviewArtifactSchema)
+      if (!review) return []
+      const findings = review.blockingIssues
+        .filter((f) => f.severity === 'MODERATE' || f.severity === 'MINOR')
+        .map((f) => `${review.id} ${f.severity}: ${f.title}. ${f.evidence} Suggested: ${f.suggestedFix}`)
+      return [...findings, ...review.nonBlockingNotes.map((n) => `${review.id} note: ${n}`)]
+    })
+}
 
 export class CasConflictError extends Error {
   readonly code = 'CAS_CONFLICT' as const
@@ -3165,7 +3188,12 @@ export class SmartFlowsEngine {
       }
 
       const { targetSubtasks } = config.planning.synthesis
-      let graph: Pick<TaskGraphArtifact, 'subtasks' | 'autoSerializedOverlaps'>
+      const planReviewNotes = collectPlanReviewNotes(
+        taskDir,
+        curManifest.masterReviews,
+        curManifest.approval.approvedSha256
+      )
+      let graph: Pick<TaskGraphArtifact, 'subtasks' | 'autoSerializedOverlaps' | 'manualWork'>
       let sizeJustification: string | undefined
       if (landedSubtaskIds.size > 0) {
         const currentGraph = readJsonFile(
@@ -3181,7 +3209,8 @@ export class SmartFlowsEngine {
               landedSubtaskIds: [...landedSubtaskIds],
               hotFiles,
               targetSubtasks,
-              retryError
+              retryError,
+              planReviewNotes
             }),
             AMEND_SPLIT_OUTPUT_JSON_SCHEMA,
             AmendSplitPayloadSchema
@@ -3196,15 +3225,25 @@ export class SmartFlowsEngine {
         }))
       } else {
         const payload = await decompose(
-          buildSplitTaskGraphPrompt({ slug, tasksDir: config.tasksDir, hotFiles, targetSubtasks }),
+          buildSplitTaskGraphPrompt({
+            slug,
+            tasksDir: config.tasksDir,
+            hotFiles,
+            targetSubtasks,
+            planReviewNotes
+          }),
           TASK_GRAPH_OUTPUT_JSON_SCHEMA,
           TaskGraphArtifactSchema.pick({ subtasks: true }).extend({
-            sizeJustification: z.string().optional()
+            sizeJustification: z.string().optional(),
+            manualWork: z.array(ManualWorkSchema).default([])
           })
         ).catch((err) => {
           throw err instanceof AmendSplitError ? new Error(err.problems[0]) : err
         })
-        graph = validateAndNormalizeTaskGraph(payload.subtasks.map((t) => SubtaskNodeSchema.parse(t)))
+        graph = {
+          ...validateAndNormalizeTaskGraph(payload.subtasks.map((t) => SubtaskNodeSchema.parse(t))),
+          manualWork: payload.manualWork
+        }
         sizeJustification = payload.sizeJustification
       }
 
@@ -3218,6 +3257,7 @@ export class SmartFlowsEngine {
         approvedMasterSha256: approvedMasterSha,
         autoSerializedOverlaps: graph.autoSerializedOverlaps,
         sizing: { targetSubtasks, ...(justification ? { justification } : {}) },
+        manualWork: graph.manualWork,
         subtasks: graph.subtasks
       })
 
@@ -3261,11 +3301,20 @@ export class SmartFlowsEngine {
         tokensOut
       })
 
+      const settingsOwners = taskGraph.subtasks.flatMap((t) => {
+        const paths = findAgentSettingsPaths(t.ownedPaths)
+        return paths.length > 0 ? [`${t.id} (${paths.join(', ')})`] : []
+      })
+      const warning =
+        settingsOwners.length > 0
+          ? `. Warning: agent settings cannot be built locally, but are owned by ${settingsOwners.join('; ')}`
+          : ''
+
       const { state } = await this.getTaskStatus(slug)
       this.emitTaskUpdated(
         slug,
         state.badge,
-        `Split into ${renderedPaths.length} subtasks${overTarget ? ` (target ${targetSubtasks.min}–${targetSubtasks.max})` : ''}`
+        `Split into ${renderedPaths.length} subtasks${overTarget ? ` (target ${targetSubtasks.min}–${targetSubtasks.max})` : ''}${warning}`
       )
       return { taskGraph, renderedFiles: renderedPaths, state }
     } catch (err: any) {

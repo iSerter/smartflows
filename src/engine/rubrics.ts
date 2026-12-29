@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { TaskGraphArtifact } from '../schemas/artifacts'
 import { DEFAULT_TARGET_SUBTASKS, type TargetSubtasks } from '../schemas/subtaskSizing'
 import { REQUIRED_PLAN_HEADINGS, type ParsedHeading } from './headings'
+import { AGENT_SETTINGS_GLOBS } from './implementation/contracts'
 import { fenceUntrusted } from './implementation/prompts'
 import type { ActiveRequiredFinding } from './findingsLedgerVerifier'
 
@@ -297,7 +298,27 @@ function subtaskSizingRules(): string[] {
     '5. Reference Master Plan sections by exact heading instead of repeating them. Keep the subtask-specific detail a builder needs: files, contracts, edge cases and acceptance criteria.',
     '6. Never drop or thin Master Plan scope to meet the target. Every deliverable must belong to a subtask.',
     '',
-    'Always return `sizeJustification`. Use an empty string when the graph is within the target. Above it, explain why in one to three sentences.'
+    'Always return `sizeJustification`. Use an empty string when the graph is within the target. Above it, explain why in one to three sentences.',
+    'Always return `manualWork`: a list of `{ "path", "instructions" }` for changes that a human has to make by hand. Use an empty array when there is nothing to list.',
+    '',
+    'Build time and limits:',
+    '- Give each subtask short, targeted `verifyCommands` (the typecheck and the tests of its own files), not the full test suite.',
+    '- Keep the longest dependency chain short. Add to `dependsOn[]` only what a subtask really needs, so that independent work runs in parallel.',
+    `- Files matching these patterns cannot be built locally: ${AGENT_SETTINGS_GLOBS.map((g) => `\`${g}\``).join(', ')}. Put each needed change to them into \`manualWork\`, not into a subtask, and do not list them in \`ownedPaths\`.`
+  ]
+}
+
+/** Enough for the remarks of a few review passes. */
+const PLAN_REVIEW_NOTES_LIMIT = 12_000
+
+function planReviewNotesSection(notes: string[] | undefined): string[] {
+  if (!notes || notes.length === 0) return []
+  return [
+    '',
+    'Reviewers of the approved plan left the remarks below. Use them to write better subtask specs. They must not extend the scope: add no work that the Master Plan does not ask for.',
+    fenceUntrusted('Plan review notes', notes.map((n) => `- ${n}`).join('\n'), {
+      maxChars: PLAN_REVIEW_NOTES_LIMIT
+    })
   ]
 }
 
@@ -308,6 +329,8 @@ export function buildSplitTaskGraphPrompt(params: {
   hotFiles?: string[]
   /** `planning.synthesis.targetSubtasks`. */
   targetSubtasks?: TargetSubtasks
+  /** Non-blocking remarks of the reviews of the approved plan. */
+  planReviewNotes?: string[]
 }): string {
   const target = params.targetSubtasks ?? DEFAULT_TARGET_SUBTASKS
   const taskRel = `${params.tasksDir}/${params.slug}`
@@ -323,6 +346,7 @@ export function buildSplitTaskGraphPrompt(params: {
     '- Every subtask MUST declare explicit `id` (`T01`, `T02`, ...: a `T` and at least two digits), `slug`, `title`, `wave`, `dependsOn[]`, non-empty `ownedPaths[]` (exact repo file/dir globs it touches), non-empty `verifyCommands[]`, and detailed implementation `specMarkdown`.',
     '- Avoid overlapping `ownedPaths` across subtasks in the same wave (any overlap will be automatically serialized by the engine).',
     ...hotFilesRule(params.hotFiles),
+    ...planReviewNotesSection(params.planReviewNotes),
     'Return valid JSON matching the requested JSON Schema.'
   ].join('\n')
 }
@@ -338,6 +362,8 @@ export function buildAmendSplitPrompt(params: {
   targetSubtasks?: TargetSubtasks
   /** Exact rejection message of the previous attempt. */
   retryError?: string
+  /** Non-blocking remarks of the reviews of the approved plan. */
+  planReviewNotes?: string[]
 }): string {
   const taskRel = `${params.tasksDir}/${params.slug}`
   const target = params.targetSubtasks ?? DEFAULT_TARGET_SUBTASKS
@@ -371,6 +397,7 @@ export function buildAmendSplitPrompt(params: {
           fenceUntrusted('Earlier size justification', priorJustification)
         ]
       : []),
+    ...planReviewNotesSection(params.planReviewNotes),
     '',
     // Not truncated: a decomposer cannot classify nodes it cannot see.
     fenceUntrusted('Current task graph', JSON.stringify(params.currentGraph.subtasks, null, 2), {

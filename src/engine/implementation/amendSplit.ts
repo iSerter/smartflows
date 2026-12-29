@@ -23,7 +23,7 @@ export interface AmendSplitSummary {
 }
 
 export interface AmendSplitResult {
-  graph: Pick<TaskGraphArtifact, 'subtasks' | 'autoSerializedOverlaps'>
+  graph: Pick<TaskGraphArtifact, 'subtasks' | 'autoSerializedOverlaps' | 'manualWork'>
   summary: AmendSplitSummary
 }
 
@@ -75,13 +75,19 @@ export function applyAmendSplit(params: {
       finalById.get(o.laterSubtaskId)?.dependsOn.includes(o.earlierSubtaskId)
   )
 
+  // By path: a returned entry replaces the saved one, and an omitted one is never dropped.
+  const manualWork = new Map(
+    [...(currentGraph.manualWork ?? []), ...payload.manualWork].map((w) => [w.path, w])
+  )
+
   return {
     graph: {
       subtasks: normalized.subtasks,
       autoSerializedOverlaps: [
         ...structuredClone(priorOverlaps),
         ...normalized.autoSerializedOverlaps
-      ]
+      ],
+      manualWork: [...manualWork.values()]
     },
     summary: {
       changedIds: [...changedById.keys()],

@@ -178,6 +178,13 @@ const CAUSE_FEEDBACK_LABEL: Record<AgentBuildCause, string> = {
   'integration-fix': 'Integration failure'
 }
 
+/** Rounds that can follow a failed test. */
+const REPAIR_CAUSES: ReadonlySet<AgentBuildCause> = new Set([
+  'check-repair',
+  'hook-repair',
+  'integration-fix'
+])
+
 export function buildBuilderPrompt(input: BuilderPromptInput): string {
   const { cause, item } = input
   // A review of the fix itself raises code findings, not integration findings.
@@ -216,8 +223,10 @@ export function buildBuilderPrompt(input: BuilderPromptInput): string {
     bullets(input.protectedPaths, '(none)'),
     '- Never commit, stage, stash, switch branches or change git configuration. The engine captures your working tree and commits it.',
     '- Every changed path is audited. A change outside these rules is rejected.',
-    '- These commands must pass on a clean copy of your result. Run what you can before you finish:',
+    '- These commands must pass on a clean copy of your result:',
     bullets(item.verifyCommands, '(none)'),
+    '- Before you finish, run the typecheck and the tests of the files you changed. You do not need to run the full test suite: the engine runs it on a clean copy.',
+    ...(REPAIR_CAUSES.has(cause) ? ['- This is a repair: if a test failed, run that test first.'] : []),
     '',
     builderReportSection(findingKind, input.openFindings.length > 0)
   ].join('\n')

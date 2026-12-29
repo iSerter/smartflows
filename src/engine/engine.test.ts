@@ -1141,6 +1141,90 @@ describe('split sizing', () => {
     expect(t.host.calls).toHaveLength(2)
   })
 
+  it('saves the list of manual work, and a new split starts a new one', async () => {
+    const manualWork = [{ path: '.mcp.json', instructions: 'Add the server.' }]
+    const answer = { subtasks: nodes(1), sizeJustification: '' }
+    const t = await setupEngine({
+      host: [{ output: { ...answer, manualWork } }, { output: { ...answer, manualWork: [] } }]
+    })
+    expect((await t.engine.runSplit({ slug: SLUG })).taskGraph.manualWork).toEqual(manualWork)
+    expect((await t.engine.runSplit({ slug: SLUG })).taskGraph.manualWork).toEqual([])
+  })
+
+  it('warns when a subtask owns agent settings', async () => {
+    const owner = node('T01', 1, [], { ownedPaths: ['.claude/settings.json', 'src/a.ts'] })
+    const t = await split([{ subtasks: [owner], sizeJustification: '', manualWork: [] }])
+    expect(t.events).toContainEqual(
+      expect.objectContaining({ reason: expect.stringContaining('owned by T01 (.claude/settings.json)') })
+    )
+  })
+
+  it('passes on remarks from reviews of the approved plan only', async () => {
+    const t = await setupEngine({
+      host: [{ output: { subtasks: nodes(1), sizeJustification: '', manualWork: [] } }]
+    })
+    const manifestFile = path.join(t.taskDir, 'data/manifest.json')
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf-8'))
+    const approved: string = manifest.approval.approvedSha256
+    const finding = (severity: string, title: string) => ({
+      id: title,
+      category: 'correctness',
+      severity,
+      title,
+      evidence: 'e',
+      suggestedFix: 's',
+      anchor: { kind: 'plan_section', targetId: 'master', heading: 'Verification Strategy' }
+    })
+    const review = (id: string, targetSha256: string, tag: string) => {
+      const data = {
+        version: 1,
+        id,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        rubric: 'r',
+        reviewerAgentId: 'a',
+        configuredModel: 'm',
+        family: 'anthropic',
+        briefSha256: 'b',
+        targetSha256,
+        approved: true,
+        summary: 's',
+        blockingIssues: [
+          finding('MODERATE', `${tag} moderate`),
+          finding('MINOR', `${tag} minor`),
+          finding('MAJOR', `${tag} major`)
+        ],
+        nonBlockingNotes: [`${tag} note`]
+      }
+      const jsonPath = `data/${id}.json`
+      fs.writeFileSync(path.join(t.taskDir, jsonPath), JSON.stringify(data))
+      manifest.masterReviews = [
+        ...(manifest.masterReviews ?? []),
+        {
+        id,
+        rubric: 'r',
+        jsonPath,
+        markdownPath: `${id}.md`,
+        sha256: 'c',
+        targetSha256,
+        briefSha256: 'b',
+        reviewerAgentId: 'a',
+        family: 'anthropic',
+        approved: true,
+        createdAt: data.createdAt
+        }
+      ]
+    }
+    review('M-R01', 'f'.repeat(64), 'Outdated')
+    review('M-R02', approved, 'Current')
+    fs.writeFileSync(manifestFile, JSON.stringify(manifest))
+
+    await t.engine.runSplit({ slug: SLUG })
+    const prompt = t.host.calls[0]!.prompt
+    for (const text of ['Current moderate', 'Current minor', 'Current note']) expect(prompt).toContain(text)
+    expect(prompt).not.toContain('Current major')
+    expect(prompt).not.toContain('Outdated')
+  })
+
   it('discards a justification within target', async () => {
     const t = await split([{ subtasks: nodes(10), sizeJustification: 'Not needed.', manualWork: [] }])
     expect(t.saved.sizing).toEqual({ targetSubtasks: { min: 3, max: 10 } })
