@@ -68,6 +68,8 @@ smartflows/
 │   ├── schemas/
 │   │   ├── config.ts                  # Zod config schemas (AgentConfig, ReviewPassConfig, slots)
 │   │   ├── presets.ts                 # Built-in presets + whole-slot override resolver
+│   │   ├── workflowLayers.ts          # Import-free layering of project + workflow, shared with the browser
+│   │   ├── workflowCatalog.ts         # Workflow list for the form, Settings and CLI
 │   │   ├── findings.ts                # Forward-compatible Finding (plan_section | code_location)
 │   │   ├── artifacts.ts               # Canonical data/*.json & manifest.json Zod schemas
 │   │   └── jsonSchemas.ts             # Closed draft-07 JSON Schemas passed to CLI --json-schema
@@ -84,6 +86,7 @@ smartflows/
 │   │   ├── taskGraph.ts               # Acyclic DAG check, Wave-0 contracts, ownedPaths serializer
 │   │   ├── gitPolicy.ts               # git.autoCommit & git.ignoreIntermediateArtifacts
 │   │   ├── configLoader.ts            # Config persistence, `doctor` health, batch cost preview
+│   │   ├── workflowChange.ts          # Preview and token of a task's workflow change
 │   │   ├── workflows.ts               # SmartFlowsEngine orchestrating all task lifecycle commands
 │   │   └── implementation/            # Phase 3: git plumbing, gates, landing, scheduler, records
 │   ├── sandbox/                       # Local, Docker and Tart drivers, egress proxy, logins, guest runner
@@ -218,6 +221,7 @@ sequenceDiagram
 
    | Starting $\downarrow$ / In-Flight $\rightarrow$ | `propose` | `review-proposal` | `review-master` | `master` | `split` |
    |---|---|---|---|---|---|
+   | **`plan`** | **Block** (`--force`) | **Block** (`--force`) | **Block** | **Block** | **Block** |
    | **`propose`** | Allowed | Allowed | Allowed | Warn | Allowed |
    | **`review-proposal`** | Allowed | Allowed | Allowed | Warn | Allowed |
    | **`review-master`** | Allowed | Allowed | Allowed | **Block** | **Block** |
@@ -225,10 +229,29 @@ sequenceDiagram
    | **`approve`** | Allowed (warn) | Warn | **Block** | **Block** | **Block** |
    | **`split`** | Allowed | Allowed | **Block** | **Block** | **Block** |
 
+   While a `plan` runs, another `plan` and `master` are refused, also with `--force`.
+
 3. **Optimistic Compare-and-Swap (CAS) for IDE Edits:**
    - `runMaster` records `expectedTargetSha256` of `02-master-plan.md` before starting. Inside `task.lock` at commit time, if `02-master-plan.md` changed on disk while the agent ran, SmartFlows **never overwrites the human's file**—it writes `.smartflows/staging/02-master-plan.candidate-vN.md` (+ candidate JSONs) and sets `manifest.conflict`, surfacing 3-way resolution (*Keep Human*, *Accept Candidate*, *Synthesize Merge*).
 
-### 4.5 Subtask DAG Validation & `ownedPaths` Auto-Serialization (`taskGraph.ts`)
+### 4.5 Workflows: Layering, Accessors and Change
+
+```text
+smartflows.json ─┐
+                 ├─ flattenWorkflow(raw, choice, presets) ─ plain raw config ─┬─ resolveEffectiveConfig (Node)
+manifest.workflow┘        src/schemas/workflowLayers.ts                       └─ computePreviewEffective (browser)
+```
+
+- **Layering.** `workflowLayers.ts` imports nothing, so Node and the browser apply the same [precedence rule](./quickstart.md#precedence-rule). The choice is `null` (follow the project) or a name. `manifest.workflow` stores only the name; `manifest.preset` is still written for older versions but never used to resolve.
+- **Three accessors.** `getProjectConfig()` follows the project (paths, task lists, `server`, `github`, sandbox registry). `requireTaskConfig(slug)` is for commands that run or gate work, and throws on a missing workflow. `getTaskConfig(slug)` never throws because of a workflow: it returns the project's config plus an `issue`, for reading, stopping and dismissing.
+- **One command, one configuration.** A command resolves once and passes the result to its nested steps.
+- **Lease check.** `registerInFlightCommand` receives the workflow choice the command resolved and compares it with `manifest.workflow` under `task.lock`. If another process changed it, the command is refused before any agent starts.
+- **The `plan` lease.** `runPlanBatch` holds a `plan` lease from before context building through Clarify, proposals and cross-reviews. It ends before the final status and `task-updated`, also on a pause at the Clarify Gate and on failure.
+- **`workflowIssue`.** `evaluateTaskState` reports it for an open task whose workflow is missing or unavailable: nothing can be approved, split or built, no pass counts as verified and the task is never ready to merge. It adds no badge; the UI lists the task under "Needs your attention". Closed tasks stay viewable.
+- **Change and token.** `previewTaskWorkflow` evaluates the task under both configs (`workflowChange.ts`) and returns the effects with a token: a hash of both choices and configs, the plan, ledger and review hashes, the approval and the effects. `setTaskWorkflow` recomputes it under `task.lock` and writes only if it matches. Over HTTP these are `POST /api/tasks/:slug/workflow/preview` and `POST /api/tasks/:slug/actions/set-workflow`.
+- **Rubric identity.** A review verifies a pass only if both the pass ID and the rubric match.
+
+### 4.6 Subtask DAG Validation & `ownedPaths` Auto-Serialization (`taskGraph.ts`)
 
 - Requires human `status: "APPROVED"` (refusing machine `"APPROVED_AUTO"` unless `allowAutoApproveForSplit: true`).
 - Validates unique IDs and zero dependency cycles via topological sort.
@@ -237,7 +260,7 @@ sequenceDiagram
 
 ---
 
-### 4.6 Implementation Factory (`implementation/` and `src/sandbox/`, Experimental)
+### 4.7 Implementation Factory (`implementation/` and `src/sandbox/`, Experimental)
 
 The workflow is in the [Implementation Factory](./implementation-factory.md) guide, and the trust model in [Sandboxing](./sandboxing.md). These rules hold everywhere:
 

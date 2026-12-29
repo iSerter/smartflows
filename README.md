@@ -53,12 +53,41 @@ smartflows approve 01-my-feature --split
 smartflows serve
 ```
 
+## Workflows
+
+A task either **follows the project** or **names a workflow**: a built-in preset (`plan-standard`, `plan-deep`, `full-factory`, `quick-build`) or an entry of `workflows` in `smartflows.json`.
+
+```json
+{
+  "version": 1,
+  "defaultWorkflow": "feature",
+  "implementation": { "checks": ["pnpm typecheck", "pnpm test"] },
+  "workflows": {
+    "feature": { "extends": "full-factory", "description": "New features" },
+    "bugfix": { "extends": "quick-build", "planning": { "masterReviewPasses": [] } }
+  }
+}
+```
+
+> **A task that follows the project gets everything the project says. A task that names a workflow gets that workflow, plus the project's repository facts** (such as agents, builder, checks, setup and sandbox). The project's `planning` slots, `implementation.enabled`, review passes and `reviewWaves` do not apply to it.
+
+```bash
+smartflows workflows                          # what is available, and what each one runs
+smartflows new 02-fix --workflow bugfix       # without --workflow, the task follows the project
+smartflows workflow 02-fix feature            # preview the effects, then change it
+smartflows workflow 02-fix --follow-project
+```
+
+The New Task form, the task page and **Settings → Workflows** in the Web UI do the same. Which settings a workflow may contain, and the full precedence rule, are in the [Quickstart](./docs/dev-guide/quickstart.md#named-workflows). Changes of behavior are in the [changelog](./CHANGELOG.md).
+
 ## CLI Commands
 
 - `smartflows install [--init]` — Install global `SKILL.md` files, link `~/.local/bin/smartflows`, and run `doctor`.
-- `smartflows init [--preset plan-standard|plan-deep] [--lean-pr]` — Write `smartflows.json` in a project and register it in `~/.smartflows/projects.json`.
+- `smartflows init [--preset plan-standard|plan-deep|full-factory|quick-build] [--lean-pr]` — Write `smartflows.json` in a project and register it in `~/.smartflows/projects.json`.
 - `smartflows doctor [--json]` — Verify subscription logins (`claude`, `agy`, `codex`, `opencode`), `ffmpeg`/`ffprobe`, and prune orphaned worktrees.
-- `smartflows new <slug> [--preset plan-standard|plan-deep]` — Create `tasks/<slug>/00-task-brief.md` and `data/manifest.json`.
+- `smartflows new <slug> [--workflow <name>]` — Create `tasks/<slug>/00-task-brief.md` and `data/manifest.json`. `--preset` is an older alias.
+- `smartflows workflows [--json]` — List the workflows, the default, and why an entry is unavailable.
+- `smartflows workflow <slug> [<name> | --follow-project] [--yes]` — Show or change the workflow of a task.
 - `smartflows plan <slug> [--agents a,b,...] [--detach]` — Run deterministic inventory (`data/00-context.json` + `ffmpeg` frames), conditional Clarify Gate, parallel blind proposals, and cross-reviews.
 - `smartflows propose <slug> [--agents ...] [--blind] [--auto-review] [--notes "..."]` — Unbounded follow-up plan proposals.
 - `smartflows review <slug> --target <P01|master> [--rubric builtin:plan-sufficiency|prompts/*.md]` — Unbounded follow-up reviews.
@@ -89,7 +118,7 @@ If tests time out on a busy machine, limit the workers: `pnpm test --maxWorkers=
 
 ## Documentation
 
-- [Developer Quickstart](./docs/dev-guide/quickstart.md) — Prerequisites, global installation (`smartflows install`), `doctor` verification, end-to-end CLI & Web UI walkthrough, host-agent `SKILL.md` usage, and `smartflows.json` preset customization.
+- [Developer Quickstart](./docs/dev-guide/quickstart.md) — Prerequisites, global installation (`smartflows install`), `doctor` verification, end-to-end CLI & Web UI walkthrough, host-agent `SKILL.md` usage, and `smartflows.json` workflows and presets.
 - [Architecture & Engineering Guide](./docs/dev-guide/architecture.md) — Three-layer system diagram, Layer 1 (`@iserter/cli-agents` v0.3) read-only sandboxing & cross-process lockfiles, external scrubbed snapshots, `FindingsLedgerVerifier` & forward-only review provenance, CAS IDE edit conflict protection, localhost CSRF/DNS-rebinding security, and Phase 2/3 extension seams.
 - [Implementation Factory](./docs/dev-guide/implementation-factory.md) — Experimental builds: workflow, gates, pause reasons, escalation, resuming and merging.
 - [Sandboxing](./docs/dev-guide/sandboxing.md) — Building on this machine or in a sandbox: backends, logins, network limits, hooks, the risks you accept, and what has been tested.

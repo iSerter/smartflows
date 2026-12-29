@@ -16,6 +16,7 @@ import {
   removeGithubWorkflowLabel,
   removeWorkflow,
   renameWorkflow,
+  resolveSelectedWorkflow,
   resetWorkflowSlot,
   setDefaultWorkflow,
   setGithubWorkflow,
@@ -413,5 +414,22 @@ describe('workflowSettings', () => {
         { version: 1, preset: 'plan-standard' }
       )
     ).toBe(false)
+  })
+})
+
+describe('resolveSelectedWorkflow', () => {
+  const raw = { version: 1 as const, workflows: { bugfix: { extends: 'quick-build' } } }
+
+  it('follows the config until the user picks an entry', () => {
+    expect(resolveSelectedWorkflow(null, { version: 1 })).toBe('plan-standard')
+    // The config that arrives later decides, not the empty one of the first render.
+    expect(resolveSelectedWorkflow(null, raw)).toBe('bugfix')
+    expect(resolveSelectedWorkflow(null, { version: 1, preset: 'plan-deep' })).toBe('plan-deep')
+  })
+
+  it('keeps a pick while it exists', () => {
+    expect(resolveSelectedWorkflow('full-factory', raw)).toBe('full-factory')
+    expect(resolveSelectedWorkflow('bugfix', raw)).toBe('bugfix')
+    expect(resolveSelectedWorkflow('removed', raw)).toBe('bugfix')
   })
 })

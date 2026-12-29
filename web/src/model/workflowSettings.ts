@@ -87,6 +87,22 @@ export function getWorkflowDefinition(
 }
 
 /**
+ * The entry that the Workflows tab shows: the user's pick while it exists, otherwise the
+ * first project workflow, otherwise the default.
+ */
+export function resolveSelectedWorkflow(
+  selected: string | null,
+  raw: RawConfigObject,
+  presets?: Record<string, unknown> | readonly string[]
+): string {
+  const projectNames = getProjectWorkflowNames(raw)
+  if (selected !== null && (projectNames.includes(selected) || isBuiltinPreset(selected, presets))) {
+    return selected
+  }
+  return projectNames[0] ?? defaultWorkflowName(raw)
+}
+
+/**
  * Validates a workflow name against the schema pattern, reserved names, built-in presets,
  * and existing project workflow names. Returns an error message or null when valid.
  */

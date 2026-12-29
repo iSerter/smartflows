@@ -33,6 +33,7 @@ import {
   isBuiltinPreset,
   removeWorkflow,
   renameWorkflow,
+  resolveSelectedWorkflow,
   setDefaultWorkflow,
   updateWorkflowMeta,
   validateWorkflowName,
@@ -96,20 +97,15 @@ export function WorkflowsTab({
   const projectWorkflowNames = useMemo(() => getProjectWorkflowNames(raw), [raw])
   const currentDefault = defaultWorkflowName(raw)
 
-  const [selectedName, setSelectedName] = useState<string>(
-    () => projectWorkflowNames[0] ?? currentDefault ?? presetNames[0] ?? 'plan-standard'
-  )
+  // Null until the user picks one, because the config may not have loaded yet.
+  const [selectedName, setSelectedName] = useState<string | null>(null)
   const [section, setSection] = useState<EditorSection>('planning')
   const [action, setAction] = useState<ActiveAction>(null)
   const [nameInput, setNameInput] = useState('')
   const [basePresetInput, setBasePresetInput] = useState(presetNames[0] ?? 'plan-standard')
   const [descInput, setDescInput] = useState('')
 
-  // Keep selection valid if a workflow was removed or renamed outside.
-  const effectiveSelected =
-    projectWorkflowNames.includes(selectedName) || presetNames.includes(selectedName)
-      ? selectedName
-      : (projectWorkflowNames[0] ?? currentDefault ?? presetNames[0] ?? 'plan-standard')
+  const effectiveSelected = resolveSelectedWorkflow(selectedName, raw, presets)
 
   const catalogByName = useMemo(() => {
     const map = new Map<string, WorkflowCatalogEntryWire>()

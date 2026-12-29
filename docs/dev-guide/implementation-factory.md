@@ -25,6 +25,8 @@ Where the code runs, how to use a sandbox instead, and which risks you accept is
    }
    ```
 
+   A task that [names a workflow](./quickstart.md#precedence-rule) ignores the top-level `enabled`, review pass lists and `reviewWaves`. It builds only if that workflow does.
+
 2. **Check your tools.** You need git 2.41 or later and signed-in CLIs of two **different** families, because an agent never reviews its own family's code. `smartflows doctor` shows what is missing.
 3. **Agree to local builds**, or choose a sandbox. The first `implement` of a project explains what a build on your machine means and asks once. Tasks from GitHub issues ask each time. For Docker or Tart, see [Use a sandbox](./sandboxing.md#use-a-sandbox).
 4. **Commit your work.** A build starts from the committed `HEAD`. Uncommitted changes are not part of it, and SmartFlows warns if a subtask owns such a file.
@@ -191,6 +193,12 @@ All keys are under `implementation` in `smartflows.json`. The Settings page of t
 | `integration.hotFiles` | Package manifests and lockfiles | Files that any subtask may change |
 | `integration.reviewWaves` | `every`; `final` in `quick-build` | `final` reviews only the last wave. Checks always run |
 | `sandbox.*` | — | See [Sandboxing](./sandboxing.md#settings) |
+
+### Workflows
+
+A [named workflow](./quickstart.md#named-workflows) may set `enabled`, `builder`, `checks`, `codeReviewPasses`, `integrationReviewPasses` and `integration.reviewWaves`. These stay **project-only**: `sandbox`, `setup`, `worktreeSetupCmd`, `integration.branchPrefix` and `integration.hotFiles`. A workflow, label or manifest can therefore never move a build to `local`, widen allowed hosts or change setup commands. The consent to build on this machine is unaffected.
+
+**The workflow of a task cannot change after its implementation has started**, that is once any build record exists. If it is removed from `smartflows.json` after that, restore it there. A build that is already running finishes with its configuration, `stop`, details and diffs keep working, and the next step is refused. A changed `checks` list means earlier check results no longer count.
 
 ## Limits
 

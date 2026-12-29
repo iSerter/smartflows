@@ -317,8 +317,8 @@ export function SettingsView({
           <div className="font-semibold">
             Changing the default workflow to <code>{currentDefault}</code> will affect{' '}
             {tasksAffectedByDefaultChange.length} open{' '}
-            {tasksAffectedByDefaultChange.length === 1 ? 'task' : 'tasks'} that follow the project
-            once saved:
+            {tasksAffectedByDefaultChange.length === 1 ? 'task that follows' : 'tasks that follow'}{' '}
+            the project once saved:
           </div>
           <ul className="list-disc pl-5 font-mono text-[11px]">
             {tasksAffectedByDefaultChange.map((t) => (

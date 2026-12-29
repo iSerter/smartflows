@@ -209,6 +209,8 @@ smartflows status 01-realtime-sync --json
 
 ## 7. Customizing `smartflows.json` & Presets
 
+Presets are the built-in starting points. [Named workflows](#named-workflows) build on them.
+
 ### Built-In Presets
 - **`plan-standard` (default):** 2 blind planners (`claude-opus`, `agy-gemini`), 1 cross-family review per plan, 1 `sufficiency` Master review pass.
 - **`plan-deep`:** 3 blind planners (`claude-opus`, `agy-gemini`, `opencode`), `"all-peers"` cross-reviews, and 2 ordered Master review passes (`sufficiency` $\rightarrow$ `security`).
@@ -217,6 +219,61 @@ smartflows status 01-realtime-sync --json
 - **`quick-build`:** 2 planners without a clarify step, plus builds with one code review per subtask and an integration review of the last wave.
 
 > With `full-factory` and `quick-build`, `smartflows run` can continue into builds after a human approved the plan and confirmed the batch.
+
+### Named Workflows
+
+`workflows` defines your own entries. Each one extends a built-in preset (workflows cannot extend each other):
+
+```json
+{
+  "version": 1,
+  "defaultWorkflow": "feature",
+  "implementation": { "checks": ["pnpm typecheck", "pnpm test"] },
+  "workflows": {
+    "feature": { "extends": "full-factory", "description": "New features" },
+    "bugfix": { "extends": "quick-build", "planning": { "masterReviewPasses": [] } }
+  }
+}
+```
+
+A name matches `^[a-z0-9][a-z0-9-]{0,39}$` and is not a preset name, `constructor` or `prototype`. `defaultWorkflow` may name a preset or a workflow, and wins over `preset`.
+
+| A workflow may contain | Project-only |
+|---|---|
+| `extends` (required), `description` | `tasksDir`, `server`, `concurrency`, `git`, `safety`, `github` |
+| `agents`, `fallbacks` | `implementation.sandbox` |
+| All five `planning` slots | `implementation.setup`, `implementation.worktreeSetupCmd` |
+| `implementation.enabled`, `builder`, `checks`, `codeReviewPasses`, `integrationReviewPasses` | `implementation.integration.branchPrefix` |
+| `implementation.integration.reviewWaves` | `implementation.integration.hotFiles` |
+
+A project-only key inside a workflow is refused. A workflow with another error, such as an unknown agent, only makes that entry unavailable: the project still loads, but saving from the Settings page is refused. If that entry is the `defaultWorkflow`, the configuration does not load.
+
+### Precedence Rule
+
+> **A task that follows the project gets everything the project says. A task that names a workflow gets that workflow, plus the project's repository facts.**
+
+| Layer (later wins) | Follows the project | Names a workflow |
+|---|---|---|
+| 1. Base preset | `preset`, or the default workflow's `extends` | the named preset, or the workflow's `extends` |
+| 2. Project facts: `agents`, `fallbacks`, `checks`, `worktreeSetupCmd`, `setup`, `builder`, `sandbox`, `branchPrefix`, `hotFiles` | applied | applied |
+| 3. Project process: `planning.*`, `implementation.enabled`, both review pass lists, `reviewWaves` | applied | **ignored** |
+| 4. The workflow's own settings | those of the default workflow, if it is a named one | applied |
+
+So in a project that enables builds at the top level, a task that names `plan-deep` does not build. Naming the workflow that happens to be the default is not the same as following the project: the CLI and the Web UI say so when the results differ. A task that names a workflow is never changed by a new default.
+
+### Choosing and Changing the Workflow of a Task
+
+```bash
+smartflows workflows                         # catalog, default, and why an entry is unavailable
+smartflows new 02-fix --workflow bugfix      # --preset is an older alias
+smartflows workflow 02-fix                   # show it
+smartflows workflow 02-fix feature           # show the effects, then ask (--yes without a terminal)
+smartflows workflow 02-fix --follow-project
+```
+
+With `--preset`, or the API field `preset`, a value that equals the current default makes the task follow the project.
+
+A task stores only the name, and `smartflows.json` is read again for every command. If a workflow is removed, its tasks stop with a clear message and appear under **Needs your attention**. Restore the entry or choose another one. A change keeps all artifacts, shows which review passes become open, and withdraws the approval if there are new unverified passes. It is refused while a run is live, for closed tasks, and once implementation has started.
 
 ### Slot Override Rule
 Any top-level slot specified under `planning` in `smartflows.json` (`clarify`, `proposals`, `crossReview`, `synthesis`, `masterReviewPasses`) **replaces that preset slot as a whole**—arrays are never implicitly merged:
@@ -276,7 +333,9 @@ A `synthesis` override replaces the whole slot, so include its other fields too.
 | `smartflows install [--init]` | Install global `SKILL.md` files, link `~/.local/bin/smartflows`, and run `doctor`. |
 | `smartflows init [--preset ...] [--lean-pr]` | Write `smartflows.json` in current repo and register in `~/.smartflows/projects.json`. |
 | `smartflows doctor [--json]` | Check CLI versions, subscription logins, quotas, `ffmpeg`/`ffprobe`, and prune orphaned snapshots. |
-| `smartflows new <slug> [--preset ...] [--brief-file ...]` | Create `tasks/<slug>/00-task-brief.md` and `data/manifest.json`. |
+| `smartflows new <slug> [--workflow <name>] [--brief-file ...] [--brief ...]` | Create `tasks/<slug>/00-task-brief.md` and `data/manifest.json`. `--preset` is an alias. |
+| `smartflows workflows [--json]` | List the workflow catalog. |
+| `smartflows workflow <slug> [<name> \| --follow-project] [--yes] [--json]` | Show or change the workflow of a task. A change goes through a running server unless `--direct` is set. |
 | `smartflows plan <slug> [--agents a,b] [--detach]` | Run deterministic inventory $\rightarrow$ Clarify Gate $\rightarrow$ blind proposals $\rightarrow$ cross-reviews. |
 | `smartflows clarify <slug> --answer Q1="..." [--defaults]` | Record answers to `data/00-clarifications.json`. |
 | `smartflows propose <slug> [--agents ...] [--blind] [--notes "..."]` | Request `1..N` additional plan proposals (`--auto-review` optional). |

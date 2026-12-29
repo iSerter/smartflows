@@ -29,7 +29,9 @@ SmartFlows can watch a GitHub repository for allowlisted issue triggers, run bli
     "branchPrefix": "smartflows/",
     "createDraftPr": true,
     "workbenchBaseUrl": null,
-    "preset": null
+    "preset": null,
+    "workflow": null,
+    "workflowLabels": {}
   }
 }
 ```
@@ -51,7 +53,9 @@ SmartFlows can watch a GitHub repository for allowlisted issue triggers, run bli
 | `branchPrefix` | `"smartflows/"` | Must end with `/` and be ref-safe (no `..`). |
 | `createDraftPr` | `true` | Open a Draft PR at the first human gate (`Refs #n`, never `Closes #n`). |
 | `workbenchBaseUrl` | `null` | Base URL for deep links posted to GitHub. Defaults to `http://<server.host>:<server.port>`. Set to your `https://<host>.<tailnet>.ts.net` URL when using Tailscale. |
-| `preset` | `null` | Optional preset override (`plan-standard`, `plan-deep`, etc.) for issue tasks. |
+| `workflow` | `null` | [Workflow](./quickstart.md#named-workflows) that issue tasks name: a preset or an entry of `workflows`. |
+| `preset` | `null` | Older alias of `workflow`, with one difference: if it equals the project's default, the task follows the project. Two different values of `preset` and `workflow` are a safety issue. |
+| `workflowLabels` | `{}` | Maps exact label names to workflow names, such as `{ "workflow:bugfix": "bugfix" }`. |
 
 ---
 
@@ -69,6 +73,19 @@ SmartFlows can watch a GitHub repository for allowlisted issue triggers, run bli
 - **Label trigger:** Polls `GET /repos/{o}/{r}/issues/events?per_page=100` with `If-None-Match` ETags. Idle polls return `304 Not Modified`.
 - **Slash command trigger:** Polls `GET /repos/{o}/{r}/issues/comments?sort=created&direction=desc&per_page=100` with ETags. Matches `/smartflows plan` only at the start of a line outside fenced code blocks (` ``` ` / `~~~`) and blockquotes (`>`).
 - **Cold start:** On first enable, cursors are seeded to the current maximum event/comment ID and **no historical issues are ingested**. Re-apply the label or post a new comment after enabling.
+
+---
+
+## Choosing the Workflow of an Issue
+
+`triggers.label` and the slash command are the only triggers. A label in `workflowLabels` only **selects**, and issue text and slash command arguments are never read for a workflow.
+
+1. A mapped label counts only if it is still on the issue and its **latest** `labeled` event was made by a user in `allowedActors` (a person, not a bot). Label events are read to the last page. If several labels count, the newest wins.
+2. Otherwise `github.workflow` applies, then `github.preset`, and otherwise the task follows the project.
+
+> **Set the workflow label before the planning label.** Once the planning label is seen, the issue may already be taken in. You can still [change the workflow of the task](./quickstart.md#choosing-and-changing-the-workflow-of-a-task) in the Workbench or the CLI.
+
+**Unusable workflow.** If the chosen workflow is unknown or unavailable, SmartFlows raises a local alert and creates no worktree, branch or task. The issue stays queued and is tried again, so a corrected `smartflows.json` takes effect without labeling again. Later issues are processed normally. The same happens if the label events cannot be read completely. An unknown name in `github.workflow` or `workflowLabels` is refused on save. If it is edited into the file by hand, GitHub automation is off until it is corrected, and local work continues.
 
 ---
 
