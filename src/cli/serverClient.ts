@@ -43,10 +43,6 @@ export async function probeLocalServer(config: EffectiveSmartFlowsConfig): Promi
   }
 }
 
-export async function isLocalServerOnline(config: EffectiveSmartFlowsConfig): Promise<boolean> {
-  return (await probeLocalServer(config)) !== 'offline'
-}
-
 export type PostToServerResult<T = unknown> =
   | { kind: 'ok'; status: number; json: T }
   | { kind: 'http-error'; status: number; json: unknown }

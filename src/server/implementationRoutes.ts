@@ -5,6 +5,7 @@ import type { previewBatchCost } from '../engine/configLoader'
 import type { CheckOptions, ImplementOptions } from '../engine/implementation/contracts'
 import { HardenedGit } from '../engine/implementation/gitPlumbing'
 import { ImplementRefusedError, findUncommittedOwnedPaths, requireApprovedGraph } from '../engine/implementation/preflight'
+import { loadImplementationRecords } from '../engine/implementation/records'
 import type { CheckResult, ImplementResult } from '../engine/implementation/service'
 import {
   CommandConflictError,
@@ -13,7 +14,7 @@ import {
   loadManifest,
   reapStaleInFlightRuns
 } from '../engine/locks'
-import { readJsonIfExists } from '../engine/utils'
+import { computeRepoId, readJsonIfExists } from '../engine/utils'
 import type { SmartFlowsEngine, SmartFlowsLiveEvent, StartHook } from '../engine/workflows'
 import { TaskGraphArtifactSchema, type TaskGraphArtifact } from '../schemas/artifacts'
 import {
@@ -162,15 +163,25 @@ export async function loadImplementationPreview(params: {
   const config = params.config ?? (await engine.requireTaskConfig(slug)).config
   if (params.action === 'check' || !config.implementation.enabled) return options
   requireKnownAgent(config, options.builder)
-  const taskDir = await engine.requireTask(slug)
+  // Also the right folder for a GitHub task, whose files are in its own worktree.
+  const { state, origin, taskDir } = await engine.getTaskStatus(slug)
   const { taskGraph } = loadManifest(taskDir)
   const graph =
     taskGraph && readJsonIfExists(path.join(taskDir, taskGraph.path), TaskGraphArtifactSchema)
-  const { state } = await engine.getTaskStatus(slug)
   return {
     ...options,
     graph: graph ?? undefined,
-    landedSubtaskIds: state.implementation?.landedSubtaskIds ?? []
+    landedSubtaskIds: state.implementation?.landedSubtaskIds ?? [],
+    records: loadImplementationRecords(taskDir),
+    place: {
+      backend: options.sandbox ?? config.implementation.sandbox.backend,
+      branch:
+        state.implementation?.branch ??
+        origin?.branch ??
+        `${config.implementation.integration.branchPrefix}${state.slug}`,
+      // The engine files the copies under the main repository, also for a task with a worktree.
+      workDir: path.join(engine.workRootDir, computeRepoId(engine.configRoot))
+    }
   }
 }
 

@@ -21,6 +21,7 @@ import { startSmartFlowsServer } from '../server/app'
 import {
   createCliContext,
   describeImplementation,
+  describeSplit,
   describeSandbox,
   registerImplementCommands,
   runAction,
@@ -30,7 +31,7 @@ import {
 import { detachAndWait, hasRegisteredRun } from './detach'
 import { runGlobalInstall, runProjectInit } from './installer'
 import { registerSandboxCommands } from './sandboxCommands'
-import { delegateActionToServer } from './serverClient'
+import { delegateActionToServer, probeLocalServer } from './serverClient'
 import { renderSystemdUnit } from './systemdUnit'
 import { runTriggerCommand } from './trigger'
 import { waitForTask } from './waitForTask'
@@ -81,14 +82,16 @@ function printLiveEvent(ev: SmartFlowsLiveEvent): void {
   }
 }
 
-/** Prints nothing within target, or when an older server returns no graph or no target. */
+/** The sizing notice is left out within target, or when an older server returns no target. */
 function printSubtaskSizing(
-  graph: Pick<TaskGraphArtifact, 'subtasks' | 'sizing'> | undefined,
+  graph: Pick<TaskGraphArtifact, 'subtasks' | 'sizing' | 'manualWork'> | undefined,
   slug: string,
   stream: NodeJS.WritableStream
 ): void {
-  const notice = graph && describeSubtaskSizing(graph)
-  if (notice) stream.write(`${formatSubtaskSizingNotice(notice, slug).join('\n')}\n`)
+  if (!graph) return
+  const notice = describeSubtaskSizing(graph)
+  const lines = [...describeSplit(graph), ...(notice ? formatSubtaskSizingNotice(notice, slug) : [])]
+  if (lines.length > 0) stream.write(`${lines.join('\n')}\n`)
 }
 
 async function confirmBatchIfRequired(
@@ -278,6 +281,12 @@ export async function runCli(
       if (opts.initConfig) ensureDefaultConfigOnDisk(repoRoot)
       const engine = new SmartFlowsEngine({ repoRoot })
       const report = await engine.doctor()
+      // Not part of `overallHealthy`: the installation is fine, only a process is old.
+      if ((await probeLocalServer(engine.getProjectConfig())) === 'outdated') {
+        report.warnings.push(
+          'The running server is from another build. Restart `smartflows serve`, or use `--direct`.'
+        )
+      }
       if (opts.json) {
         console.log(JSON.stringify(report, null, 2))
         return
