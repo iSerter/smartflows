@@ -21,6 +21,16 @@ describe('split output schemas', () => {
     }
   })
 
+  it('requires a manual work list with closed items', () => {
+    for (const schema of [TASK_GRAPH_OUTPUT_JSON_SCHEMA, AMEND_SPLIT_OUTPUT_JSON_SCHEMA]) {
+      expect(schema.required).toContain('manualWork')
+      const { items } = schema.properties.manualWork
+      expect(items.additionalProperties).toBe(false)
+      expect(items.required).toEqual(Object.keys(items.properties))
+      expect(items.required).toEqual(['path', 'instructions'])
+    }
+  })
+
   it.each([
     ['T01', true], ['T09', true], ['T100', true],
     ['T1', false], ['../T01', false], ['S01', false], ['T01/x', false], ['t01', false], ['T01\n', false]

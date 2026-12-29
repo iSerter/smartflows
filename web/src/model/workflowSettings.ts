@@ -29,6 +29,7 @@ export type WorkflowSlotKey =
   | 'implementation.enabled'
   | 'implementation.builder'
   | 'implementation.checks'
+  | 'implementation.finalChecks'
   | 'implementation.codeReviewPasses'
   | 'implementation.integrationReviewPasses'
   | 'implementation.integration'
@@ -37,13 +38,15 @@ const PROJECT_FACT_WORKFLOW_SLOTS = new Set<WorkflowSlotKey>([
   'agents',
   'fallbacks',
   'implementation.builder',
-  'implementation.checks'
+  'implementation.checks',
+  'implementation.finalChecks'
 ])
 
 export const WORKFLOW_ALLOWED_IMPLEMENTATION_SLOTS: readonly ImplementationSlot[] = [
   'enabled',
   'builder',
   'checks',
+  'finalChecks',
   'codeReviewPasses',
   'integrationReviewPasses',
   'integration'
@@ -368,7 +371,7 @@ function hasSlot(obj: Record<string, any> | undefined | null, slot: WorkflowSlot
  * Reports where a named workflow gets a given slot from:
  * - `'workflow'` if defined directly on the workflow
  * - `'project'` if it is a project fact (`agents`, `fallbacks`, `implementation.builder`,
- *   `implementation.checks`) and defined on the project root
+ *   `implementation.checks`, `implementation.finalChecks`) and defined on the project root
  * - `'preset'` otherwise (named workflows ignore project process overrides)
  */
 export function getWorkflowSlotSource(

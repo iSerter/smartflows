@@ -1,6 +1,18 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { CommandKindSchema, type CommandKind, type InFlightRunRecord } from '../schemas/artifacts'
-import { evaluateCommandConflict } from './locks'
+import {
+  CommandKindSchema,
+  RuntimeStateSchema,
+  type CommandKind,
+  type InFlightRunRecord
+} from '../schemas/artifacts'
+import {
+  evaluateCommandConflict,
+  reapStaleInFlightRuns,
+  registerInFlightCommand
+} from './locks'
 
 const SAME = null
 
@@ -162,5 +174,26 @@ describe('command conflict matrix', () => {
       decision: 'block',
       reason: "Cannot start 'master' while 'implement' (b) is in flight."
     })
+  })
+})
+
+describe('run history', () => {
+  it('keeps the pid of a completed and of a stale run', async () => {
+    const taskDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-history-'))
+    const runtimeFile = path.join(taskDir, '.smartflows', 'runtime.json')
+    const read = () => RuntimeStateSchema.parse(JSON.parse(fs.readFileSync(runtimeFile, 'utf-8')))
+    try {
+      const lease = await registerInFlightCommand({ taskDir, command: 'plan' })
+      await lease.complete({ status: 'completed' })
+      expect(read().history[0]!.pid).toBe(process.pid)
+
+      // A PID above every system's limit never belongs to a live process.
+      const dead = { ...run('plan', 'dead'), pid: 2 ** 30 }
+      fs.writeFileSync(runtimeFile, JSON.stringify({ ...read(), inFlight: [dead] }))
+      expect(await reapStaleInFlightRuns(taskDir)).toEqual(['dead'])
+      expect(read().history[1]).toMatchObject({ status: 'interrupted', pid: 2 ** 30 })
+    } finally {
+      fs.rmSync(taskDir, { recursive: true, force: true })
+    }
   })
 })

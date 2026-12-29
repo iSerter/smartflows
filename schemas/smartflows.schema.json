@@ -43,13 +43,14 @@
               "enabled": { "type": "boolean" },
               "builder": { "$ref": "#/properties/implementation/properties/builder" },
               "checks": { "$ref": "#/properties/implementation/properties/checks" },
+              "finalChecks": { "$ref": "#/properties/implementation/properties/finalChecks" },
               "codeReviewPasses": { "$ref": "#/properties/implementation/properties/codeReviewPasses" },
               "integrationReviewPasses": { "$ref": "#/properties/implementation/properties/integrationReviewPasses" },
               "integration": {
                 "type": "object",
                 "required": ["reviewWaves"],
                 "properties": {
-                  "reviewWaves": { "type": "string", "enum": ["every", "final"] }
+                  "reviewWaves": { "type": "string", "enum": ["every", "final", "multi-and-final"] }
                 },
                 "additionalProperties": false
               }
@@ -208,6 +209,12 @@
           "additionalProperties": false
         },
         "checks": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "finalChecks": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": [],
+          "description": "Slow commands that must pass on the integrated result of the last wave, in addition to checks."
+        },
         "worktreeSetupCmd": { "type": ["string", "null"], "minLength": 1 },
         "setup": {
           "type": "object",
@@ -252,7 +259,7 @@
           "properties": {
             "branchPrefix": { "type": "string", "minLength": 1, "default": "smartflows/" },
             "hotFiles": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": ["package.json", "**/package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock"] },
-            "reviewWaves": { "type": "string", "enum": ["every", "final"], "default": "every" }
+            "reviewWaves": { "type": "string", "enum": ["every", "final", "multi-and-final"], "default": "every" }
           },
           "additionalProperties": false
         }

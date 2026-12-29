@@ -4,6 +4,7 @@ import type { ReviewPassConfig } from '../../schemas/config'
 import type {
   BuildCause,
   BuildRecord,
+  CheckCommandResult,
   CheckRecord,
   CodeFinding,
   CodeReviewRecord,
@@ -75,6 +76,8 @@ export interface ImplementOptions {
   subtaskId?: string
   /** Agent ID overriding every configured builder. */
   builder?: string
+  /** Fix the open minor findings of a task that is ready to merge. */
+  cleanup?: boolean
   /** Sandbox backend override. */
   sandbox?: string
   resume?: boolean
@@ -122,6 +125,8 @@ export interface GateFailure {
   /** Deterministic text for the builder, when repairable. */
   repairMessage?: string
   fingerprint?: string
+  /** Failed command to its fingerprint. */
+  fingerprints?: Record<string, string>
 }
 
 export type GateOutcome<T = object> = ({ ok: true } & T) | GateFailure
@@ -204,6 +209,14 @@ export interface CheckRunner {
     codeTreeSha: string
     commands: string[]
     audit?: DiffAuditResult | null
+    /** Hash to record instead of `ctx.configHash`. */
+    configHash?: string
+    /** Marks a record that covers `finalChecks`. */
+    final?: boolean
+    /** Paths the scope changed, which decide whether a failing test may be repeated. */
+    changedPaths?: string[]
+    /** Passed results from other records. Only commands without one are executed. */
+    reuse?: Array<{ scopeId: string; checkId: string; results: CheckCommandResult[] }>
     signal: AbortSignal
   }): Promise<GateOutcome<{ record: CheckRecord; recordPath: string }>>
 }
@@ -221,6 +234,8 @@ export interface BuildRequest {
   /** Repair or revision instructions; empty for a first build. */
   feedback?: string
   openFindings: CodeFinding[]
+  /** Findings of a clean-up, which the findings ledger must answer. */
+  cleanupFindingIds?: string[]
   signal: AbortSignal
   /** Runs on the captured tree so the write-once build record includes its audit. */
   audit(candidateTreeSha: string): Promise<DiffAuditResult>

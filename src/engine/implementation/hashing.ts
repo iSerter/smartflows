@@ -23,3 +23,13 @@ export function computeGateConfigHash(config: ImplementationConfig): string {
     ])
   )
 }
+
+/**
+ * Hash for results on the integrated last wave. Equals the gate hash while there are no
+ * final checks, so existing records stay valid.
+ */
+export function computeFinalGateConfigHash(config: ImplementationConfig): string {
+  const gateHash = computeGateConfigHash(config)
+  if (config.finalChecks.length === 0) return gateHash
+  return sha256Text(JSON.stringify([gateHash, config.finalChecks]))
+}

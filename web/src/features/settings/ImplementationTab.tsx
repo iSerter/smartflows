@@ -771,7 +771,7 @@ function SlotSection({
  */
 export function setWorkflowIntegrationReviewWaves(
   raw: RawConfigObject,
-  reviewWaves: 'every' | 'final'
+  reviewWaves: 'every' | 'final' | 'multi-and-final'
 ): RawConfigObject {
   const next = structuredClone(raw)
   const existingIntegration =
@@ -855,7 +855,7 @@ export function ImplementationTab({
     field: F,
     value: ImplementationDraft['integration'][F]
   ) => onChangeRaw(setImplementationField(raw, 'integration', field, value, inherited))
-  const setWorkflowReviewWaves = (reviewWaves: 'every' | 'final') =>
+  const setWorkflowReviewWaves = (reviewWaves: 'every' | 'final' | 'multi-and-final') =>
     onChangeRaw(setWorkflowIntegrationReviewWaves(raw, reviewWaves))
 
   const slotProps = (slot: ImplementationSlot) => ({
@@ -1239,7 +1239,7 @@ export function ImplementationTab({
                 {...control}
                 value={integration.reviewWaves}
                 onChange={(e) => {
-                  const nextVal = e.target.value as 'every' | 'final'
+                  const nextVal = e.target.value as 'every' | 'final' | 'multi-and-final'
                   if (scope === 'workflow') {
                     setWorkflowReviewWaves(nextVal)
                   } else {
@@ -1249,6 +1249,9 @@ export function ImplementationTab({
                 className={INPUT_CLASS}
               >
                 <option value="every">After every wave</option>
+                <option value="multi-and-final">
+                  After waves with several subtasks, and the last wave
+                </option>
                 <option value="final">Only after the last wave</option>
               </select>
             )}

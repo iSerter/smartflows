@@ -68,6 +68,7 @@ export interface ImplementationDraft {
     autoRepairRounds: number
   }
   checks: string[]
+  finalChecks: string[]
   worktreeSetupCmd: string | null
   setup: {
     timeoutMinutes: number
@@ -90,7 +91,7 @@ export interface ImplementationDraft {
   integration: {
     branchPrefix: string
     hotFiles: string[]
-    reviewWaves: 'every' | 'final'
+    reviewWaves: 'every' | 'final' | 'multi-and-final'
   }
 }
 export type ImplementationSlot = keyof ImplementationDraft
@@ -110,6 +111,7 @@ export const DEFAULT_IMPLEMENTATION_CONFIG: ImplementationDraft = {
   enabled: false,
   builder: { agent: 'claude-opus', perWave: {}, perSubtask: {}, autoRepairRounds: 2 },
   checks: [],
+  finalChecks: [],
   worktreeSetupCmd: null,
   setup: {
     timeoutMinutes: 15,

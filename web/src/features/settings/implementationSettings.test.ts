@@ -81,6 +81,15 @@ describe('ImplementationTab', () => {
     expect(html).toContain('aria-label="Remove check make"')
   })
 
+  it('offers and selects the third reviewWaves option', () => {
+    const html = renderTab({
+      version: 1,
+      preset: 'full-factory',
+      implementation: { integration: { reviewWaves: 'multi-and-final' } }
+    })
+    expect(html).toContain('<option value="multi-and-final" selected="">')
+  })
+
   it('writes only the changed slot and restores the file on reset', () => {
     const raw = updateRawPreset({ version: 1, custom: { keep: true } }, 'quick-build')
     const changed = setImplementationSlot(raw, 'checks', ['pnpm typecheck'])

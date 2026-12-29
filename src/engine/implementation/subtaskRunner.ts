@@ -69,7 +69,14 @@ export interface SubtaskRunRequest {
   note?: string
   builderOverride?: string
   /** Only for a wave fix: what the wave gate found. */
-  fix?: { feedback: string; openFindings: CodeFinding[]; passId?: string }
+  fix?: {
+    feedback: string
+    openFindings: CodeFinding[]
+    passId?: string
+    /** Failed command to its fingerprint in the red round that led to this fix. */
+    fingerprints?: Record<string, string>
+    cleanupFindingIds?: string[]
+  }
   /** Shared by several requests, such as the fixes of one wave. Default: a new budget. */
   repairs?: { used: number }
   /** Asked between steps. A reason ends the run there and keeps the last checkpoint. */

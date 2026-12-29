@@ -69,6 +69,7 @@ function buildImplementationDefaults(
     enabled: false,
     builder: ImplementationBuilderSchema.parse({}),
     checks: [],
+    finalChecks: [],
     worktreeSetupCmd: null,
     setup: ImplementationSetupSchema.parse({}),
     codeReviewPasses: [],

@@ -254,6 +254,13 @@ export const SubtaskNodeSchema = z.object({
 })
 export type SubtaskNode = z.infer<typeof SubtaskNodeSchema>
 
+/** A change that a human makes, because no builder may (such as agent settings). */
+export const ManualWorkSchema = z.object({
+  path: z.string().min(1),
+  instructions: z.string().min(1)
+})
+export type ManualWork = z.infer<typeof ManualWorkSchema>
+
 export const TaskGraphArtifactSchema = z.object({
   version: z.literal(1).default(1),
   generatedAt: z.string(),
@@ -268,6 +275,7 @@ export const TaskGraphArtifactSchema = z.object({
       })
     )
     .default([]),
+  manualWork: z.array(ManualWorkSchema).optional(),
   /** Absent in graphs made before sizing targets existed. */
   sizing: z
     .object({
@@ -488,6 +496,8 @@ export const RunHistoryEntrySchema = z.object({
   finishedAt: z.string(),
   durationMs: z.number().nonnegative(),
   status: z.enum(['completed', 'failed', 'cancelled', 'interrupted', 'conflict']),
+  /** Process that ran the command. Absent in older history. */
+  pid: z.number().int().optional(),
   tokensIn: z.number().optional(),
   tokensOut: z.number().optional(),
   errorMessage: z.string().optional()

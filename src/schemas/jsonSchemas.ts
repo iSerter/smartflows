@@ -271,11 +271,25 @@ const SUBTASK_NODE_JSON_SCHEMA = {
   }
 }
 
+// Required in both split answers, like `sizeJustification`. May be empty.
+const MANUAL_WORK_JSON_SCHEMA = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['path', 'instructions'],
+    properties: {
+      path: { type: 'string', minLength: 1 },
+      instructions: { type: 'string', minLength: 1 }
+    }
+  }
+}
+
 export const TASK_GRAPH_OUTPUT_JSON_SCHEMA = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   type: 'object',
   additionalProperties: false,
-  required: ['subtasks', 'sizeJustification'],
+  required: ['subtasks', 'sizeJustification', 'manualWork'],
   properties: {
     subtasks: {
       type: 'array',
@@ -283,7 +297,8 @@ export const TASK_GRAPH_OUTPUT_JSON_SCHEMA = {
       items: SUBTASK_NODE_JSON_SCHEMA
     },
     // Required because strict structured output rejects optional keys. May be empty.
-    sizeJustification: { type: 'string' }
+    sizeJustification: { type: 'string' },
+    manualWork: MANUAL_WORK_JSON_SCHEMA
   }
 }
 
@@ -367,12 +382,13 @@ export const AMEND_SPLIT_OUTPUT_JSON_SCHEMA = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   type: 'object',
   additionalProperties: false,
-  required: ['changed', 'added', 'removedIds', 'unchangedIds', 'sizeJustification'],
+  required: ['changed', 'added', 'removedIds', 'unchangedIds', 'sizeJustification', 'manualWork'],
   properties: {
     changed: { type: 'array', items: SUBTASK_NODE_JSON_SCHEMA },
     added: { type: 'array', items: SUBTASK_NODE_JSON_SCHEMA },
     removedIds: { type: 'array', items: { type: 'string', minLength: 1 } },
     unchangedIds: { type: 'array', items: { type: 'string', minLength: 1 } },
-    sizeJustification: { type: 'string' }
+    sizeJustification: { type: 'string' },
+    manualWork: MANUAL_WORK_JSON_SCHEMA
   }
 }

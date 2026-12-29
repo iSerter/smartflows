@@ -19,7 +19,7 @@ describe('planning after code has landed', () => {
   }
   const amended = {
     changed: [node('T03', 1, ['T01'], { specMarkdown: 'New spec of T03.' })],
-    added: [], removedIds: [], unchangedIds: ['T02', 'T04'], sizeJustification: ''
+    added: [], removedIds: [], unchangedIds: ['T02', 'T04'], sizeJustification: '', manualWork: []
   }
   const setup = (over: Parameters<typeof setupEngine>[0] = {}) => {
     let wrong = true
@@ -110,7 +110,8 @@ describe('planning after code has landed', () => {
             match: { promptIncludes: 'Amend the DAG' },
             output: {
               changed: [], added: [], removedIds: ['T04'], unchangedIds: ['T02', 'T03'],
-              sizeJustification: 'Four parts.'
+              sizeJustification: 'Four parts.',
+              manualWork: []
             }
           }
         ]
