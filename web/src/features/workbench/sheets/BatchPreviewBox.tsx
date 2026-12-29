@@ -28,6 +28,21 @@ export function useBatchPreview(
   return { preview: query.data ?? null, error: errorMessage(query.error) }
 }
 
+/**
+ * Whether the user still has to wait or confirm before a batch may start. Without any count,
+ * the start waits for the answer, and a failed count needs its own confirmation.
+ */
+export function confirmationNeed(p: {
+  enabled: boolean
+  totalRuns: number | null
+  failed: boolean
+  serverRequires: boolean | undefined
+  threshold: number
+}): 'none' | 'wait' | 'confirm' {
+  if (p.totalRuns === null) return !p.enabled ? 'none' : p.failed ? 'confirm' : 'wait'
+  return (p.serverRequires ?? p.totalRuns > p.threshold) ? 'confirm' : 'none'
+}
+
 export function useActionPreview({
   enabled,
   projectId,
@@ -43,15 +58,23 @@ export function useActionPreview({
   const { preview, error } = useBatchPreview(enabled, projectId, params)
   const totalRuns = preview?.totalPlannedRuns ?? clientEstimateRuns ?? null
   const threshold = preview?.confirmThreshold ?? confirmThreshold
-  const requiresConfirmation =
-    preview?.requiresConfirmation ?? (totalRuns !== null && totalRuns > threshold)
+  const need = confirmationNeed({
+    enabled,
+    totalRuns,
+    failed: error !== null,
+    serverRequires: preview?.requiresConfirmation,
+    threshold
+  })
+  const requiresConfirmation = need === 'confirm'
 
   // The user confirms the number on screen, so another number needs another confirmation.
-  const [confirmedRuns, setConfirmedRuns] = useState<number | null>(null)
+  // Without a number, the confirmation counts for exactly these parameters.
+  const subject = totalRuns ?? JSON.stringify(params)
+  const [confirmedSubject, setConfirmedSubject] = useState<number | string | null>(null)
   useEffect(() => {
-    if (!enabled) setConfirmedRuns(null)
+    if (!enabled) setConfirmedSubject(null)
   }, [enabled])
-  const confirmed = totalRuns !== null && confirmedRuns === totalRuns
+  const confirmed = confirmedSubject === subject
 
   return {
     preview,
@@ -61,8 +84,8 @@ export function useActionPreview({
     threshold,
     requiresConfirmation,
     confirmed,
-    onConfirmedChange: (checked: boolean) => setConfirmedRuns(checked ? totalRuns : null),
-    needsConfirmation: requiresConfirmation && !confirmed
+    onConfirmedChange: (checked: boolean) => setConfirmedSubject(checked ? subject : null),
+    needsConfirmation: need === 'wait' || (requiresConfirmation && !confirmed)
   }
 }
 
@@ -122,7 +145,9 @@ export function BatchPreviewBox({
           <div className="flex items-start gap-2 font-medium">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              Exceeds safety confirmation threshold ({threshold} runs).
+              {totalRuns === null
+                ? 'The number of runs is unknown, because the preview failed.'
+                : `Exceeds safety confirmation threshold (${threshold} runs).`}
             </span>
           </div>
           <label className="flex items-center gap-2 cursor-pointer">
@@ -131,7 +156,11 @@ export function BatchPreviewBox({
               checked={confirmed}
               onChange={(e) => onConfirmedChange(e.target.checked)}
             />
-            <span>I confirm launching {totalRuns} planned runs.</span>
+            <span>
+              {totalRuns === null
+                ? 'I confirm launching this batch without knowing its size.'
+                : `I confirm launching ${totalRuns} planned runs.`}
+            </span>
           </label>
         </div>
       )}

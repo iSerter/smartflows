@@ -433,3 +433,12 @@ describe('draft of smartflows.json', () => {
     expect(hasUnsavedConfig(saved)).toBe(true)
   })
 })
+
+it('previews a config whose review passes are not a usable list while it is edited', () => {
+  for (const passes of [null, 'x', {}, [null]]) {
+    const raw = { version: 1, planning: { masterReviewPasses: passes } } as unknown as RawConfigObject
+    for (const preview of [computePreviewEffective, computeProjectPreviewEffective]) {
+      expect(Array.isArray(preview(raw, BUILTIN_PRESETS).planning.masterReviewPasses)).toBe(true)
+    }
+  }
+})

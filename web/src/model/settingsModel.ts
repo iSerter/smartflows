@@ -377,10 +377,11 @@ export function computePreviewEffective(
       )
     : preset.agents ?? {}
 
-  const masterReviewPasses =
-    flat.planning?.masterReviewPasses !== undefined
-      ? structuredClone(flat.planning.masterReviewPasses)
-      : preset.planning?.masterReviewPasses ?? []
+  // The raw JSON tab accepts any JSON, so the slot may be null or hold null while it is edited.
+  const rawPasses: unknown = flat.planning?.masterReviewPasses
+  const masterReviewPasses: any[] = Array.isArray(rawPasses)
+    ? structuredClone(rawPasses).filter((p) => p !== null && typeof p === 'object')
+    : preset.planning?.masterReviewPasses ?? []
 
   const sumReviseRounds = masterReviewPasses.reduce(
     (acc: number, p: { defaultReviseRounds?: number }) => acc + (p.defaultReviseRounds ?? 0),
