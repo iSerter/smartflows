@@ -24,6 +24,7 @@ import { AgentUnavailableError, resolveCallableAgentId } from '../pairing'
 import { renderNotesMarkdown } from '../renderers'
 import { readJsonIfExists, sha256Text } from '../utils'
 import type { SmartFlowsLiveEvent } from '../workflows'
+import type { ActivitySink } from './activity'
 import { captureTree, checkoutTreeInto, createOwnedDir, exportGuestBase, removeTree } from './buildTrees'
 import { writeBuildWithCheckpoint } from './candidates'
 import {
@@ -68,6 +69,8 @@ export interface CreateBuilderInvokerOptions {
   createRegistry: (openSession: SandboxedProviderOptions['openSession']) => CliAgentRegistry
   provisionDependencies?: DependencyProvisioner
   onEvent?: (event: SmartFlowsLiveEvent) => void
+  /** Display only. */
+  activity?: ActivitySink
   /** Provider lock directory, when it is not the default. */
   lockDir?: string
   workRootDir?: string
@@ -357,6 +360,7 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
     let result: CliRunResult | null = null
     let problem: string | null = null
     attempts.set(tree, attempt)
+    opts.activity?.set(item.scopeId, 'building', { agentId, agentRunId })
     try {
       result = await queue.enqueue(agent.provider, cliRequest, { runId: agentRunId })
       if (attempt.teardownError) throw attempt.teardownError
@@ -483,6 +487,8 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
         dir: path.join(owned.dir, 'base')
       })
       const context = writeContext(path.join(owned.dir, 'context'), params.contextFiles)
+      // Not inside `fill`, which also runs while the agent is at work.
+      opts.activity?.set(req.item.scopeId, 'setup')
       await fill()
 
       const feedback = [

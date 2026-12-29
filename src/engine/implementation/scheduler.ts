@@ -6,6 +6,7 @@ import {
   type ImplementationRunEndRecord,
   type StopReason
 } from '../../schemas/implementation'
+import type { ActivitySink } from './activity'
 import type {
   CheckRunner,
   ImplementationState,
@@ -133,6 +134,8 @@ export interface RunScheduleOptions {
   /** Lease ID of this command, for `MilestoneEvent.leaseRunId`. */
   leaseRunId: string
   onMilestone?: OnMilestone
+  /** Display only. */
+  activity?: ActivitySink
   /** Something changed that a viewer may want to see. */
   onProgress?: () => void
   now?: () => number
@@ -379,6 +382,7 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
         codeTreeSha,
         final
       })
+      opts.activity?.clear('baseline')
       if (outcome.ok) continue
       const { reason, message, evidencePaths } = outcome
       return settle('baseline', {

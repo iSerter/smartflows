@@ -11,6 +11,7 @@ import type {
   StopReason
 } from '../../schemas/implementation'
 import { sha256Text } from '../utils'
+import type { ActivitySink } from './activity'
 import { auditTree, hasCheckpoint, writeBuildWithCheckpoint } from './candidates'
 import { combineCheckCommands } from './checks'
 import { listOpenCodeFindings, nextPassToRun, verifyCodeFindingsLedger } from './codeReview'
@@ -27,6 +28,7 @@ import type {
   WorkItem
 } from './contracts'
 import { raiseEscalation, selectOpenEscalations } from './escalation'
+import { parseRawDiff } from './diffAudit'
 import type { HardenedGit } from './gitPlumbing'
 import type { IntegrationTarget } from './integrationBranch'
 import {
@@ -56,6 +58,8 @@ export interface CreateSubtaskRunnerOptions {
   checks: CheckRunner
   reviewer: ReviewInvoker
   lander: Lander
+  /** Display only. */
+  activity?: ActivitySink
 }
 
 export interface SubtaskRunRequest {
@@ -75,6 +79,8 @@ export interface SubtaskRunRequest {
     passId?: string
     /** Failed command to its fingerprint in the red round that led to this fix. */
     fingerprints?: Record<string, string>
+    /** Start of the waves the fix covers, for the paths the wave changed. */
+    changedSinceTreeSha?: string
     cleanupFindingIds?: string[]
   }
   /** Shared by several requests, such as the fixes of one wave. Default: a new budget. */
@@ -121,6 +127,35 @@ const REPAIR_CAUSE: Partial<Record<GateFailure['reason'], BuildCause>> = {
   'checks-failed': 'check-repair'
 }
 
+/** What a gate failure looked like, to notice when a repair changed nothing. */
+export interface FailureMark {
+  /** Failed command to its fingerprint. */
+  commands?: Record<string, string>
+  /** For failures without fingerprints of their own commands. */
+  fingerprint?: string
+}
+
+/**
+ * True when every command that failed before fails again in the same way. The gate and a fix
+ * run different command lists, so a fingerprint over a whole record cannot be compared.
+ */
+export function repeatsFailure(before: FailureMark, now: FailureMark): boolean {
+  const commands = Object.entries(before.commands ?? {})
+  if (commands.length > 0 && Object.keys(now.commands ?? {}).length > 0) {
+    return commands.every(([command, fingerprint]) => now.commands![command] === fingerprint)
+  }
+  return before.fingerprint !== undefined && before.fingerprint === now.fingerprint
+}
+
+/** Paths that differ between two trees. */
+export async function changedPathsBetween(
+  git: HardenedGit,
+  fromTreeSha: string,
+  toTreeSha: string
+): Promise<string[]> {
+  return parseRawDiff(await git.rawDiff(fromTreeSha, toTreeSha)).map((e) => e.path)
+}
+
 const joinText = (...parts: Array<string | null | undefined>): string =>
   parts.filter(Boolean).join('\n\n')
 
@@ -164,6 +199,8 @@ export function createSubtaskRunner(opts: CreateSubtaskRunnerOptions): SubtaskRu
             evidencePaths: []
           }
         }
+      } finally {
+        opts.activity?.clear(req.item.scopeId)
       }
     }
   }
@@ -181,7 +218,9 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
   // Budgets of this invocation.
   const repairs = req.repairs ?? { used: 0 }
   const roundsUsed = new Map<string, number>()
-  let lastFingerprint: string | null = null
+  const redRound = req.fix?.fingerprints
+  let lastFailure: FailureMark | null =
+    redRound && Object.keys(redRound).length > 0 ? { commands: redRound } : null
   let ledgerRetried = false
 
   const load = (): ImplementationRecords => loadImplementationRecords(taskDir)
@@ -229,15 +268,18 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
   const repair = (c: Candidate, failure: GateFailure, cause?: BuildCause): Action => {
     if (signal.aborted || !failure.repairable) return pause(failure, [c.path])
     const feedback = failure.repairMessage ?? failure.message
-    const fingerprint = failure.fingerprint ?? sha256Text(`${failure.reason}\n${feedback}`)
-    if (fingerprint === lastFingerprint) {
+    const mark: FailureMark = {
+      commands: failure.fingerprints,
+      fingerprint: failure.fingerprint ?? sha256Text(`${failure.reason}\n${feedback}`)
+    }
+    if (lastFailure && repeatsFailure(lastFailure, mark)) {
       return pause(failure, [c.path], 'The last repair ended with the same failure, so repairs stopped.')
     }
     if (repairs.used >= autoRepairRounds) {
       return pause(failure, [c.path], `All ${autoRepairRounds} repair round(s) are used.`)
     }
     repairs.used += 1
-    lastFingerprint = fingerprint
+    lastFailure = mark
     return buildFrom(c.build, { cause: cause ?? REPAIR_CAUSE[failure.reason] ?? 'resume', feedback })
   }
 
@@ -317,6 +359,8 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
     }
 
     const note = req.note && `Guidance from a human:\n\n${req.note}`
+    // A build left over from an earlier run gets one repair before it counts as repeated.
+    if (found) lastFailure = null
     if (!found) {
       const baseTreeSha = await git.treeOf(tipSha)
       return {
@@ -497,7 +541,8 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
   const runChecks = async (
     build: BuildRecord,
     tree: { treeSha: string; codeTreeSha: string },
-    audited: DiffAuditResult
+    audited: DiffAuditResult,
+    baseTreeSha: string
   ): Promise<GateOutcome> => {
     const { status } = evaluateChecks(load(), scopeId, { ...ctx, codeTreeSha: tree.codeTreeSha })
     if (status === 'passed') return { ok: true }
@@ -509,6 +554,11 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       ...tree,
       commands,
       audit: audited,
+      changedPaths: await changedPathsBetween(
+        git,
+        req.fix?.changedSinceTreeSha ?? baseTreeSha,
+        tree.treeSha
+      ),
       signal
     })
   }
@@ -603,6 +653,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
   const landingGates = (build: BuildRecord, message: string): LandingGates => ({
     async recheck({ baseTreeSha, treeSha, setupChanged }) {
       if (setupChanged) {
+        opts.activity?.set(scopeId, 'setup')
         const refreshed = await setup.refreshLockfile({ treeSha, signal })
         if (!refreshed.ok) return refreshed
         treeSha = refreshed.treeSha
@@ -610,6 +661,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       let audited = await audit(baseTreeSha, treeSha)
       let blocked = auditFailure(audited)
       if (blocked) return blocked
+      opts.activity?.set(scopeId, 'hooks')
       const hooked = await opts.hooks.runCommitHooks({ baseTreeSha, treeSha, message, signal })
       if (!hooked.ok) return hooked
       if (hooked.treeSha !== treeSha) {
@@ -619,7 +671,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
         if (blocked) return blocked
       }
       const codeTreeSha = await git.computeCodeTreeSha(treeSha, tasksDir)
-      const checked = await runChecks(build, { treeSha, codeTreeSha }, audited)
+      const checked = await runChecks(build, { treeSha, codeTreeSha }, audited, baseTreeSha)
       return checked.ok ? { ok: true, treeSha } : checked
     },
     async rereview({ baseTreeSha, treeSha }) {
@@ -690,6 +742,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       return repair(c, failure, 'resume')
     }
 
+    opts.activity?.set(scopeId, 'setup')
     const refreshed = await setup.refreshLockfile({ treeSha: c.build.treeSha, signal })
     if (!refreshed.ok) return repair(c, refreshed)
     if (refreshed.treeChanged) c = await adoptTree(c, 'lockfile-refresh', refreshed.treeSha)
@@ -700,6 +753,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
 
     let stop = interrupted()
     if (stop) return stop
+    opts.activity?.set(scopeId, 'hooks')
     const hooked = await opts.hooks.runCommitHooks({
       baseTreeSha: c.build.baseTreeSha,
       treeSha: c.build.treeSha,
@@ -716,9 +770,9 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
 
     stop = interrupted()
     if (stop) return stop
-    const checked = await runChecks(c.build, c.build, audited)
+    const checked = await runChecks(c.build, c.build, audited, c.build.baseTreeSha)
     if (!checked.ok) return repair(c, checked)
-    lastFingerprint = null
+    lastFailure = null
 
     return (await runReviews(c)) ?? interrupted() ?? land(c, hooked.message)
   }

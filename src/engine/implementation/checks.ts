@@ -27,6 +27,7 @@ import {
   withPhaseTree,
   type ShellRun
 } from './setup'
+import type { ActivitySink } from './activity'
 
 const SESSION_GRACE_MS = 60_000
 const MIN_COMMAND_MS = 1000
@@ -169,6 +170,8 @@ export interface CreateCheckRunnerOptions {
   openSession: PhaseSessionOpener
   provisionDependencies?: DependencyProvisioner
   workRootDir?: string
+  /** Display only. */
+  activity?: ActivitySink
 }
 
 interface Execution {
@@ -197,12 +200,15 @@ export function createCheckRunner(opts: CreateCheckRunnerOptions): CheckRunner {
     treeSha: string,
     commands: string[],
     signal: AbortSignal,
-    limitMs = budgetMs
+    limitMs = budgetMs,
+    scopeId?: string
   ): Promise<Execution> =>
     // The guest gets a repository, because checks such as `vitest --changed`, turbo or a
     // "generated files are committed" test call git. Its only commit is the checked tree.
     withPhaseTree({ git, treeSha, label: 'checks', workRootDir, signal }, async (tree) => {
+      if (scopeId) opts.activity?.set(scopeId, 'setup')
       await opts.provisionDependencies?.({ dir: tree.dir, treeSha, signal })
+      if (scopeId) opts.activity?.set(scopeId, 'checking')
       const session = await opts.openSession(
         {
           phase: 'checks',
@@ -263,10 +269,11 @@ export function createCheckRunner(opts: CreateCheckRunnerOptions): CheckRunner {
     treeSha: string,
     commands: string[],
     signal: AbortSignal,
-    limitMs?: number
+    limitMs?: number,
+    scopeId?: string
   ): Promise<Execution> => {
     try {
-      return await execute(treeSha, commands, signal, limitMs)
+      return await execute(treeSha, commands, signal, limitMs, scopeId)
     } catch (err) {
       if (!(err instanceof DependencySetupError)) throw err
       const { fingerprint } = err.failure
@@ -311,7 +318,8 @@ export function createCheckRunner(opts: CreateCheckRunnerOptions): CheckRunner {
       treeSha,
       failed.map((r) => r.result.command),
       signal,
-      done.remainingMs
+      done.remainingMs,
+      input.scopeId
     )
     if (repeat.failure && repeat.runs.at(-1)?.stopped?.cancelled) {
       return { cancelled: repeat.failure }
@@ -357,7 +365,7 @@ export function createCheckRunner(opts: CreateCheckRunnerOptions): CheckRunner {
         remainingMs: 0,
         workspacePaths: []
       }
-      if (missing.length > 0) done = await attempt(treeSha, missing, signal)
+      if (missing.length > 0) done = await attempt(treeSha, missing, signal, undefined, scopeId)
       // Records have no status for a cancelled command, and it says nothing about the tree.
       if (done.failure && done.runs.at(-1)?.stopped?.cancelled) return done.failure
 

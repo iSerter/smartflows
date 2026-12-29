@@ -356,3 +356,36 @@ describe('builds on this machine', () => {
     })
   })
 })
+
+describe('live activity and keeping awake', () => {
+  it('shows what a run does, without writing it into the summary', async () => {
+    const seen: unknown[] = []
+    const t = await setupEngine({
+      build: async ({ scopeId, write }) => {
+        const detail = await t.engine.getImplementation(slug)
+        const subtask = detail.state!.subtasks.find((s) => s.subtaskId === scopeId)!
+        seen.push([subtask.status, subtask.activity?.phase, Boolean(detail.state!.workDir)])
+        write(`src/${scopeId}.ts`, `${scopeId}\n`)
+      }
+    })
+    expect(await t.engine.runImplement({ slug })).toMatchObject({ outcome: 'ready-to-merge' })
+    expect(seen).toEqual(Array.from({ length: 4 }, () => ['in-progress', 'building', true]))
+    expect(fs.existsSync(path.join(t.taskDir, '.smartflows/implement-activity.json'))).toBe(false)
+    const summary = fs.readFileSync(path.join(t.taskDir, '04-implementation.md'), 'utf-8')
+    expect(summary).not.toContain(path.join(t.homeDir, 'work'))
+  })
+
+  it('reports a missing sleep inhibitor as a warning and builds anyway', async () => {
+    const t = await setupEngine({
+      keepAwake: {
+        platform: 'darwin',
+        launch: () => {
+          throw new Error('not found')
+        }
+      }
+    })
+    const result = await t.engine.runImplement({ slug })
+    expect(result.outcome).toBe('ready-to-merge')
+    expect(result.warnings).toContainEqual(expect.stringContaining('may go to sleep'))
+  })
+})

@@ -1,6 +1,13 @@
-import type { EffectiveSmartFlowsConfig, ReviewPassConfig } from '../../schemas/config'
+import type { SubtaskNode } from '../../schemas/artifacts'
+import type {
+  EffectiveSmartFlowsConfig,
+  ImplementationConfig,
+  ReviewPassConfig
+} from '../../schemas/config'
 import type { CodeFinding, StopReason, WaveGateRecord } from '../../schemas/implementation'
-import { combineCheckCommands } from './checks'
+import { coveredWaves, shouldReviewWave } from '../../schemas/waves'
+import type { ActivitySink } from './activity'
+import { combineCheckCommands, findReusableCheck, requiredCheckCommands } from './checks'
 import { listOpenCodeFindings, nextPassToRun } from './codeReview'
 import type {
   CheckRunner,
@@ -13,6 +20,7 @@ import type {
 } from './contracts'
 import { collectGitFacts } from './gitFacts'
 import type { HardenedGit } from './gitPlumbing'
+import { computeFinalGateConfigHash } from './hashing'
 import { withWaveBoundary, type IntegrationTarget } from './integrationBranch'
 import {
   loadImplementationRecords,
@@ -20,8 +28,17 @@ import {
   writeImplementationRecord,
   type ImplementationRecords
 } from './records'
+import { applyAcceptedFinalBaseline } from './preflight'
+import { collectLandedAuthors } from './reviewerAssignment'
 import { evaluateChecks, evaluateImplementationState } from './state'
-import type { SubtaskRunOutcome, SubtaskRunRequest, SubtaskRunner } from './subtaskRunner'
+import {
+  changedPathsBetween,
+  repeatsFailure,
+  type FailureMark,
+  type SubtaskRunOutcome,
+  type SubtaskRunRequest,
+  type SubtaskRunner
+} from './subtaskRunner'
 
 export interface WaveGateOptions {
   git: HardenedGit
@@ -34,6 +51,8 @@ export interface WaveGateOptions {
   /** Builds, checks and lands one fix. */
   runnerFor: (item: WorkItem) => SubtaskRunner
   builderOverride?: string
+  /** Display only. */
+  activity?: ActivitySink
   shouldStop: () => StopReason | null
   /**
    * Called once the gate has passed, while the landing lock is still held, so the branch
@@ -51,8 +70,8 @@ type RoundResult =
   | { status: 'stop'; outcome: WaveGateOutcome }
   /** Another round is needed, because the branch moved. */
   | { status: 'again' }
-  | { status: 'red'; failure: GateFailure }
-  | { status: 'rejected'; pass: ReviewPassConfig; failure: GateFailure }
+  | { status: 'red'; failure: GateFailure; changedSinceTreeSha: string }
+  | { status: 'rejected'; pass: ReviewPassConfig; failure: GateFailure; changedSinceTreeSha: string }
 
 /** Reads records and git, and derives the state as the running command sees it. */
 export async function evaluateRunState(
@@ -74,9 +93,23 @@ export async function evaluateRunState(
   return { state, records, gitFacts }
 }
 
-/** The work of repairing a wave: every owned path of its subtasks, and all their checks. */
-export function createFixItem(ctx: Pick<RunContext, 'graph'>, wave: number): WorkItem {
-  const subtasks = ctx.graph.subtasks.filter((t) => t.wave === wave)
+/** The subtasks of a wave and of the unreviewed waves directly before it. */
+function coveredSubtasks(
+  ctx: Pick<RunContext, 'graph'>,
+  config: ImplementationConfig,
+  wave: number
+): SubtaskNode[] {
+  const covered = new Set(coveredWaves(config, ctx.graph, wave))
+  return ctx.graph.subtasks.filter((t) => covered.has(t.wave))
+}
+
+/** The work of repairing a wave: every owned path of the covered subtasks, and all their checks. */
+export function createFixItem(
+  ctx: Pick<RunContext, 'graph'>,
+  config: ImplementationConfig,
+  wave: number
+): WorkItem {
+  const subtasks = coveredSubtasks(ctx, config, wave)
   return {
     scopeId: `W${wave}`,
     kind: 'integration-fix',
@@ -98,9 +131,11 @@ export function createFixItem(ctx: Pick<RunContext, 'graph'>, wave: number): Wor
 export async function runWaveGate(opts: WaveGateOptions, wave: number): Promise<WaveGateOutcome> {
   const { ctx, config, taskDir } = opts
   const { autoRepairRounds } = config.implementation.builder
-  const item = createFixItem(ctx, wave)
+  const item = createFixItem(ctx, config.implementation, wave)
   const repairs = { used: 0 }
   const roundsUsed = new Map<string, number>()
+  /** The red checks that the last landed fix was meant to repair. */
+  let lastRed: FailureMark | null = null
 
   const pause = (failure: GateFailure, hint: string): WaveGateOutcome => ({
     status: 'paused',
@@ -113,25 +148,42 @@ export async function runWaveGate(opts: WaveGateOptions, wave: number): Promise<
   })
 
   for (;;) {
-    const round = await withWaveBoundary<RoundResult>(
-      { taskDir, slug: ctx.slug, signal: ctx.signal },
-      () => runRound(opts, wave),
-      async (result, token) => {
-        if (result.status === 'passed') await opts.onPassed(result.record, token)
-      }
-    )
+    let round: RoundResult
+    try {
+      round = await withWaveBoundary<RoundResult>(
+        { taskDir, slug: ctx.slug, signal: ctx.signal },
+        () => runRound(opts, wave),
+        async (result, token) => {
+          if (result.status === 'passed') await opts.onPassed(result.record, token)
+        }
+      )
+    } finally {
+      opts.activity?.clear(item.scopeId)
+    }
     if (round.status === 'passed') return round
     if (round.status === 'stop') return round.outcome
     if (round.status === 'again') continue
 
     let fix: NonNullable<SubtaskRunRequest['fix']>
     if (round.status === 'red') {
+      const { fingerprints, fingerprint } = round.failure
+      const red: FailureMark = { commands: fingerprints, fingerprint }
+      if (lastRed && repeatsFailure(lastRed, red)) {
+        return pause(round.failure, 'The last repair ended with the same failure, so repairs stopped.')
+      }
+      lastRed = red
       if (repairs.used >= autoRepairRounds) {
         return pause(round.failure, `All ${autoRepairRounds} repair round(s) of the wave are used.`)
       }
       repairs.used += 1
-      fix = { feedback: round.failure.repairMessage ?? round.failure.message, openFindings: [] }
+      fix = {
+        feedback: round.failure.repairMessage ?? round.failure.message,
+        openFindings: [],
+        ...(fingerprints ? { fingerprints } : {}),
+        changedSinceTreeSha: round.changedSinceTreeSha
+      }
     } else {
+      lastRed = null
       const { pass } = round
       const used = roundsUsed.get(pass.id) ?? 0
       if (used >= pass.defaultReviseRounds) {
@@ -148,7 +200,8 @@ export async function runWaveGate(opts: WaveGateOptions, wave: number): Promise<
       fix = {
         feedback: round.failure.repairMessage ?? round.failure.message,
         openFindings,
-        passId: pass.id
+        passId: pass.id,
+        changedSinceTreeSha: round.changedSinceTreeSha
       }
     }
     const outcome = await opts.runnerFor(item).run({
@@ -197,41 +250,78 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
   }
   const waves = [...new Set(ctx.graph.subtasks.map((t) => t.wave))]
   const final = wave === Math.max(...waves)
-  const passes =
-    final || implementation.integration.reviewWaves === 'every'
-      ? implementation.integrationReviewPasses
-      : []
+  const passes = shouldReviewWave(implementation, ctx.graph, wave)
+    ? implementation.integrationReviewPasses
+    : []
   const waveState = () => current.state.waves.find((w) => w.wave === wave)!
 
   // ── Checks ───────────────────────────────────────────────────────────
 
+  const covered = coveredSubtasks(ctx, implementation, wave)
+  const waveStartTreeSha = await git.treeOf(await findWaveStart(opts, tipSha, covered))
+  // With `finalChecks`, the last wave answers for everything the build changed.
+  const changedSinceTreeSha =
+    final && implementation.finalChecks.length > 0
+      ? await git.treeOf(opts.target.baseSha)
+      : waveStartTreeSha
+  const configHash = final ? computeFinalGateConfigHash(implementation) : ctx.configHash
+
   if (waveState().checks !== 'passed') {
     const stop = stopped()
     if (stop) return stop
+    let reuse = findReusableCheck({
+      records: current.records,
+      config: implementation,
+      graph: ctx.graph,
+      wave,
+      ctx,
+      codeTreeSha,
+      imageDigest: current.records.run.find((r) => r.id === ctx.runId)?.imageDigest ?? null
+    })
+    if (waveState().checks === 'failed') {
+      // What the wave itself saw failing on this code is not replaced by an older pass.
+      const red = current.records.check.findLast(
+        (c) => c.scopeId === scopeId && c.codeTreeSha === codeTreeSha
+      )
+      const failedHere = new Set(
+        red?.results.filter((r) => r.status !== 'passed').map((r) => r.command)
+      )
+      reuse = reuse.map((source) => ({
+        ...source,
+        results: source.results.filter((r) => !failedHere.has(r.command))
+      }))
+    }
     const outcome = await opts.checks.run({
       ctx,
       scopeId,
       kind: 'wave',
       treeSha,
       codeTreeSha,
-      commands: implementation.checks,
+      commands: requiredCheckCommands(implementation, final),
+      configHash,
+      ...(final ? { final: true } : {}),
+      reuse,
+      changedPaths: await changedPathsBetween(git, changedSinceTreeSha, treeSha),
       signal: ctx.signal
     })
     if (!outcome.ok) {
-      if (ctx.signal.aborted || !outcome.repairable) return failed(outcome)
-      return { status: 'red', failure: outcome }
+      const failure = final
+        ? applyAcceptedFinalBaseline({
+            failure: outcome,
+            records: loadImplementationRecords(taskDir),
+            config,
+            ctx
+          })
+        : outcome
+      if (ctx.signal.aborted || !failure.repairable) return failed(failure)
+      return { status: 'red', failure, changedSinceTreeSha }
     }
   }
 
   // ── Reviews ──────────────────────────────────────────────────────────
 
-  const authors = collectAuthors(current.records, ctx, wave)
-  const baseTreeSha = await git.treeOf(
-    implementation.integration.reviewWaves === 'final'
-      ? // Earlier waves were never reviewed together, so this review has to cover them too.
-        opts.target.baseSha
-      : await findWaveStart(opts, tipSha, wave)
-  )
+  const authors = collectAuthors(current.records, ctx, implementation, wave)
+  const baseTreeSha = waveStartTreeSha
   const lastFix = current.records.landing.findLast((l) => l.scopeId === scopeId)
   let previous: string | null = null
   for (;;) {
@@ -270,6 +360,7 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
       return {
         status: 'rejected',
         pass,
+        changedSinceTreeSha,
         failure: {
           ok: false,
           reason: 'review-blocked',
@@ -284,7 +375,7 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
     const first = reviews.findLast((r) => r.passId === passes[0]!.id && r.approved)
     const outcome = await opts.reviewer.review({
       ctx,
-      item: createFixItem(ctx, wave),
+      item: createFixItem(ctx, implementation, wave),
       kind: 'integration',
       pass,
       authorAgentIds: authors,
@@ -297,13 +388,18 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
     })
     if (outcome.ok) continue
     if (ctx.signal.aborted || outcome.reason !== 'review-blocked') return failed(outcome)
-    return { status: 'rejected', pass, failure: outcome }
+    return { status: 'rejected', pass, failure: outcome, changedSinceTreeSha }
   }
 
   // ── Record ───────────────────────────────────────────────────────────
 
   const { records } = current
-  const check = evaluateChecks(records, scopeId, { ...ctx, codeTreeSha }).record
+  const check = evaluateChecks(records, scopeId, {
+    ...ctx,
+    configHash,
+    codeTreeSha,
+    requiredCommands: requiredCheckCommands(implementation, final)
+  }).record
   const { record } = await writeImplementationRecord(taskDir, 'gate', {
     scopeId,
     wave,
@@ -312,7 +408,7 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
     treeSha,
     codeTreeSha,
     graphSha256: ctx.graphSha256,
-    configHash: ctx.configHash,
+    configHash,
     subtaskIds: ctx.graph.subtasks.filter((t) => t.wave === wave).map((t) => t.id),
     checkId: check?.id ?? null,
     reviewIds: records.review
@@ -326,32 +422,34 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
   return { status: 'passed', record }
 }
 
-/** Agents that wrote the landed code of a wave, most recent first. */
-function collectAuthors(records: ImplementationRecords, ctx: RunContext, wave: number): string[] {
-  const scopes = new Set([
-    `W${wave}`,
-    ...ctx.graph.subtasks.filter((t) => t.wave === wave).map((t) => t.id)
-  ])
-  const landed = new Map(
-    records.landing.filter((l) => scopes.has(l.scopeId)).map((l) => [`${l.scopeId}/${l.buildId}`, l])
-  )
-  return [
-    ...new Set(
-      records.build
-        .filter((b) => landed.has(`${b.scopeId}/${b.id}`))
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        .map((b) => b.agentId)
-    )
+/** Agents that wrote the landed code of the covered waves, most recent first. */
+function collectAuthors(
+  records: ImplementationRecords,
+  ctx: RunContext,
+  config: ImplementationConfig,
+  wave: number
+): string[] {
+  const scopes = [
+    ...coveredWaves(config, ctx.graph, wave).map((w) => `W${w}`),
+    ...coveredSubtasks(ctx, config, wave).map((t) => t.id)
   ]
+  const authors = collectLandedAuthors(records, scopes)
+  if (authors.length > 0) return authors
+  // Nobody changed a file. A review still has to leave out the agents that said so.
+  const landed = new Set(records.landing.map((l) => `${l.scopeId}/${l.buildId}`))
+  const builds = records.build.filter(
+    (b) => scopes.includes(b.scopeId) && landed.has(`${b.scopeId}/${b.id}`)
+  )
+  return [...new Set(builds.reverse().map((b) => b.agentId))]
 }
 
-/** The commit below the first landing of a wave. */
+/** The commit below the first landing of these subtasks. */
 async function findWaveStart(
-  opts: Pick<WaveGateOptions, 'git' | 'target' | 'ctx'>,
+  opts: Pick<WaveGateOptions, 'git' | 'target'>,
   tipSha: string,
-  wave: number
+  subtasks: SubtaskNode[]
 ): Promise<string> {
-  const ids = new Set(opts.ctx.graph.subtasks.filter((t) => t.wave === wave).map((t) => t.id))
+  const ids = new Set(subtasks.map((t) => t.id))
   const commits = await opts.git.listTrailerCommits(opts.target.baseSha, tipSha)
   return commits.find((c) => ids.has(c.scopeId))?.parentSha ?? opts.target.baseSha
 }

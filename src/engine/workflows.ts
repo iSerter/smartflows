@@ -111,6 +111,8 @@ import {
   type ImplementationEnv,
   type ImplementResult
 } from './implementation/service'
+import { overlayActivity } from './implementation/activity'
+import type { ImplementationState } from './implementation/contracts'
 import { parseMarkdownHeadings, validateRequiredPlanHeadings } from './headings'
 import { buildDeterministicContext } from './inventory'
 import {
@@ -315,6 +317,8 @@ export interface SmartFlowsEngineOptions {
   registry?: CliAgentRegistry
   lockDir?: string
   workRootDir?: string
+  /** How a build keeps the machine awake. Tests inject a launcher. */
+  keepAwake?: ImplementationEnv['keepAwake']
   onEvent?: (event: SmartFlowsLiveEvent) => void
   /** Internal flag marking a per-worktree delegate engine (never resolves nested delegates). */
   isWorktreeDelegate?: boolean
@@ -346,6 +350,7 @@ export class SmartFlowsEngine {
   readonly workRootDir: string
   private readonly isWorktreeDelegate: boolean
   private readonly onEvent?: (event: SmartFlowsLiveEvent) => void
+  private readonly keepAwake?: SmartFlowsEngineOptions['keepAwake']
   private readonly activeAborts = new Map<string, AbortController>()
   private readonly activeAbortsBySlug = new Map<string, Set<string>>()
   private readonly delegates = new Map<string, SmartFlowsEngine>()
@@ -370,6 +375,7 @@ export class SmartFlowsEngine {
     this.lockDir = opts.lockDir ?? path.join(this.homeDir, 'locks')
     this.workRootDir = opts.workRootDir ?? path.join(this.homeDir, 'work')
     this.onEvent = opts.onEvent
+    this.keepAwake = opts.keepAwake
     this.isWorktreeDelegate = Boolean(opts.isWorktreeDelegate)
     this.injectedSandbox = opts.sandboxRegistry
     this.credentialBridge = opts.credentialBridge
@@ -660,6 +666,7 @@ export class SmartFlowsEngine {
         lockDir: this.lockDir,
         workRootDir: this.workRootDir,
         onEvent: this.onEvent,
+        keepAwake: this.keepAwake,
         isWorktreeDelegate: true,
         credentialBridge: this.credentialBridge
       },
@@ -880,6 +887,10 @@ export class SmartFlowsEngine {
       implementation: implementation?.state,
       workflowIssue: issue
     })
+    // Added after the evaluation, so that nothing is decided from it.
+    if (state.implementation) {
+      state.implementation = this.withActivity(state.implementation, taskDir)
+    }
     return { manifest, state, config, workflow, taskDir }
   }
 
@@ -3628,6 +3639,7 @@ export class SmartFlowsEngine {
       homeDir: this.homeDir,
       lockDir: this.lockDir,
       workRootDir: this.workRootDir,
+      keepAwake: this.keepAwake,
       onEvent: this.onEvent
     }
   }
@@ -3868,9 +3880,21 @@ export class SmartFlowsEngine {
   async getImplementation(slug: string): Promise<ImplementationDetail> {
     const { env } = await this.getImplementationOwner(slug, 'lenient')
     await reapStaleInFlightRuns(env.taskDir)
-    return describeRecords(
+    const detail = describeRecords(
       await readImplementationState(env, loadManifest(env.taskDir), loadLiveRuns(env.taskDir))
     )
+    return detail.state
+      ? { ...detail, state: this.withActivity(detail.state, env.taskDir) }
+      : detail
+  }
+
+  /** What only the CLI and the local UI show. */
+  private withActivity(state: ImplementationState, taskDir: string): ImplementationState {
+    return overlayActivity(state, {
+      taskDir,
+      leases: loadLiveRuns(taskDir),
+      workDir: path.join(this.workRootDir, computeRepoId(this.repoRoot))
+    })
   }
 
   async getImplementationDiff(

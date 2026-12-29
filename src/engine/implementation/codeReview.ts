@@ -26,6 +26,7 @@ import {
 } from '../../schemas/implementation'
 import { CODE_REVIEW_OUTPUT_JSON_SCHEMA } from '../../schemas/jsonSchemas'
 import type { PassBadgeWire } from '../../schemas/wireTypes'
+import { coveredWaves } from '../../schemas/waves'
 import {
   computeActiveCodeFindings,
   verifyFindingsLedger,
@@ -39,6 +40,7 @@ import { renderNotesMarkdown } from '../renderers'
 import { loadRubricText } from '../rubrics'
 import { readJsonIfExists, sha256Text, writeTextAtomic } from '../utils'
 import type { SmartFlowsLiveEvent } from '../workflows'
+import type { ActivitySink } from './activity'
 import { createOwnedDir, materializeTree } from './buildTrees'
 import {
   REVIEW_RESTORED_PATH_GLOBS,
@@ -406,6 +408,8 @@ export interface CreateReviewInvokerOptions {
   /** Provider lock directory, when it is not the default. */
   lockDir?: string
   workRootDir?: string
+  /** Display only. */
+  activity?: ActivitySink
 }
 
 interface Attempt {
@@ -533,7 +537,8 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
     const { ctx, item, kind, pass, treeSha } = req
     const { scopeId } = item
     const integration = kind === 'integration'
-    const subtasks = ctx.graph.subtasks.filter((t) => t.wave === item.wave)
+    const covered = new Set(coveredWaves(config.implementation, ctx.graph, item.wave))
+    const subtasks = ctx.graph.subtasks.filter((t) => covered.has(t.wave))
     // Artifact commits of `tasksDir` lie between a wave's start and its tip. They are not code.
     const comparable = async (tree: string): Promise<string> =>
       integration ? git.computeCodeTreeSha(tree, config.tasksDir) : tree
@@ -675,6 +680,7 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
     let result: CliRunResult | null = null
     let problem: string | null = null
     attempts.set(treeDir, attempt)
+    opts.activity?.set(req.item.scopeId, 'reviewing', { agentId, agentRunId })
     try {
       result = await queue.enqueue(agent.provider, cliRequest, { runId: agentRunId })
       req.signal.throwIfAborted()

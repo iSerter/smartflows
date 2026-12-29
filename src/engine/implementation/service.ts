@@ -30,6 +30,7 @@ import {
   writeTextAtomic
 } from '../utils'
 import type { SmartFlowsLiveEvent } from '../workflows'
+import { ActivityReporter } from './activity'
 import { hasLandedCode } from './artifactCommit'
 import { createBuilderInvoker } from './builder'
 import { auditTree } from './candidates'
@@ -59,6 +60,7 @@ import {
   resolveIntegrationTarget,
   type IntegrationTarget
 } from './integrationBranch'
+import { withKeepAwake, type KeepAwakeOptions } from './keepAwake'
 import { computeFinalGateConfigHash } from './hashing'
 import { createLander, recoverLandings } from './landing'
 import { LocalConsentRequiredError, findMissingLocalConsent } from './localConsent'
@@ -104,6 +106,8 @@ export interface ImplementationEnv {
   homeDir?: string
   lockDir?: string
   workRootDir?: string
+  /** Tests inject a launcher, so that no real program starts. */
+  keepAwake?: Pick<KeepAwakeOptions, 'launch' | 'platform'>
   onEvent?: (event: SmartFlowsLiveEvent) => void
 }
 
@@ -471,7 +475,10 @@ export async function implementTask(
   const openSession = createOpener(env, selection, () => run.id)
   const setupFor = (scopeId: string) =>
     createSetup({ env, git, target: target!, selection: selection!, openSession, scopeId })
-  const agents = { git, taskDir, config, openSession, onEvent, lockDir: env.lockDir, workRootDir: env.workRootDir }
+  const activity = new ActivityReporter(taskDir, host.leaseRunId)
+  const agents = {
+    git, taskDir, config, openSession, onEvent, activity, lockDir: env.lockDir, workRootDir: env.workRootDir
+  }
   const checksWith = (setup: DependencySetup) =>
     createCheckRunner({
       taskDir,
@@ -479,7 +486,8 @@ export async function implementTask(
       sandbox: implementation.sandbox,
       openSession,
       provisionDependencies: setup.provision,
-      workRootDir: env.workRootDir
+      workRootDir: env.workRootDir,
+      activity
     })
   const { trackedHooksDir } = discovery
   const reviewer = createReviewInvoker({
@@ -487,7 +495,7 @@ export async function implementTask(
   })
   const lander = createLandingQueue(
     createLander({
-      git, taskDir, tasksDir, target, keyFiles: implementation.setup.cacheKeyFiles
+      git, taskDir, tasksDir, target, keyFiles: implementation.setup.cacheKeyFiles, activity
     })
   )
   const runnerFor = (item: WorkItem) => {
@@ -515,12 +523,14 @@ export async function implementTask(
       }),
       checks: checksWith(setup),
       reviewer,
-      lander
+      lander,
+      activity
     })
   }
 
   emitProgress('started')
-  const result = await runSchedule({
+  const schedule = () => runSchedule({
+    activity,
     git,
     taskDir,
     config,
@@ -542,6 +552,15 @@ export async function implementTask(
     },
     onProgress: () => emitProgress('progress')
   })
+  let result: ScheduleResult
+  try {
+    result = await withKeepAwake(schedule, {
+      ...env.keepAwake,
+      onWarning: (message) => warnings.push(message)
+    })
+  } finally {
+    activity.close()
+  }
   await writeSummary(env, [])
   return finish({ ...result, runId: run.id })
 }

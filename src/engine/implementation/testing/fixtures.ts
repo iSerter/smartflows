@@ -131,6 +131,7 @@ export interface EngineFixtureOptions extends GuestScript {
   /** Put the task into a GitHub-style worktree. */
   worktree?: boolean
   driver?: FakeSandboxDriver
+  keepAwake?: CreateEngineOptions['keepAwake']
 }
 
 export function writeConfig(over: Pick<EngineFixtureOptions, 'implementation' | 'autoCommit'>): void {
@@ -162,6 +163,7 @@ export async function setupEngine(opts: EngineFixtureOptions = {}) {
   const driver = opts.driver ?? createGuestDriver(opts, log)
   const created = createEngine(driver, {
     host: opts.host,
+    keepAwake: opts.keepAwake,
     onHostRun: opts.onHostRun,
     maxConcurrent: opts.implementation?.sandbox?.maxConcurrent
   })
