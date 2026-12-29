@@ -25,7 +25,8 @@ Use `smartflows` whenever the user asks for airtight multi-agent planning, cross
 smartflows doctor
 
 # 2. Create a task and write tasks/<slug>/00-task-brief.md
-smartflows new <slug> --preset plan-standard --brief-file /path/to/brief.md
+#    Without --workflow, the task follows the project's default. See "Workflows" below
+smartflows new <slug> --brief-file /path/to/brief.md
 
 # 3. Launch blind multi-agent planning + cross-reviews without foreground timeout
 smartflows plan <slug> --detach
@@ -60,9 +61,29 @@ smartflows cancel <slug> --note "Superseded"
 smartflows reopen <slug>
 ```
 
+## Workflows
+
+A workflow decides which planners, reviews and passes a task gets, and whether it is built. It is a built-in preset (`plan-standard`, `plan-deep`, `full-factory`, `quick-build`) or an entry of `workflows` in `smartflows.json`.
+
+- A task that **follows the project** gets everything the project's configuration says.
+- A task that **names a workflow** gets that workflow, plus the project's repository facts, such as agents, builder, checks, setup and sandbox. The project's `planning` slots, `implementation.enabled`, review passes and `reviewWaves` do not apply to it.
+
+```bash
+smartflows workflows                               # what is available, the default, and why an entry is unavailable
+smartflows new <slug> --workflow plan-deep --brief-file /path/to/brief.md
+smartflows workflow <slug>                         # show the workflow of a task
+smartflows workflow <slug> <name>                  # show the effects of a change, then ask
+smartflows workflow <slug> --follow-project        # return to the project's configuration
+```
+
+- Follow the project unless the human asks for another workflow. A more thorough one uses more agent runs.
+- A change can reopen review passes, withdraw the approval, and turn builds on or off. Without a terminal it needs `--yes`: run it without `--yes` first, show the human the effects, and add `--yes` only after they agreed.
+- A change is refused while a run is live, for closed tasks, and once implementation has started.
+- If a task's workflow is missing from `smartflows.json`, its commands stop. Ask the human whether to restore the entry or to choose another workflow.
+
 ## Implementation (Experimental)
 
-Needs `implementation.enabled: true` in `smartflows.json`, a plan that a human approved, a task graph (`split`), and signed-in CLIs of two different families. Builds run on this machine unless `implementation.sandbox.backend` names a sandbox (`docker`, `tart` or `auto`). The result is a separate branch. The human's checkout and current branch do not change, and SmartFlows never merges.
+Needs `implementation.enabled: true` in the task's configuration (see "Workflows"), a plan that a human approved, a task graph (`split`), and signed-in CLIs of two different families. Builds run on this machine unless `implementation.sandbox.backend` names a sandbox (`docker`, `tart` or `auto`). The result is a separate branch. The human's checkout and current branch do not change, and SmartFlows never merges.
 
 ```bash
 # 1. Check the CLIs. Only for a sandbox: build its image once if it is missing (downloads several hundred MB)

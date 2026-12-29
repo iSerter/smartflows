@@ -246,7 +246,10 @@ A name matches `^[a-z0-9][a-z0-9-]{0,39}$` and is not a preset name, `constructo
 | `implementation.enabled`, `builder`, `checks`, `codeReviewPasses`, `integrationReviewPasses` | `implementation.integration.branchPrefix` |
 | `implementation.integration.reviewWaves` | `implementation.integration.hotFiles` |
 
-A project-only key inside a workflow is refused. A workflow with another error, such as an unknown agent, only makes that entry unavailable: the project still loads, but saving from the Settings page is refused. If that entry is the `defaultWorkflow`, the configuration does not load.
+Two kinds of errors differ:
+
+- **Errors in the structure stop the whole configuration from loading:** a project-only or unknown key inside a workflow, an invalid name, an unknown `extends`, or a value of the wrong type.
+- **Errors found when the workflow is resolved**, such as an unknown agent, only make that entry unavailable. The project still loads, but saving from the Settings page is refused. If that entry is the `defaultWorkflow`, the configuration does not load.
 
 ### Precedence Rule
 
