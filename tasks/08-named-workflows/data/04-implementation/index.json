@@ -598,6 +598,27 @@
     },
     {
       "kind": "check",
+      "id": "check-02",
+      "scopeId": "W6",
+      "path": "W6/check-02.json",
+      "sha256": "ae4e3b77b9138bc7d14f5a6a96f0927bd1a6b9c7f5e669b62fc412d99b6e9dd2"
+    },
+    {
+      "kind": "gate",
+      "id": "gate-02",
+      "scopeId": "W6",
+      "path": "W6/gate-02.json",
+      "sha256": "8f4e9b56d0e29f51eacfbe993a5ff63a873a8eab0b0f7ffc9a79ceba76dfe5b5"
+    },
+    {
+      "kind": "review",
+      "id": "review-02",
+      "scopeId": "W6",
+      "path": "W6/review-02.json",
+      "sha256": "67f6f3c5e7333f38442fc0c00acf8f4f2df2e8c0caf9e1966dfb411aa9e1b1f3"
+    },
+    {
+      "kind": "check",
       "id": "check-01",
       "scopeId": "baseline",
       "path": "baseline/check-01.json",
@@ -626,6 +647,18 @@
       "id": "run-02-end",
       "path": "runs/run-02-end.json",
       "sha256": "89a2d4f18ccc2d5fa1b882880723c52b22d8fe2a349bc169bf007dc6417387cf"
+    },
+    {
+      "kind": "run",
+      "id": "run-03",
+      "path": "runs/run-03.json",
+      "sha256": "e06f14a3f8dcb76ed52c9a03c43e6e39659c4af636cef1522957f93e1cdb10e7"
+    },
+    {
+      "kind": "run-end",
+      "id": "run-03-end",
+      "path": "runs/run-03-end.json",
+      "sha256": "55b2f3f7aaf2985e5295934bb603f4b74582b95073bd7cde88559c789e13f931"
     }
   ]
 }
