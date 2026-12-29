@@ -31,7 +31,9 @@ function start(t: Awaited<ReturnType<typeof setupEngine>>, over: Partial<CreateS
     registry: t.engine.registry,
     sandbox: {
       sandboxRegistry: t.engine.getSandboxRegistry(),
-      credentialBridge: t.engine['credentialBridge']
+      credentialBridge: t.engine['credentialBridge'],
+      // The launcher of the test engine does nothing, so no sleep inhibitor starts.
+      keepAwake: t.engine['keepAwake']
     },
     ...over
   })
@@ -249,6 +251,7 @@ describe('preview place', () => {
     const { json } = await t.preview({ action: 'implement' })
     const workDir = path.join(t.engine.workRootDir, computeRepoId(repo))
     expect(json.preview.place.workDir).toBe(workDir)
+    expect((await t.engine.getTaskStatus(slug)).state.implementation?.workDir).toBe(workDir)
 
     await t.act('implement', { wait: true })
     expect(fs.readdirSync(t.engine.workRootDir).map((d) => path.join(t.engine.workRootDir, d))).toEqual([workDir])

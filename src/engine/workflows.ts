@@ -3893,7 +3893,7 @@ export class SmartFlowsEngine {
     return overlayActivity(state, {
       taskDir,
       leases: loadLiveRuns(taskDir),
-      workDir: path.join(this.workRootDir, computeRepoId(this.repoRoot))
+      workDir: path.join(this.workRootDir, computeRepoId(this.configRoot))
     })
   }
 

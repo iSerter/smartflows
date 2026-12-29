@@ -441,6 +441,15 @@ describe('implement preview', () => {
     }
   })
 
+  it('does not count the wave fixer as an author before it has landed a fix', () => {
+    // `b` would fix a wave, but `a` builds everything, so `b` may review.
+    const builder = implementConfig().implementation.builder
+    const config = implementConfig({
+      builder: { ...builder, agent: 'b', perWave: {}, perSubtask: { T01: 'a', T02: 'a', T03: 'a', T04: 'a' } }
+    })
+    expect(preview({ config }).byAgent.b).toBe(3)
+  })
+
   it('counts the repairs that red final checks cause on the last wave', () => {
     const config = (finalChecks: string[]) =>
       implementConfig({ checks: [], finalChecks, integrationReviewPasses: [] })

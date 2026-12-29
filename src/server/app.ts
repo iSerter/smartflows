@@ -104,7 +104,7 @@ export interface CreateSmartFlowsAppOptions {
   gitSync?: GitExecSync
   ghAuthProbe?: () => Promise<GhAuthStatus>
   headlessProbe?: () => Promise<HeadlessProbeResult>
-  sandbox?: Pick<SmartFlowsEngineOptions, 'sandboxRegistry' | 'credentialBridge'>
+  sandbox?: Pick<SmartFlowsEngineOptions, 'sandboxRegistry' | 'credentialBridge' | 'keepAwake'>
   /** How long a request waits for the start of its work. Default: 3 seconds. */
   startLimitMs?: number
   /** Report changes that other programs make on disk. Default: true. */

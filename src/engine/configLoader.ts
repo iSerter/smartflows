@@ -1159,7 +1159,6 @@ function previewImplement(
     const known = new Set(real.filter((r) => r.authors.length > 0).map((r) => r.t.id))
     const authors = [
       ...new Set([
-        fixer,
         ...nodes.filter((t) => !known.has(t.id)).map((t) => builderFor(t.id, t.wave)),
         ...real.flatMap((r) => r.authors),
         ...collectLandedAuthors(records, [...covered].map((n) => `W${n}`))
