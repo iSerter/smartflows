@@ -114,7 +114,7 @@ export function registerSandboxCommands(
     .description('Build the sandbox image. Downloads the base image and the vendor CLIs')
     .option('--backend <name>', 'docker or tart (default: the configured one, or docker)', parseBackend)
     .action(async (opts: { backend?: BuildBackend }) => {
-      const { backend: configured, image } = ctx.createEngine(ctx.repoRoot()).getConfig().implementation.sandbox
+      const { backend: configured, image } = ctx.createEngine(ctx.repoRoot()).getProjectConfig().implementation.sandbox
       const backend = opts.backend ?? (configured === 'tart' ? 'tart' : 'docker')
       if (backend === 'tart' && (options.platform ?? process.platform) !== 'darwin') {
         throw new Error('Tart only runs on macOS. Use `--backend docker`.')

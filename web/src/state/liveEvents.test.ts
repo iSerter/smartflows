@@ -55,7 +55,7 @@ const started = (agentRunId: string, projectId: string): LiveEventWire => ({
   projectId,
   agentRunId,
   taskSlug: '01-t',
-  command: 'plan',
+  command: 'propose',
   agentId: 'claude-opus',
   provider: 'claude-code',
   model: 'opus',
@@ -260,5 +260,24 @@ describe('runs', () => {
     expect(runs.size).toBe(running.length + MAX_FINISHED_RUNS)
     expect(runs.has('done-4')).toBe(false)
     expect(runs.has('done-5')).toBe(true)
+  })
+
+  it('does not count or show the plan lease in selectRunsForView', () => {
+    const runs: LiveRunSummaryWire[] = [
+      run('lease-1', { projectId: 'p1', command: 'plan', status: 'running' }),
+      run('lease-2', { projectId: 'p2', command: 'plan', status: 'running' }),
+      run('agent-1', { projectId: 'p1', command: 'propose:P01', status: 'running' }),
+      run('agent-2', { projectId: 'p2', command: 'clarify', status: 'running' })
+    ]
+
+    const local = selectRunsForView(runs, 'p1', false)
+    expect(local.activeHereCount).toBe(1)
+    expect(local.activeElsewhereCount).toBe(1)
+    expect(local.visibleRuns.map((r) => r.agentRunId)).toEqual(['agent-1'])
+
+    const all = selectRunsForView(runs, 'p1', true)
+    expect(all.activeHereCount).toBe(1)
+    expect(all.activeElsewhereCount).toBe(1)
+    expect(all.visibleRuns.map((r) => r.agentRunId)).toEqual(['agent-1', 'agent-2'])
   })
 })

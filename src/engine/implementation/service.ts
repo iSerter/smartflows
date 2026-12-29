@@ -103,7 +103,7 @@ const RECORD_KINDS: ImplementationRecordKind[] = [
   'run', 'run-end', 'build', 'check', 'review', 'findings-ledger', 'landing', 'gate', 'escalation', 'decision'
 ]
 
-function hasRecords(records: ImplementationRecords): boolean {
+export function hasRecords(records: ImplementationRecords): boolean {
   return records.corrupt.length > 0 || RECORD_KINDS.some((kind) => records[kind].length > 0)
 }
 

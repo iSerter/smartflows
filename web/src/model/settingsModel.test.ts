@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { BUILTIN_PRESETS, resolveEffectiveConfig } from '../../../src/schemas/presets'
+import { PRESET_NAMES } from '../../../src/schemas/config'
+import { BUILTIN_PRESETS, resolveEffectiveConfig, resolveWorkflow } from '../../../src/schemas/presets'
 import {
   DEFAULT_IMPLEMENTATION_CONFIG,
   UNREAD_CONFIG,
   computePreviewEffective,
+  computeProjectPreviewEffective,
   configWasSaved,
   editConfigText,
   editTargetSubtasks,
@@ -116,14 +118,79 @@ describe('settingsModel', () => {
 
     const draft = getGithubDraft(enabled)
     expect(draft.enabled).toBe(true)
-    const issues = validateGithubDraft(draft)
+    const issues = validateGithubDraft(draft, PRESET_NAMES)
     expect(issues.some((i) => i.path === 'github.allowedActors')).toBe(true)
 
     const withActor = setGithubField(enabled, 'allowedActors', ['alice'])
     const withNullSlash = setGithubField(withActor, 'triggers.slashCommand', null)
     const validDraft = getGithubDraft(withNullSlash)
     expect(validDraft.triggers.slashCommand).toBeNull()
-    expect(validateGithubDraft(validDraft)).toEqual([])
+    expect(validateGithubDraft(validDraft, PRESET_NAMES)).toEqual([])
+  })
+
+  it('matches server resolveWorkflow across configs with workflows and choices', () => {
+    const raw: RawConfigObject = {
+      version: 1,
+      preset: 'plan-standard',
+      defaultWorkflow: 'feature',
+      planning: {
+        clarify: { enabled: false, agent: 'claude-opus' },
+        synthesis: { agent: 'claude-opus', decomposerAgent: 'claude-opus' }
+      },
+      implementation: {
+        enabled: true,
+        checks: ['pnpm typecheck'],
+        worktreeSetupCmd: 'pnpm install',
+        integration: { branchPrefix: 'proj/', reviewWaves: 'every' }
+      },
+      workflows: {
+        feature: {
+          extends: 'full-factory',
+          description: 'New features',
+          planning: {
+            masterReviewPasses: [
+              {
+                id: 'sec',
+                rubric: 'builtin:security',
+                reviewers: 'different-family',
+                count: 1,
+                defaultReviseRounds: 3
+              }
+            ]
+          },
+          implementation: {
+            integration: { reviewWaves: 'final' }
+          }
+        },
+        bugfix: {
+          extends: 'quick-build',
+          planning: { masterReviewPasses: [] },
+          implementation: { checks: ['pnpm test'] }
+        }
+      }
+    }
+
+    for (const choice of [null, 'feature', 'bugfix', 'plan-deep', 'quick-build', 'full-factory']) {
+      expect(computePreviewEffective(raw, BUILTIN_PRESETS, choice), String(choice)).toEqual(
+        resolveWorkflow(raw, choice).config
+      )
+    }
+
+    // Without defaultWorkflow, partial synthesis gets maxAutoRevisionsPerInvocation = Math.max(1, sum)
+    const zeroReviseRaw: RawConfigObject = {
+      version: 1,
+      planning: {
+        synthesis: { agent: 'claude-opus', decomposerAgent: 'claude-opus' },
+        masterReviewPasses: []
+      }
+    }
+    expect(computePreviewEffective(zeroReviseRaw, BUILTIN_PRESETS)).toEqual(
+      resolveEffectiveConfig(zeroReviseRaw)
+    )
+    expect(
+      computePreviewEffective(zeroReviseRaw, BUILTIN_PRESETS).planning.synthesis
+        .maxAutoRevisionsPerInvocation
+    ).toBe(1)
   })
 
   it('mirrors server defaults and whole-slot override results', () => {
@@ -187,6 +254,124 @@ describe('settingsModel', () => {
       findAgentReferences('codex', { implementation: { ...implementation, enabled: false } })
     ).toEqual([])
   })
+
+  it('finds agent references across workflows that inherit project agents and skips self-contained workflows', () => {
+    const raw: RawConfigObject = {
+      version: 1,
+      preset: 'plan-standard',
+      agents: {
+        'claude-opus': { provider: 'claude-code', model: 'claude-opus-4-6', family: 'anthropic' },
+        'agy-gemini': { provider: 'antigravity', model: 'gemini', family: 'google' },
+        'custom-a': { provider: 'opencode', model: 'm', family: 'other' }
+      },
+      workflows: {
+        bugfix: {
+          extends: 'quick-build',
+          planning: {
+            proposals: { agents: ['claude-opus', 'custom-a'] }
+          },
+          implementation: {
+            enabled: true,
+            builder: { agent: 'custom-a' }
+          }
+        },
+        isolated: {
+          extends: 'plan-standard',
+          agents: {
+            'custom-a': { provider: 'opencode', model: 'other', family: 'other' },
+            'claude-opus': { provider: 'claude-code', model: 'claude-opus-4-6', family: 'anthropic' }
+          },
+          planning: {
+            proposals: { agents: ['custom-a'] }
+          }
+        }
+      }
+    }
+    const effective = computePreviewEffective(raw, BUILTIN_PRESETS)
+    const refs = findAgentReferences('custom-a', effective, raw, BUILTIN_PRESETS)
+    expect(refs).toEqual([
+      'workflows.bugfix.planning.proposals.agents',
+      'workflows.bugfix.implementation.builder.agent'
+    ])
+  })
+
+  it('computes project preview without defaultWorkflow overrides so project edits never copy workflow values', () => {
+    const raw: RawConfigObject = {
+      version: 1,
+      preset: 'plan-standard',
+      defaultWorkflow: 'feature',
+      planning: {
+        proposals: { agents: ['claude-opus'] },
+        masterReviewPasses: [
+          {
+            id: 'proj-pass',
+            rubric: 'builtin:security',
+            reviewers: 'different-family',
+            count: 1,
+            defaultReviseRounds: 1
+          }
+        ]
+      },
+      workflows: {
+        feature: {
+          extends: 'full-factory',
+          agents: {
+            'wf-only': { provider: 'opencode', model: 'm', family: 'other' }
+          },
+          planning: {
+            proposals: { agents: ['wf-only'] },
+            masterReviewPasses: []
+          },
+          implementation: {
+            integration: { reviewWaves: 'final' }
+          }
+        }
+      }
+    }
+
+    const projectEffective = computeProjectPreviewEffective(raw, BUILTIN_PRESETS)
+
+    // Base preset comes from defaultWorkflow.extends ('full-factory'), not raw.preset
+    expect(projectEffective.preset).toBe('full-factory')
+
+    // Planning proposals shows the project's ['claude-opus'], not the workflow's ['wf-only']
+    expect(projectEffective.planning.proposals.agents).toEqual(['claude-opus'])
+    const editedProposals = {
+      ...structuredClone(raw),
+      planning: {
+        ...raw.planning,
+        proposals: {
+          ...projectEffective.planning.proposals,
+          agents: [...projectEffective.planning.proposals.agents, 'agy-gemini']
+        }
+      }
+    }
+    expect(editedProposals.planning.proposals.agents).toEqual(['claude-opus', 'agy-gemini'])
+
+    // Master review passes shows the project's pass, not the workflow's empty list
+    expect(projectEffective.planning.masterReviewPasses.map((p: any) => p.id)).toEqual(['proj-pass'])
+
+    // Agents shows the base preset's agents, not the workflow's 'wf-only'
+    expect(Object.hasOwn(projectEffective.agents, 'wf-only')).toBe(false)
+    expect(Object.hasOwn(projectEffective.agents, 'claude-opus')).toBe(true)
+
+    // Agent removal check for a workflow with its own agents does not flag 'wf-only'
+    expect(findAgentReferences('wf-only', projectEffective, raw, BUILTIN_PRESETS)).toEqual([])
+
+    // Editing integration.branchPrefix starts from base preset's reviewWaves ('every'), not workflow's 'final'
+    const editedIntegration = setImplementationField(
+      raw,
+      'integration',
+      'branchPrefix',
+      'proj/',
+      projectEffective.implementation
+    )
+    expect(editedIntegration.implementation?.integration).toEqual({
+      ...BUILTIN_PRESETS['full-factory'].implementation.integration,
+      branchPrefix: 'proj/'
+    })
+    expect(editedIntegration.implementation?.integration?.reviewWaves).toBe('every')
+  })
 })
 
 describe('draft of smartflows.json', () => {
@@ -247,4 +432,13 @@ describe('draft of smartflows.json', () => {
     expect(saved.raw).toEqual(file('newer'))
     expect(hasUnsavedConfig(saved)).toBe(true)
   })
+})
+
+it('previews a config whose review passes are not a usable list while it is edited', () => {
+  for (const passes of [null, 'x', {}, [null]]) {
+    const raw = { version: 1, planning: { masterReviewPasses: passes } } as unknown as RawConfigObject
+    for (const preview of [computePreviewEffective, computeProjectPreviewEffective]) {
+      expect(Array.isArray(preview(raw, BUILTIN_PRESETS).planning.masterReviewPasses)).toBe(true)
+    }
+  }
 })

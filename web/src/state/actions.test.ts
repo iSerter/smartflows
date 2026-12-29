@@ -105,6 +105,7 @@ describe('the token', () => {
     ['split', undefined, true],
     ['implement', undefined, true],
     ['check', undefined, true],
+    ['set-workflow', undefined, true],
     ['approve', { split: true }, true],
     ['approve', { split: false }, false],
     ['resolve-conflict', { strategy: 'merge' }, true],

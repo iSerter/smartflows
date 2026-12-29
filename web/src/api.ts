@@ -8,9 +8,28 @@ import type {
   TaskActivityWire,
   TaskLifecycleBadge,
   TaskOriginWire,
-  UnreadableTaskWire
+  TaskWorkflowWire,
+  UnreadableTaskWire,
+  WorkflowCatalogEntryWire,
+  WorkflowCatalogKind,
+  WorkflowChangePreviewWire,
+  WorkflowChangeSnapshotWire,
+  WorkflowIssueWire,
+  WorkflowPassRefWire,
+  WorkflowSummaryWire
 } from '../../src/schemas/wireTypes'
 import { runBootstrapSession } from './lib/bootstrap'
+
+export type {
+  TaskWorkflowWire,
+  WorkflowCatalogEntryWire,
+  WorkflowCatalogKind,
+  WorkflowChangePreviewWire,
+  WorkflowChangeSnapshotWire,
+  WorkflowIssueWire,
+  WorkflowPassRefWire,
+  WorkflowSummaryWire
+}
 
 export interface ProjectEntry {
   id: string
@@ -81,11 +100,14 @@ export interface EvaluatedTaskStateDto {
   canImplement?: boolean
   /** Sent when implementation is enabled or implementation records exist. */
   implementation?: ImplementationStateWire
+  /** Present when the task names a workflow that is missing or unavailable. */
+  workflowIssue?: WorkflowIssueWire
 }
 
 export interface TaskSummaryItem {
   slug: string
   manifest: any
+  workflow?: TaskWorkflowWire
   state: EvaluatedTaskStateDto
   activity: TaskActivityWire
   origin?: TaskOriginWire
@@ -97,6 +119,7 @@ export interface FullTaskDetail {
   projectId: string
   config: any
   manifest: any
+  workflow?: TaskWorkflowWire
   state: EvaluatedTaskStateDto
   activity: TaskActivityWire
   origin?: TaskOriginWire
@@ -228,6 +251,8 @@ export interface ApiError extends Error {
   code?: ApiErrorCodeWire
   currentSha256?: string | null
   issues?: ConfigValidationIssue[]
+  validNames?: string[]
+  reason?: string
 }
 
 export class ConfigValidationError extends Error implements ApiError {
@@ -282,6 +307,18 @@ async function apiFetch<T = any>(
     if (typeof data?.code === 'string') err.code = data.code
     if (err.code === 'PROJECT_NOT_FOUND') projectNotFoundHandler?.()
     if ('currentSha256' in (data ?? {})) err.currentSha256 = data.currentSha256 ?? null
+    if (Array.isArray(data?.validNames)) {
+      err.validNames = data.validNames.filter((n: unknown): n is string => typeof n === 'string')
+      if (
+        err.code === 'UNKNOWN_WORKFLOW' &&
+        err.validNames &&
+        err.validNames.length > 0 &&
+        !err.message.includes('Valid workflows:')
+      ) {
+        err.message = `${err.message} (Valid workflows: ${err.validNames.join(', ')})`
+      }
+    }
+    if (typeof data?.reason === 'string') err.reason = data.reason
     throw err
   }
   return data as T
@@ -354,11 +391,13 @@ export async function fetchTasks(
 export async function createTaskApi(params: {
   projectId?: string
   slug: string
-  preset?: string
+  workflow?: string | null
+  preset?: string | null
   briefContent?: string
 }): Promise<{
   slug: string
   manifest: any
+  workflow?: TaskWorkflowWire
   state: EvaluatedTaskStateDto
   activity: TaskActivityWire
 }> {
@@ -442,7 +481,8 @@ export async function previewBatchApi(
     agents?: string[]
     reviewsPerPlan?: number | 'all-peers'
     autoReview?: boolean
-    preset?: string
+    workflow?: string | null
+    preset?: string | null
     skipInitialSynthesis?: boolean
     /** `implement` and `check` only. */
     wave?: number
@@ -456,6 +496,45 @@ export async function previewBatchApi(
     method: 'POST',
     body: JSON.stringify(params),
     signal
+  })
+}
+
+export async function previewTaskWorkflowApi(
+  params: {
+    slug: string
+    workflow: string | null
+    projectId?: string
+  },
+  signal?: AbortSignal
+): Promise<{ preview: WorkflowChangePreviewWire }> {
+  return apiFetch(`/api/tasks/${encodeURIComponent(params.slug)}/workflow/preview`, {
+    method: 'POST',
+    body: JSON.stringify({
+      ...(params.projectId ? { projectId: params.projectId } : {}),
+      workflow: params.workflow
+    }),
+    signal
+  })
+}
+
+export async function setTaskWorkflowApi(params: {
+  slug: string
+  workflow: string | null
+  token: string
+  projectId?: string
+  expectedActivity?: string
+}): Promise<{
+  state: EvaluatedTaskStateDto
+  activity: TaskActivityWire
+}> {
+  return apiFetch(`/api/tasks/${encodeURIComponent(params.slug)}/actions/set-workflow`, {
+    method: 'POST',
+    body: JSON.stringify({
+      ...(params.projectId ? { projectId: params.projectId } : {}),
+      workflow: params.workflow,
+      token: params.token,
+      ...(params.expectedActivity ? { expectedActivity: params.expectedActivity } : {})
+    })
   })
 }
 
@@ -579,6 +658,7 @@ export async function fetchConfig(
   existsOnDisk: boolean
   raw: any
   effective: any
+  workflows: WorkflowCatalogEntryWire[]
 }> {
   const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
   return apiFetch(`/api/config${qs}`, { signal })
@@ -588,8 +668,10 @@ export async function saveConfigApi(
   config: unknown,
   projectId?: string
 ): Promise<{
+  configPath?: string
   raw: any
   effective: any
+  workflows: WorkflowCatalogEntryWire[]
 }> {
   const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
   return apiFetch(`/api/config${qs}`, {

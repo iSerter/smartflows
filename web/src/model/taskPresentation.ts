@@ -174,7 +174,47 @@ export function isRunningBadge(badge: TaskLifecycleBadge): boolean {
   return badge === 'RUNNING' || badge === 'IMPLEMENTING'
 }
 
+/** True when any command lease (including `plan`) or running badge is active. */
+export function hasLiveRun(
+  state: Pick<EvaluatedTaskStateDto, 'badge' | 'inFlightRuns'>
+): boolean {
+  return state.inFlightRuns.length > 0 || isRunningBadge(state.badge)
+}
+
+/**
+ * Counts active agent runs. The `plan` lease guards a planning batch and is not an agent run,
+ * though it still counts as a live run for `hasLiveRun`.
+ */
+export function countActiveAgentRuns(
+  inFlightRuns: ReadonlyArray<{ command?: string; [key: string]: unknown } | null | undefined>
+): number {
+  let count = 0
+  for (const run of inFlightRuns) {
+    if (run?.command !== 'plan') count++
+  }
+  return count
+}
+
+/** True when the task is blocked by a missing/unavailable workflow and no run is live. */
+export function hasActiveWorkflowIssue(
+  state: Pick<EvaluatedTaskStateDto, 'badge' | 'inFlightRuns' | 'workflowIssue'>
+): boolean {
+  if (!state.workflowIssue) return false
+  if (state.badge === 'COMPLETED' || state.badge === 'CANCELLED') return false
+  if (hasLiveRun(state)) return false
+  return true
+}
+
+/** Whether a task should be listed under "Needs your attention" / "Needs you". */
+export function needsAttention(
+  state: Pick<EvaluatedTaskStateDto, 'badge' | 'inFlightRuns' | 'workflowIssue'>
+): boolean {
+  return getBadgePresentation(state.badge).needsHumanAttention || hasActiveWorkflowIssue(state)
+}
+
 export type NextActionKind =
+  | 'change-workflow'
+  | 'restore-workflow'
   | 'start-planning'
   | 'watch-live'
   | 'answer-clarify'
@@ -351,13 +391,20 @@ export interface NextActionPlan {
 
 /**
  * Deterministic System-1 next action derivation.
- * Explicit precedence: CONFLICT > NEEDS_CLARIFICATION (unanswered > 0) > IMPLEMENTING > RUNNING > badge-specific.
+ * Explicit precedence: closed > workflowIssue (no live run) > CONFLICT > NEEDS_CLARIFICATION (unanswered > 0) > IMPLEMENTING > RUNNING > badge-specific.
  */
 function watchRuns(state: EvaluatedTaskStateDto, secondaryChips: SecondaryGateChip[]): NextActionPlan {
-  const count = Math.max(1, state.inFlightRuns.length)
+  const agentCount = countActiveAgentRuns(state.inFlightRuns)
+  const hasPlanLease = state.inFlightRuns.some((r) => r?.command === 'plan')
+  const title =
+    agentCount > 0
+      ? `${agentCount} agent ${agentCount === 1 ? 'run' : 'runs'} in progress`
+      : hasPlanLease
+        ? 'Planning in progress'
+        : '1 agent run in progress'
   return {
     action: 'watch-live',
-    title: `${count} agent ${count === 1 ? 'run' : 'runs'} in progress`,
+    title,
     ctaLabel: 'Watch live',
     reason:
       'Agents are actively streaming output. Open the Runs dock to watch tool calls or cancel an individual run.',
@@ -421,6 +468,29 @@ export function deriveNextAction(
     }
   }
 
+  // 0.5. Missing or unavailable workflow (only when no run is live)
+  if (hasActiveWorkflowIssue(state)) {
+    const issue = state.workflowIssue!
+    if (issue.canChange) {
+      return {
+        action: 'change-workflow',
+        title: `Workflow "${issue.name}" is unavailable`,
+        ctaLabel: 'Change workflow',
+        reason: issue.reason,
+        tone: 'danger',
+        secondaryChips
+      }
+    }
+    return {
+      action: 'restore-workflow',
+      title: `Workflow "${issue.name}" is missing`,
+      ctaLabel: 'Open Workflow Settings',
+      reason: issue.reason,
+      tone: 'danger',
+      secondaryChips
+    }
+  }
+
   // 1. Highest precedence: CONFLICT, unless agents are already merging both versions
   if (state.conflict || state.badge === 'CONFLICT') {
     if (activity?.operations.some((op) => op.action === 'resolve-conflict')) {
@@ -433,10 +503,11 @@ export function deriveNextAction(
         tone: 'attention'
       })
     }
-    if (state.inFlightRuns.length > 0) {
+    const activeAgentRuns = countActiveAgentRuns(state.inFlightRuns)
+    if (activeAgentRuns > 0) {
       secondaryChips.push({
         id: 'in-flight',
-        label: `${state.inFlightRuns.length} run(s) active`,
+        label: `${activeAgentRuns} run(s) active`,
         tone: 'info'
       })
     }
@@ -454,10 +525,11 @@ export function deriveNextAction(
   // 2. Second precedence: NEEDS_CLARIFICATION (unanswered > 0)
   if (state.unansweredClarificationsCount > 0 || state.badge === 'NEEDS_CLARIFICATION') {
     const count = Math.max(1, state.unansweredClarificationsCount)
-    if (state.inFlightRuns.length > 0) {
+    const activeAgentRuns = countActiveAgentRuns(state.inFlightRuns)
+    if (activeAgentRuns > 0) {
       secondaryChips.push({
         id: 'in-flight',
-        label: `${state.inFlightRuns.length} run(s) active`,
+        label: `${activeAgentRuns} run(s) active`,
         tone: 'info'
       })
     }

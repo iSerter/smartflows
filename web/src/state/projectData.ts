@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useMemo } from 'react'
-import type { DoctorAlert } from '../../../src/schemas/wireTypes'
+import type { DoctorAlert, WorkflowCatalogEntryWire } from '../../../src/schemas/wireTypes'
 import type { ProjectEntry, TaskSummaryItem, UnreadableTaskWire } from '../api'
 import { sortAlerts, summarizeAlerts } from '../model/alertsModel'
 import {
@@ -15,6 +15,7 @@ import {
 import { liveSync } from './sync'
 
 const NO_PROJECTS: ProjectEntry[] = []
+const NO_WORKFLOWS: WorkflowCatalogEntryWire[] = []
 
 export interface ProjectData {
   projects: ProjectEntry[]
@@ -26,6 +27,7 @@ export interface ProjectData {
   tasksError: string | null
   unreadableTasks: UnreadableTaskWire[]
   config: any | null
+  workflows: WorkflowCatalogEntryWire[]
   /** Null until the first check has answered. */
   alerts: DoctorAlert[] | null
   alertsError: string | null
@@ -58,6 +60,7 @@ export function useProjectData(authReady: boolean, pid: string): ProjectData {
     tasksError,
     unreadableTasks: tasks.data?.unreadable ?? [],
     config: config.data?.effective ?? null,
+    workflows: config.data?.workflows ?? NO_WORKFLOWS,
     alerts: sortedAlerts,
     alertsError: errorMessage(alerts.error),
     criticalCount: summarizeAlerts(sortedAlerts ?? []).critical,

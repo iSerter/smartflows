@@ -3,7 +3,9 @@ import { ZodError, type z } from 'zod'
 import { ConfigValidationError } from '../engine/configLoader'
 import { ImplementRefusedError } from '../engine/implementation/preflight'
 import { CommandConflictError } from '../engine/locks'
+import { WorkflowChangeRefusedError } from '../engine/workflowChange'
 import { CasConflictError, TaskNotFoundError } from '../engine/workflows'
+import { UnknownWorkflowError, WorkflowUnavailableError } from '../schemas/presets'
 import type { ApiErrorCodeWire } from '../schemas/wireTypes'
 import { toIssues } from '../schemas/zodIssues'
 import { StartRefusedError } from './operations'
@@ -53,6 +55,15 @@ function describeError(
   }
   if (err instanceof CommandConflictError || err instanceof StartRefusedError) {
     return { status: 409, code: err.code }
+  }
+  if (err instanceof WorkflowChangeRefusedError) {
+    return { status: 409, code: err.code }
+  }
+  if (err instanceof UnknownWorkflowError) {
+    return { status: 400, code: 'UNKNOWN_WORKFLOW', details: { validNames: err.validNames } }
+  }
+  if (err instanceof WorkflowUnavailableError) {
+    return { status: 400, details: { reason: err.reason } }
   }
   if (err instanceof ImplementRefusedError) return { status: 409 }
   if (err instanceof ConfigValidationError) {

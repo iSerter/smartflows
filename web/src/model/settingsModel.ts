@@ -4,6 +4,10 @@ import {
   type GithubSafetyIssue
 } from '../../../src/schemas/githubSafety'
 import { DEFAULT_TARGET_SUBTASKS, type TargetSubtasks } from '../../../src/schemas/subtaskSizing'
+import {
+  flattenWorkflow,
+  type WorkflowChoice
+} from '../../../src/schemas/workflowLayers'
 
 export interface RawGithubConfigObject {
   enabled?: boolean
@@ -24,6 +28,8 @@ export interface RawGithubConfigObject {
   createDraftPr?: boolean
   workbenchBaseUrl?: string | null
   preset?: string | null
+  workflow?: string | null
+  workflowLabels?: Record<string, string>
 }
 
 export const DEFAULT_GITHUB_CONFIG: GithubConfigLike = {
@@ -44,7 +50,9 @@ export const DEFAULT_GITHUB_CONFIG: GithubConfigLike = {
   branchPrefix: 'smartflows/',
   createDraftPr: true,
   workbenchBaseUrl: null,
-  preset: null
+  preset: null,
+  workflow: null,
+  workflowLabels: {}
 }
 
 export type ReviewPassDraft = NonNullable<
@@ -139,6 +147,8 @@ export interface RawConfigObject {
   version?: 1
   tasksDir?: string
   preset?: string
+  defaultWorkflow?: string
+  workflows?: Record<string, any>
   agents?: Record<string, any>
   fallbacks?: Record<string, string[]>
   planning?: {
@@ -347,39 +357,121 @@ export function resetRawSlot(
 
 /**
  * Computes effective view from raw + preset template for display/placeholders,
- * mirroring server `resolveEffectiveConfig` slot override semantics.
+ * mirroring server `resolveWorkflow` / `resolveEffectiveConfig` slot override semantics.
  */
 export function computePreviewEffective(
   raw: RawConfigObject,
-  presets: Record<string, any>
+  presets: Record<string, any>,
+  choice: WorkflowChoice = null
 ): any {
-  const presetName = raw.preset ?? 'plan-standard'
+  const flat = flattenWorkflow(raw, choice, presets) as RawConfigObject
+  const presetName = flat.preset ?? 'plan-standard'
   const preset = structuredClone(presets[presetName] ?? presets['plan-standard'] ?? {})
+
+  const agents = flat.agents
+    ? Object.fromEntries(
+        Object.entries(structuredClone(flat.agents)).map(([id, cfg]: [string, any]) => [
+          id,
+          { effort: 'medium', requireSubscriptionAuth: true, ...cfg }
+        ])
+      )
+    : preset.agents ?? {}
+
+  // The raw JSON tab accepts any JSON, so the slot may be null or hold null while it is edited.
+  const rawPasses: unknown = flat.planning?.masterReviewPasses
+  const masterReviewPasses: any[] = Array.isArray(rawPasses)
+    ? structuredClone(rawPasses).filter((p) => p !== null && typeof p === 'object')
+    : preset.planning?.masterReviewPasses ?? []
+
+  const sumReviseRounds = masterReviewPasses.reduce(
+    (acc: number, p: { defaultReviseRounds?: number }) => acc + (p.defaultReviseRounds ?? 0),
+    0
+  )
+
+  const synthesisBase =
+    flat.planning?.synthesis !== undefined
+      ? {
+          allowAutoApproveForSplit: false,
+          targetSubtasks: { ...DEFAULT_TARGET_SUBTASKS },
+          ...structuredClone(flat.planning.synthesis)
+        }
+      : preset.planning?.synthesis
+
+  const synthesis = synthesisBase
+    ? {
+        ...synthesisBase,
+        maxAutoRevisionsPerInvocation:
+          synthesisBase.maxAutoRevisionsPerInvocation ?? Math.max(1, sumReviseRounds)
+      }
+    : undefined
+
   return {
     ...preset,
+    ...(flat.$schema ? { $schema: flat.$schema } : {}),
     version: 1,
     preset: presetName,
-    tasksDir: raw.tasksDir ?? preset.tasksDir,
-    agents: raw.agents ? structuredClone(raw.agents) : preset.agents ?? {},
-    fallbacks: raw.fallbacks ? structuredClone(raw.fallbacks) : preset.fallbacks ?? {},
+    tasksDir: flat.tasksDir ?? preset.tasksDir,
+    agents,
+    fallbacks: flat.fallbacks ? structuredClone(flat.fallbacks) : preset.fallbacks ?? {},
     planning: {
-      clarify: raw.planning?.clarify ?? preset.planning?.clarify,
-      proposals: raw.planning?.proposals ?? preset.planning?.proposals,
-      crossReview: raw.planning?.crossReview ?? preset.planning?.crossReview,
-      // The server fills this field from the schema default, never from the preset.
-      synthesis: raw.planning?.synthesis
-        ? { targetSubtasks: { ...DEFAULT_TARGET_SUBTASKS }, ...raw.planning.synthesis }
-        : preset.planning?.synthesis,
-      masterReviewPasses:
-        raw.planning?.masterReviewPasses ?? preset.planning?.masterReviewPasses ?? []
+      clarify:
+        flat.planning?.clarify !== undefined
+          ? structuredClone(flat.planning.clarify)
+          : preset.planning?.clarify,
+      proposals:
+        flat.planning?.proposals !== undefined
+          ? { blind: true, ...structuredClone(flat.planning.proposals) }
+          : preset.planning?.proposals,
+      crossReview:
+        flat.planning?.crossReview !== undefined
+          ? {
+              policy: 'different-family',
+              rubric: 'builtin:cross-review',
+              ...structuredClone(flat.planning.crossReview)
+            }
+          : preset.planning?.crossReview,
+      synthesis,
+      masterReviewPasses
     },
-    concurrency: { ...(preset.concurrency ?? {}), ...(raw.concurrency ?? {}) },
-    git: { ...(preset.git ?? {}), ...(raw.git ?? {}) },
-    safety: { ...(preset.safety ?? {}), ...(raw.safety ?? {}) },
-    server: { ...(preset.server ?? {}), ...(raw.server ?? {}) },
-    github: getGithubDraft(raw, preset.github),
-    implementation: getImplementationDraft(raw, preset.implementation)
+    concurrency: { ...(preset.concurrency ?? {}), ...(flat.concurrency ?? {}) },
+    git: { ...(preset.git ?? {}), ...(flat.git ?? {}) },
+    safety: { ...(preset.safety ?? {}), ...(flat.safety ?? {}) },
+    server: { ...(preset.server ?? {}), ...(flat.server ?? {}) },
+    github: getGithubDraft(flat, preset.github),
+    implementation: getImplementationDraft(flat, preset.implementation)
   }
+}
+
+/**
+ * Computes the project-level effective preview without laying a named `defaultWorkflow`'s
+ * own slot overrides on top. Project tabs edit the project's own slots against the base
+ * preset (`defaultWorkflow`'s `extends` when a named default is active), so workflow
+ * overrides never mask or overwrite project settings.
+ */
+export function computeProjectPreviewEffective(
+  raw: RawConfigObject,
+  presets: Record<string, any>
+): any {
+  if (!raw.defaultWorkflow) {
+    return computePreviewEffective(raw, presets, null)
+  }
+  const wf =
+    raw.workflows &&
+    typeof raw.workflows === 'object' &&
+    Object.hasOwn(raw.workflows, raw.defaultWorkflow)
+      ? raw.workflows[raw.defaultWorkflow]
+      : undefined
+  const basePreset =
+    wf &&
+    typeof wf === 'object' &&
+    typeof wf.extends === 'string' &&
+    Object.hasOwn(presets, wf.extends)
+      ? wf.extends
+      : Object.hasOwn(presets, raw.defaultWorkflow)
+        ? raw.defaultWorkflow
+        : (raw.preset ?? 'plan-standard')
+  const { defaultWorkflow: _ignoredDefault, workflows: _ignoredWorkflows, ...withoutDefault } = raw
+  return computePreviewEffective({ ...withoutDefault, preset: basePreset }, presets, null)
 }
 
 /**
@@ -473,6 +565,11 @@ export function getGithubDraft(
   return {
     ...base,
     ...override,
+    workflow: 'workflow' in override ? override.workflow ?? null : base.workflow,
+    workflowLabels:
+      override.workflowLabels !== undefined
+        ? structuredClone(override.workflowLabels)
+        : structuredClone(base.workflowLabels),
     triggers: {
       label:
         override.triggers && 'label' in override.triggers
@@ -503,55 +600,82 @@ export function setGithubField(
   return next
 }
 
-export function validateGithubDraft(draft: GithubConfigLike): GithubSafetyIssue[] {
-  const res = validateGithubSafety(draft)
+export function validateGithubDraft(
+  draft: GithubConfigLike,
+  validWorkflowNames: readonly string[]
+): GithubSafetyIssue[] {
+  const res = validateGithubSafety(draft, validWorkflowNames)
   return res.ok ? [] : res.issues
 }
 
-/**
- * Mirrors server `validateAgentReferences` plus fallback references so the UI can block
- * agent removal and tell the user every slot referencing that agent.
- */
-export function findAgentReferences(agentId: string, effectiveConfig: any): string[] {
+function collectAgentReferences(agentId: string, config: any, prefix: string): string[] {
+  const p = (path: string) => (prefix ? `${prefix}${path}` : path)
   const refs: string[] = []
-  const planning = effectiveConfig?.planning
+  const planning = config?.planning
   if (planning?.clarify?.enabled && planning.clarify.agent === agentId) {
-    refs.push('planning.clarify.agent')
+    refs.push(p('planning.clarify.agent'))
   }
   if (Array.isArray(planning?.proposals?.agents) && planning.proposals.agents.includes(agentId)) {
-    refs.push('planning.proposals.agents')
+    refs.push(p('planning.proposals.agents'))
   }
   if (planning?.synthesis?.agent === agentId) {
-    refs.push('planning.synthesis.agent')
+    refs.push(p('planning.synthesis.agent'))
   }
   if (planning?.synthesis?.decomposerAgent === agentId) {
-    refs.push('planning.synthesis.decomposerAgent')
+    refs.push(p('planning.synthesis.decomposerAgent'))
   }
   for (const pass of planning?.masterReviewPasses ?? []) {
     if (Array.isArray(pass.reviewers) && pass.reviewers.includes(agentId)) {
-      refs.push(`planning.masterReviewPasses[${pass.id}].reviewers`)
+      refs.push(p(`planning.masterReviewPasses[${pass.id}].reviewers`))
     }
   }
-  const impl = effectiveConfig?.implementation
+  const impl = config?.implementation
   if (impl?.enabled) {
-    if (impl.builder?.agent === agentId) refs.push('implementation.builder.agent')
+    if (impl.builder?.agent === agentId) refs.push(p('implementation.builder.agent'))
     for (const key of ['perWave', 'perSubtask'] as const) {
       for (const [target, id] of Object.entries(impl.builder?.[key] ?? {})) {
-        if (id === agentId) refs.push(`implementation.builder.${key}[${target}]`)
+        if (id === agentId) refs.push(p(`implementation.builder.${key}[${target}]`))
       }
     }
     for (const slot of ['codeReviewPasses', 'integrationReviewPasses'] as const) {
       for (const pass of impl[slot] ?? []) {
         if (Array.isArray(pass.reviewers) && pass.reviewers.includes(agentId)) {
-          refs.push(`implementation.${slot}[${pass.id}].reviewers`)
+          refs.push(p(`implementation.${slot}[${pass.id}].reviewers`))
         }
       }
     }
   }
-  const fallbacks: Record<string, string[]> = effectiveConfig?.fallbacks ?? {}
+  const fallbacks: Record<string, string[]> = config?.fallbacks ?? {}
   for (const [owner, chain] of Object.entries(fallbacks)) {
     if (owner !== agentId && Array.isArray(chain) && chain.includes(agentId)) {
-      refs.push(`fallbacks.${owner}`)
+      refs.push(p(`fallbacks.${owner}`))
+    }
+  }
+  return refs
+}
+
+/**
+ * Mirrors server `validateAgentReferences` plus fallback references so the UI can block
+ * agent removal and tell the user every slot referencing that agent, including project workflows
+ * that inherit the project's agents.
+ */
+export function findAgentReferences(
+  agentId: string,
+  effectiveConfig: any,
+  raw?: RawConfigObject,
+  presets?: Record<string, any>
+): string[] {
+  const refs = collectAgentReferences(agentId, effectiveConfig, '')
+  const workflows = raw?.workflows
+  if (workflows && typeof workflows === 'object' && !Array.isArray(workflows)) {
+    for (const wfName of Object.keys(workflows)) {
+      if (!Object.hasOwn(workflows, wfName)) continue
+      const wf = workflows[wfName]
+      if (!wf || typeof wf !== 'object' || Array.isArray(wf)) continue
+      // A workflow that defines its own agents does not depend on the project's.
+      if (wf.agents !== undefined) continue
+      const wfEffective = presets ? computePreviewEffective(raw, presets, wfName) : wf
+      refs.push(...collectAgentReferences(agentId, wfEffective, `workflows.${wfName}.`))
     }
   }
   return refs

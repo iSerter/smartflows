@@ -31,6 +31,70 @@ export function parseLinkHeader(linkHeader: string | undefined): Record<string, 
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+export function normalizeNextLinkPath(nextUrl: string): string {
+  try {
+    const u = new URL(nextUrl, 'https://api.github.com')
+    return `${u.pathname}${u.search}`
+  } catch {
+    return nextUrl
+  }
+}
+
+export interface PaginateGhApiOptions {
+  maxPages?: number
+  signal?: AbortSignal
+}
+
+export type PaginateGhApiResult<T> =
+  | { ok: true; items: T[]; pages: number }
+  | {
+      ok: false
+      reason: 'http-error' | 'invalid-response' | 'too-many-pages'
+      status?: number
+      pages: number
+      items: T[]
+    }
+
+/**
+ * Paginates a GitHub REST list endpoint through `Link rel="next"` until the end.
+ * Exceeding `maxPages` returns `{ ok: false, reason: 'too-many-pages' }` instead of
+ * treating a truncated list as complete.
+ */
+export async function paginateGhApi<T>(
+  transport: GhTransport,
+  initialPath: string,
+  opts?: PaginateGhApiOptions
+): Promise<PaginateGhApiResult<T>> {
+  const maxPages = opts?.maxPages ?? 50
+  const items: T[] = []
+  let nextPath: string | undefined = initialPath
+  let pages = 0
+
+  while (nextPath) {
+    if (pages >= maxPages) {
+      return { ok: false, reason: 'too-many-pages', pages, items }
+    }
+    const res = await transport.api({ method: 'GET', path: nextPath }, opts?.signal)
+    if (res.status < 200 || res.status >= 300) {
+      return { ok: false, reason: 'http-error', status: res.status, pages: pages + 1, items }
+    }
+    if (!Array.isArray(res.json)) {
+      return {
+        ok: false,
+        reason: 'invalid-response',
+        status: res.status,
+        pages: pages + 1,
+        items
+      }
+    }
+    items.push(...(res.json as T[]))
+    pages += 1
+    nextPath = res.link?.next ? normalizeNextLinkPath(res.link.next) : undefined
+  }
+
+  return { ok: true, items, pages }
+}
+
 /**
  * Pure parser for `gh api --include` stdout (works for both 2xx and non-zero exit 304/4xx).
  * Never maps unparseable output to 304; throws `GhTransportError('parse')` instead.
@@ -327,6 +391,7 @@ export interface FakeIssue {
   user: { login: string; type: string }
   html_url: string
   state: 'open' | 'closed'
+  labels: Array<{ name: string }>
   pull_request?: Record<string, unknown>
 }
 
@@ -447,6 +512,7 @@ export class FakeGhTransport implements GhTransport {
       authorType?: string
       isPullRequest?: boolean
       state?: 'open' | 'closed'
+      labels?: string[]
     }
   ): FakeIssue {
     let map = this.issues.get(repo)
@@ -461,6 +527,7 @@ export class FakeGhTransport implements GhTransport {
       user: { login: opts.author ?? this.authLogin, type: opts.authorType ?? 'User' },
       html_url: `https://github.com/${repo}/${opts.isPullRequest ? 'pull' : 'issues'}/${opts.number}`,
       state: opts.state ?? 'open',
+      labels: (opts.labels ?? []).map((name) => ({ name })),
       ...(opts.isPullRequest ? { pull_request: { url: `https://api.github.com/repos/${repo}/pulls/${opts.number}` } } : {})
     }
     map.set(opts.number, issue)
@@ -486,9 +553,17 @@ export class FakeGhTransport implements GhTransport {
     const issue =
       this.issues.get(repo)?.get(opts.issueNumber) ??
       this.addIssue(repo, { number: opts.issueNumber, title: `Issue ${opts.issueNumber}` })
+    const eventType = opts.event ?? 'labeled'
+    if (eventType === 'labeled') {
+      if (!issue.labels.some((l) => l.name === opts.label)) {
+        issue.labels.push({ name: opts.label })
+      }
+    } else if (eventType === 'unlabeled') {
+      issue.labels = issue.labels.filter((l) => l.name !== opts.label)
+    }
     const ev: FakeIssueEvent = {
       id: opts.id ?? ++this.nextEventId,
-      event: opts.event ?? 'labeled',
+      event: eventType,
       actor: { login: opts.actor, type: opts.actorType ?? 'User' },
       label: { name: opts.label },
       created_at: opts.createdAt ?? new Date().toISOString(),

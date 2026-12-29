@@ -9,20 +9,34 @@ import {
 import { LoadNotice, RefreshNotice } from '../../app/LoadNotice'
 import { cn } from '../../lib/cn'
 import type { SettingsTabId } from '../../lib/router'
+import { defaultWorkflowName, workflowNames } from '../../../../src/schemas/workflowLayers'
 import {
   UNREAD_CONFIG,
-  computePreviewEffective,
+  computeProjectPreviewEffective,
   configWasSaved,
   editConfigText,
   formatRawConfig,
   hasUnsavedConfig,
   resolveConfigOnDisk,
   seeConfigOnDisk,
-  updateRawPreset,
   validateRawJson,
   type RawConfigObject
 } from '../../model/settingsModel'
-import { configQuery, doctorQuery, errorMessage, presetsQuery } from '../../state/queries'
+import {
+  findOpenTasksFollowingProject,
+  getDefaultWorkflowOverrideForSlot,
+  getPresetNames,
+  getProjectWorkflowNames,
+  hasDefaultWorkflowChanged,
+  setDefaultWorkflow
+} from '../../model/workflowSettings'
+import {
+  configQuery,
+  doctorQuery,
+  errorMessage,
+  presetsQuery,
+  tasksQuery
+} from '../../state/queries'
 import { Button, StatusPill, pushToast } from '../../ui'
 import { AgentsTab } from './AgentsTab'
 import { DoctorTab } from './DoctorTab'
@@ -32,9 +46,11 @@ import { JsonTab } from './JsonTab'
 import { PassesTab } from './PassesTab'
 import { PlanningTab } from './PlanningTab'
 import { SafetyTab } from './SafetyTab'
+import { WorkflowsTab } from './WorkflowsTab'
 
 const TABS: Array<{ id: SettingsTabId; label: string }> = [
   { id: 'doctor', label: 'Doctor' },
+  { id: 'workflows', label: 'Workflows' },
   { id: 'agents', label: 'Agents & Fallbacks' },
   { id: 'planning', label: 'Planning' },
   { id: 'passes', label: 'Review Passes' },
@@ -49,7 +65,7 @@ const TABS: Array<{ id: SettingsTabId; label: string }> = [
  * field, so it can be shown next to it.
  */
 export function parseConfigIssues(message: string): ConfigValidationIssue[] {
-  const reference = /^Config error: (\S+) (references unknown agent .*)$/s.exec(message)
+  const reference = /(?:^|:\s+)Config error: (\S+) (references unknown agent .*)$/s.exec(message)
   return reference ? [{ path: reference[1]!, message: `This ${reference[2]!}` }] : []
 }
 
@@ -71,7 +87,9 @@ export function SettingsView({
   const config = useQuery(configQuery(projectId))
   const presetList = useQuery(presetsQuery())
   const doctor = useQuery(doctorQuery(projectId))
+  const tasksResult = useQuery(tasksQuery(projectId))
   const presets = presetList.data ?? NO_PRESETS
+  const loadedTasks = tasksResult.data?.tasks ?? []
 
   const [storedDraft, setDraft] = useState(UNREAD_CONFIG)
   const draft = config.data ? seeConfigOnDisk(storedDraft, config.data.raw) : storedDraft
@@ -110,8 +128,23 @@ export function SettingsView({
   }, [dirty])
 
   const effectivePreview = useMemo(
-    () => computePreviewEffective(rawDraft, presets),
+    () => computeProjectPreviewEffective(rawDraft, presets),
     [rawDraft, presets]
+  )
+  const presetNames = useMemo(() => getPresetNames(presets), [presets])
+  const projectWorkflowNames = useMemo(() => getProjectWorkflowNames(rawDraft), [rawDraft])
+  const currentDefault = defaultWorkflowName(rawDraft)
+  const validWorkflowNames = useMemo(
+    () => workflowNames(rawDraft, presetNames),
+    [rawDraft, presetNames]
+  )
+  const defaultChanged = useMemo(
+    () => hasDefaultWorkflowChanged(config.data?.raw, rawDraft),
+    [config.data?.raw, rawDraft]
+  )
+  const tasksAffectedByDefaultChange = useMemo(
+    () => (defaultChanged ? findOpenTasksFollowingProject(loadedTasks) : []),
+    [defaultChanged, loadedTasks]
   )
 
   const handleTextChange = (text: string) => {
@@ -187,25 +220,33 @@ export function SettingsView({
 
         <div className="flex flex-wrap items-center gap-2.5">
           <select
-            aria-label="Project preset"
-            value={rawDraft.preset ?? 'plan-standard'}
+            aria-label="Default workflow"
+            value={currentDefault}
             disabled={!configLoaded || (activeTab === 'json' && !jsonValidation.ok)}
             onChange={(e) =>
-              handleVisualChange(updateRawPreset(rawDraft, e.target.value))
+              handleVisualChange(setDefaultWorkflow(rawDraft, e.target.value, presets))
             }
             className="h-9 rounded-full border border-hairline bg-surface px-4 text-sm text-fg"
           >
-            {Object.keys(presets).length > 0
-              ? Object.keys(presets).map((p) => (
-                  <option key={p} value={p}>
-                    Preset: {p}
-                  </option>
-                ))
-              : ['plan-standard', 'plan-deep', 'full-factory', 'quick-build'].map((p) => (
-                  <option key={p} value={p}>
-                    Preset: {p}
+            {!validWorkflowNames.includes(currentDefault) && (
+              <option value={currentDefault}>Default: {currentDefault} (unknown)</option>
+            )}
+            {projectWorkflowNames.length > 0 && (
+              <optgroup label="Project workflows">
+                {projectWorkflowNames.map((name) => (
+                  <option key={name} value={name}>
+                    Default: {name}
                   </option>
                 ))}
+              </optgroup>
+            )}
+            <optgroup label="Built-in presets">
+              {presetNames.map((p) => (
+                <option key={p} value={p}>
+                  Default: {p}
+                </option>
+              ))}
+            </optgroup>
           </select>
 
           <Button
@@ -268,6 +309,25 @@ export function SettingsView({
         </div>
       )}
 
+      {tasksAffectedByDefaultChange.length > 0 && (
+        <div
+          role="status"
+          className="rounded-xl border border-attention-border/40 bg-attention-bg px-4 py-3 text-xs text-attention-fg space-y-1"
+        >
+          <div className="font-semibold">
+            Changing the default workflow to <code>{currentDefault}</code> will affect{' '}
+            {tasksAffectedByDefaultChange.length} open{' '}
+            {tasksAffectedByDefaultChange.length === 1 ? 'task that follows' : 'tasks that follow'}{' '}
+            the project once saved:
+          </div>
+          <ul className="list-disc pl-5 font-mono text-[11px]">
+            {tasksAffectedByDefaultChange.map((t) => (
+              <li key={t.slug}>{t.slug}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Horizontal Tab Bar */}
       <div
         role="tablist"
@@ -308,10 +368,26 @@ export function SettingsView({
             onReprobe={() => void doctor.refetch()}
           />
         )}
+        {activeTab === 'workflows' && (
+          <WorkflowsTab
+            raw={rawDraft}
+            presets={presets}
+            catalog={config.data?.workflows ?? []}
+            tasks={loadedTasks}
+            serverIssues={serverIssues}
+            onChangeRaw={handleVisualChange}
+            onOpenJson={() => handleTabSwitch('json')}
+          />
+        )}
         {activeTab === 'agents' && (
           <AgentsTab
             raw={rawDraft}
             effective={effectivePreview}
+            presets={presets}
+            overriddenByDefaultWorkflow={{
+              agents: getDefaultWorkflowOverrideForSlot(rawDraft, 'agents'),
+              fallbacks: getDefaultWorkflowOverrideForSlot(rawDraft, 'fallbacks')
+            }}
             onChangeRaw={handleVisualChange}
           />
         )}
@@ -319,6 +395,12 @@ export function SettingsView({
           <PlanningTab
             raw={rawDraft}
             effective={effectivePreview}
+            overriddenByDefaultWorkflow={{
+              clarify: getDefaultWorkflowOverrideForSlot(rawDraft, 'planning.clarify'),
+              proposals: getDefaultWorkflowOverrideForSlot(rawDraft, 'planning.proposals'),
+              crossReview: getDefaultWorkflowOverrideForSlot(rawDraft, 'planning.crossReview'),
+              synthesis: getDefaultWorkflowOverrideForSlot(rawDraft, 'planning.synthesis')
+            }}
             onChangeRaw={handleVisualChange}
           />
         )}
@@ -326,6 +408,10 @@ export function SettingsView({
           <PassesTab
             raw={rawDraft}
             effective={effectivePreview}
+            overriddenByDefaultWorkflow={getDefaultWorkflowOverrideForSlot(
+              rawDraft,
+              'planning.masterReviewPasses'
+            )}
             onChangeRaw={handleVisualChange}
           />
         )}
@@ -333,6 +419,23 @@ export function SettingsView({
           <ImplementationTab
             raw={rawDraft}
             effective={effectivePreview}
+            overriddenByDefaultWorkflow={{
+              enabled: getDefaultWorkflowOverrideForSlot(rawDraft, 'implementation.enabled'),
+              builder: getDefaultWorkflowOverrideForSlot(rawDraft, 'implementation.builder'),
+              checks: getDefaultWorkflowOverrideForSlot(rawDraft, 'implementation.checks'),
+              codeReviewPasses: getDefaultWorkflowOverrideForSlot(
+                rawDraft,
+                'implementation.codeReviewPasses'
+              ),
+              integrationReviewPasses: getDefaultWorkflowOverrideForSlot(
+                rawDraft,
+                'implementation.integrationReviewPasses'
+              ),
+              integration: getDefaultWorkflowOverrideForSlot(
+                rawDraft,
+                'implementation.integration'
+              )
+            }}
             serverIssues={serverIssues}
             onChangeRaw={handleVisualChange}
             onOpenDoctor={() => handleTabSwitch('doctor')}
@@ -351,6 +454,7 @@ export function SettingsView({
             projectId={projectId}
             raw={rawDraft}
             effective={effectivePreview}
+            validWorkflowNames={validWorkflowNames}
             serverIssues={serverIssues.filter((i) => i.path.startsWith('github'))}
             doctor={doctor.data ?? null}
             onChangeRaw={handleVisualChange}

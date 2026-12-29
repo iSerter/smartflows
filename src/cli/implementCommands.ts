@@ -498,14 +498,18 @@ async function quickAction<T>(
   slug: string,
   action: string,
   payload: Record<string, unknown>,
-  run: (engine: SmartFlowsEngine) => Promise<T>
+  run: (engine: SmartFlowsEngine) => Promise<T>,
+  opts: { requireWorkflow?: boolean } = {}
 ): Promise<{ result: T; ref: TaskRef }> {
   const repoRoot = ctx.repoRoot()
   const engine = ctx.createEngine(repoRoot)
   const ref = { repoRoot, slug, taskDir: engine.getTaskDir(slug) }
   requireTask(ref)
+  if (opts.requireWorkflow) {
+    await engine.requireTaskConfig(slug)
+  }
   if (!ctx.direct()) {
-    const config = engine.getConfig()
+    const config = engine.getProjectConfig()
     const res = await delegateActionToServer<T>({ config, repoRoot, slug, action, payload })
     if (res.delegated) return { result: res.data, ref }
   }
@@ -559,7 +563,7 @@ async function prepareImplement(
   const { wave, subtask: subtaskId, builder } = opts
   if (opts.fresh && subtaskId === undefined) throw new Error('--fresh needs --subtask <TXX>.')
   if (opts.fresh && opts.resume) throw new Error('Use either --fresh or --resume, not both.')
-  const config = engine.getConfig()
+  const { config } = await engine.requireTaskConfig(slug)
   if (builder !== undefined && !Object.hasOwn(config.agents, builder)) {
     throw new Error(`Unknown agent '${builder}'. Known: ${Object.keys(config.agents).join(', ')}`)
   }
@@ -724,7 +728,7 @@ async function implementAction(
   type Result = Awaited<ReturnType<SmartFlowsEngine['runImplement']>>
   let result: Result | undefined
   if (!ctx.direct()) {
-    const params = { config, repoRoot, slug: ref.slug, action: 'implement', payload }
+    const params = { config: engine.getProjectConfig(), repoRoot, slug: ref.slug, action: 'implement', payload }
     const delegated = await runDelegated<Result>(ctx, params, true)
     if (delegated.delegated) result = delegated.data
   }
@@ -796,10 +800,11 @@ async function checkAction(
   const engine = ctx.createEngine(repoRoot)
   const ref = { repoRoot, slug, taskDir: engine.getTaskDir(slug) }
   requireTask(ref)
+  await engine.requireTaskConfig(slug)
   const payload = { wave, subtaskId, sandbox: opts.sandbox }
   let result: CheckResult | undefined
   if (!ctx.direct()) {
-    const params = { config: engine.getConfig(), repoRoot, slug, action: 'check', payload }
+    const params = { config: engine.getProjectConfig(), repoRoot, slug, action: 'check', payload }
     const delegated = await runDelegated<CheckResult>(ctx, params, false)
     if (delegated.delegated) result = delegated.data
   }
@@ -890,8 +895,13 @@ export function registerImplementCommands(program: Command, ctx: CliContext): vo
     .option('--path <path...>', 'Accept only these paths (default: all that are waiting)')
     .action(async (slug: string, opts: { subtask: string; path?: string[] }) => {
       const options = { subtaskId: opts.subtask, paths: opts.path }
-      const { result, ref } = await quickAction(ctx, slug, 'ack-protected-paths', options, (engine) =>
-        engine.acknowledgeProtectedPaths({ slug, ...options })
+      const { result, ref } = await quickAction(
+        ctx,
+        slug,
+        'ack-protected-paths',
+        options,
+        (engine) => engine.acknowledgeProtectedPaths({ slug, ...options }),
+        { requireWorkflow: true }
       )
       const { decision } = result
       const paths = decision.kind === 'ack-protected-paths' ? decision.paths : []
@@ -903,8 +913,13 @@ export function registerImplementCommands(program: Command, ctx: CliContext): vo
     .command('ack-baseline <slug>')
     .description('Human decision: continue although the checks failed before any subtask was built')
     .action(async (slug: string) => {
-      const { ref } = await quickAction(ctx, slug, 'ack-baseline', {}, (engine) =>
-        engine.acknowledgeBaseline({ slug })
+      const { ref } = await quickAction(
+        ctx,
+        slug,
+        'ack-baseline',
+        {},
+        (engine) => engine.acknowledgeBaseline({ slug }),
+        { requireWorkflow: true }
       )
       ctx.out(`Accepted the failing baseline of '${slug}'.`)
       ctx.out(`Next: ${command(ref, 'implement', slug, '--resume')}`)

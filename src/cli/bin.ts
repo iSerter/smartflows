@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline/promises'
 import { Command } from 'commander'
+import { isClarifyAnsweredForCurrentBrief } from '../engine/clarifyGate'
 import {
   ensureDefaultConfigOnDisk,
   loadProjectConfig,
@@ -14,6 +15,7 @@ import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../engine/workflows'
 import type { TaskGraphArtifact } from '../schemas/artifacts'
 import type { PresetName } from '../schemas/config'
 import { describeSubtaskSizing, formatSubtaskSizingNotice } from '../schemas/subtaskSizing'
+import { choiceFromLegacyPreset, type WorkflowChoice } from '../schemas/workflowLayers'
 import { startSmartFlowsServer } from '../server/app'
 import {
   createCliContext,
@@ -27,6 +29,12 @@ import { registerSandboxCommands } from './sandboxCommands'
 import { delegateActionToServer } from './serverClient'
 import { renderSystemdUnit } from './systemdUnit'
 import { runTriggerCommand } from './trigger'
+import {
+  formatNamedDefaultHint,
+  formatTaskWorkflowStatus,
+  namedDefaultDiffersFromProject,
+  registerWorkflowCommands
+} from './workflowCommands'
 
 function parseAgentList(raw?: string): string[] | undefined {
   if (!raw) return undefined
@@ -198,7 +206,10 @@ export async function runCli(argv = process.argv): Promise<void> {
     )
     .option('--no-link-bin', 'Skip linking ~/.local/bin/smartflows')
     .option('--init', 'Also initialize smartflows.json and register current repo', false)
-    .option('--preset <name>', 'Preset template when --init is used (plan-standard | plan-deep)')
+    .option(
+      '--preset <name>',
+      'Preset template when --init is used (plan-standard | plan-deep | full-factory | quick-build)'
+    )
     .option('--lean-pr', 'Set git.ignoreIntermediateArtifacts=true when --init is used', false)
     .action(async (opts) => {
       const repoRoot = path.resolve(program.opts().repo)
@@ -235,7 +246,10 @@ export async function runCli(argv = process.argv): Promise<void> {
   program
     .command('init')
     .description('Initialize smartflows.json in the target repository and register it in ~/.smartflows/projects.json')
-    .option('--preset <name>', 'Preset template (plan-standard | plan-deep)')
+    .option(
+      '--preset <name>',
+      'Preset template (plan-standard | plan-deep | full-factory | quick-build)'
+    )
     .option('--lean-pr', 'Set git.ignoreIntermediateArtifacts=true for lean feature PRs', false)
     .option('--overwrite', 'Overwrite existing smartflows.json', false)
     .action(async (opts) => {
@@ -298,20 +312,43 @@ export async function runCli(argv = process.argv): Promise<void> {
   program
     .command('new <slug>')
     .description('Initialize a new task directory under tasks/<slug>/')
-    .option('--preset <name>', 'Preset template (plan-standard | plan-deep)')
+    .option('--workflow <name>', 'Workflow name (built-in preset or project workflow)')
+    .option(
+      '--preset <name>',
+      'Legacy alias for --workflow (plan-standard | plan-deep | full-factory | quick-build)'
+    )
     .option('--brief-file <path>', 'Copy initial 00-task-brief.md from file')
     .option('--brief <text>', 'Inline brief markdown text')
     .action(async (slug: string, opts) => {
+      if (
+        opts.workflow !== undefined &&
+        opts.preset !== undefined &&
+        opts.workflow !== opts.preset
+      ) {
+        throw new Error(
+          `Conflicting options: --workflow '${opts.workflow}' and --preset '${opts.preset}' specify different workflows.`
+        )
+      }
       const repoRoot = path.resolve(program.opts().repo)
       const engine = new SmartFlowsEngine({ repoRoot })
+      const { raw } = loadProjectConfig(repoRoot)
+      let workflow: WorkflowChoice = null
+      if (opts.workflow !== undefined) {
+        workflow = opts.workflow
+      } else if (opts.preset !== undefined) {
+        workflow = choiceFromLegacyPreset(raw, opts.preset)
+      }
       const created = await engine.createTask({
         slug,
-        preset: opts.preset as PresetName | undefined,
+        workflow,
         briefFilePath: opts.briefFile,
         briefContent: opts.brief
       })
       console.log(`Created task '${created.slug}' at ${created.taskDir}`)
       console.log(`Edit brief: ${path.join(created.taskDir, '00-task-brief.md')}`)
+      if (workflow !== null && namedDefaultDiffersFromProject(raw, workflow)) {
+        console.error(formatNamedDefaultHint(workflow))
+      }
     })
 
   // ── smartflows plan <slug> ──────────────────────────────────────────
@@ -328,21 +365,32 @@ export async function runCli(argv = process.argv): Promise<void> {
     .action(async (slug: string, opts) => {
       if (maybeDetachCurrentCommand(slug)) return
       const repoRoot = path.resolve(program.opts().repo)
-      const config = loadProjectConfig(repoRoot).effective
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const projectConfig = engine.getProjectConfig()
+      const { config } = await engine.requireTaskConfig(slug)
       const agents = parseAgentList(opts.agents)
       const reviewsPerPlan = parseReviewsPerPlan(opts.reviewsPerPlan)
+      const detections = await engine.registry.detectAll()
+
+      let skipClarify = Boolean(opts.skipClarify)
+      if (!skipClarify) {
+        const { taskDir, manifest } = await engine.getTaskStatus(slug)
+        skipClarify = isClarifyAnsweredForCurrentBrief(taskDir, manifest)
+      }
 
       const preview = previewBatchCost({
         action: 'plan',
         config,
         agents,
-        reviewsPerPlan
+        reviewsPerPlan,
+        skipClarify,
+        detections
       })
       await confirmBatchIfRequired(preview, opts.yes)
 
       if (!program.opts().direct) {
         const delegated = await delegateActionToServer({
-          config,
+          config: projectConfig,
           repoRoot,
           slug,
           action: 'plan',
@@ -361,7 +409,6 @@ export async function runCli(argv = process.argv): Promise<void> {
         }
       }
 
-      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
       const res = await engine.runPlanBatch({
         slug,
         agents,
@@ -420,17 +467,26 @@ export async function runCli(argv = process.argv): Promise<void> {
     .action(async (slug: string, opts) => {
       if (maybeDetachCurrentCommand(slug)) return
       const repoRoot = path.resolve(program.opts().repo)
-      const config = loadProjectConfig(repoRoot).effective
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const projectConfig = engine.getProjectConfig()
+      const { config } = await engine.requireTaskConfig(slug)
       const agents = parseAgentList(opts.agents)
+      const detections = await engine.registry.detectAll()
 
       await confirmBatchIfRequired(
-        previewBatchCost({ action: 'propose', config, agents, autoReview: opts.autoReview }),
+        previewBatchCost({
+          action: 'propose',
+          config,
+          agents,
+          autoReview: opts.autoReview,
+          detections
+        }),
         opts.yes
       )
 
       if (!program.opts().direct) {
         const delegated = await delegateActionToServer({
-          config,
+          config: projectConfig,
           repoRoot,
           slug,
           action: 'propose',
@@ -448,7 +504,6 @@ export async function runCli(argv = process.argv): Promise<void> {
         }
       }
 
-      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
       const res = await engine.runPropose({
         slug,
         agents,
@@ -476,17 +531,20 @@ export async function runCli(argv = process.argv): Promise<void> {
     .action(async (slug: string, opts) => {
       if (maybeDetachCurrentCommand(slug)) return
       const repoRoot = path.resolve(program.opts().repo)
-      const config = loadProjectConfig(repoRoot).effective
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const projectConfig = engine.getProjectConfig()
+      const { config } = await engine.requireTaskConfig(slug)
       const agents = parseAgentList(opts.agents)
+      const detections = await engine.registry.detectAll()
 
       await confirmBatchIfRequired(
-        previewBatchCost({ action: 'review', config, agents }),
+        previewBatchCost({ action: 'review', config, agents, detections }),
         opts.yes
       )
 
       if (!program.opts().direct) {
         const delegated = await delegateActionToServer({
-          config,
+          config: projectConfig,
           repoRoot,
           slug,
           action: 'review',
@@ -504,7 +562,6 @@ export async function runCli(argv = process.argv): Promise<void> {
         }
       }
 
-      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
       const res = await engine.runReview({
         slug,
         target: opts.target,
@@ -533,13 +590,18 @@ export async function runCli(argv = process.argv): Promise<void> {
     .action(async (slug: string, opts) => {
       if (maybeDetachCurrentCommand(slug)) return
       const repoRoot = path.resolve(program.opts().repo)
-      const config = loadProjectConfig(repoRoot).effective
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const projectConfig = engine.getProjectConfig()
+      const { config } = await engine.requireTaskConfig(slug)
+      const detections = await engine.registry.detectAll()
 
       await confirmBatchIfRequired(
         previewBatchCost({
           action: 'master',
           config,
-          agents: opts.agent ? [opts.agent] : undefined
+          agents: opts.agent ? [opts.agent] : undefined,
+          skipInitialSynthesis: opts.onlyPasses,
+          detections
         }),
         opts.yes
       )
@@ -548,7 +610,7 @@ export async function runCli(argv = process.argv): Promise<void> {
 
       if (!program.opts().direct) {
         const delegated = await delegateActionToServer({
-          config,
+          config: projectConfig,
           repoRoot,
           slug,
           action: 'master',
@@ -569,7 +631,6 @@ export async function runCli(argv = process.argv): Promise<void> {
         }
       }
 
-      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
       const res = await engine.runMaster({
         slug,
         agent: opts.agent,
@@ -603,11 +664,13 @@ export async function runCli(argv = process.argv): Promise<void> {
     .option('--acknowledge-stale-brief', 'Acknowledge artifacts created against an earlier brief revision', false)
     .action(async (slug: string, opts) => {
       const repoRoot = path.resolve(program.opts().repo)
-      const config = loadProjectConfig(repoRoot).effective
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const projectConfig = engine.getProjectConfig()
+      await engine.requireTaskConfig(slug)
 
       if (!program.opts().direct) {
         const delegated = await delegateActionToServer({
-          config,
+          config: projectConfig,
           repoRoot,
           slug,
           action: 'approve',
@@ -624,7 +687,6 @@ export async function runCli(argv = process.argv): Promise<void> {
         }
       }
 
-      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
       const res = await engine.runApprove({
         slug,
         split: opts.split,
@@ -647,11 +709,13 @@ export async function runCli(argv = process.argv): Promise<void> {
     .option('--no-include-working-tree', 'Exclude uncommitted working tree changes')
     .action(async (slug: string, opts) => {
       const repoRoot = path.resolve(program.opts().repo)
-      const config = loadProjectConfig(repoRoot).effective
+      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
+      const projectConfig = engine.getProjectConfig()
+      await engine.requireTaskConfig(slug)
 
       if (!program.opts().direct) {
         const delegated = await delegateActionToServer({
-          config,
+          config: projectConfig,
           repoRoot,
           slug,
           action: 'split',
@@ -668,7 +732,6 @@ export async function runCli(argv = process.argv): Promise<void> {
         }
       }
 
-      const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
       const res = await engine.runSplit({
         slug,
         agent: opts.agent,
@@ -816,6 +879,7 @@ export async function runCli(argv = process.argv): Promise<void> {
     .option('-y, --yes', 'Confirm large batches automatically', false)
     .action((slug: string, opts) => runAction(ctx, slug, opts, detachCurrentCommand))
 
+  registerWorkflowCommands(program, ctx)
   registerImplementCommands(program, ctx)
   registerSandboxCommands(program, ctx)
 
@@ -828,12 +892,15 @@ export async function runCli(argv = process.argv): Promise<void> {
       const repoRoot = path.resolve(program.opts().repo)
       const engine = new SmartFlowsEngine({ repoRoot })
       if (slug) {
-        const { manifest, state, taskDir } = await engine.getTaskStatus(slug)
+        const { manifest, state, workflow, taskDir } = await engine.getTaskStatus(slug)
         if (opts.json) {
-          console.log(JSON.stringify({ manifest, state }, null, 2))
+          console.log(JSON.stringify({ manifest, state, workflow }, null, 2))
           return
         }
         console.log(`Task: ${state.slug} [${state.badge}]`)
+        for (const line of formatTaskWorkflowStatus(state.slug, workflow, state.workflowIssue)) {
+          console.log(line)
+        }
         console.log(
           `Proposals: ${state.activeProposalCount} active (${state.inactiveProposalCount} inactive) · Reviews: ${state.proposalReviewCount}`
         )
@@ -870,7 +937,12 @@ export async function runCli(argv = process.argv): Promise<void> {
         console.log(
           JSON.stringify(
             [
-              ...items.map((x) => ({ slug: x.state.slug, badge: x.state.badge, state: x.state })),
+              ...items.map((x) => ({
+                slug: x.state.slug,
+                badge: x.state.badge,
+                workflow: x.workflow,
+                state: x.state
+              })),
               ...unreadable
             ],
             null,
@@ -883,9 +955,12 @@ export async function runCli(argv = process.argv): Promise<void> {
         console.log('No tasks found.')
         return
       }
-      for (const { state } of items) {
+      for (const { state, workflow } of items) {
+        const wfTag = state.workflowIssue
+          ? `workflow=${workflow.name} (MISSING; valid: ${state.workflowIssue.validNames.join(', ')})`
+          : `workflow=${workflow.name}`
         console.log(
-          `${state.slug.padEnd(26)} [${state.badge}] — proposals=${state.activeProposalCount}, inFlight=${state.inFlightRuns.length}${state.implementation?.started ? `, landed=${state.implementation.landedSubtaskIds.length}/${state.implementation.subtasks.length}` : ''}`
+          `${state.slug.padEnd(26)} [${state.badge}] — ${wfTag}, proposals=${state.activeProposalCount}, inFlight=${state.inFlightRuns.length}${state.implementation?.started ? `, landed=${state.implementation.landedSubtaskIds.length}/${state.implementation.subtasks.length}` : ''}`
         )
       }
       for (const { slug, error } of unreadable) {

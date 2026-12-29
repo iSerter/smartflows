@@ -91,6 +91,7 @@ export const IssueRecordSchema = z.object({
   actor: z.string().min(1),
   stage: IssueStageSchema,
   queuedAt: z.string().min(1),
+  workflow: z.string().min(1).nullable().optional(),
   queuedNoteCommentId: z.number().int().positive().optional(),
   claimCommentId: z.number().int().positive().optional(),
   prNumber: z.number().int().positive().optional(),

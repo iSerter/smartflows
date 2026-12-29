@@ -42,10 +42,22 @@ import {
 import type {
   AgentConfig,
   EffectiveSmartFlowsConfig,
-  PresetName,
   SandboxBackend
 } from '../schemas/config'
-import type { TaskOriginWire, UnreadableTaskWire } from '../schemas/wireTypes'
+import {
+  BUILTIN_PRESETS,
+  UnknownWorkflowError,
+  WorkflowUnavailableError,
+  resolveWorkflow
+} from '../schemas/presets'
+import { workflowNames, type WorkflowChoice } from '../schemas/workflowLayers'
+import type {
+  TaskOriginWire,
+  TaskWorkflowWire,
+  UnreadableTaskWire,
+  WorkflowChangePreviewWire,
+  WorkflowIssueWire
+} from '../schemas/wireTypes'
 import { describeReadError } from '../schemas/zodIssues'
 import {
   AMEND_SPLIT_OUTPUT_JSON_SCHEMA,
@@ -59,6 +71,7 @@ import { createDefaultSandboxRegistry } from '../sandbox/createRegistry'
 import type { ReapReport, SandboxRegistry } from '../sandbox/registry'
 import type { CredentialBridge } from '../sandbox/types'
 import { AmendSplitPayloadSchema, type DecisionRecord } from '../schemas/implementation'
+import { isClarifyAnsweredForCurrentBrief } from './clarifyGate'
 import { loadProjectConfig, runDoctor, type DoctorReport } from './configLoader'
 import { applyTaskGitignorePolicy, maybeAutoCommitTask } from './gitPolicy'
 import { AmendSplitError, applyAmendSplit } from './implementation/amendSplit'
@@ -83,6 +96,7 @@ import {
   collectLandedSubtaskIds,
   describeRecords,
   findPlanningSource,
+  hasRecords,
   implementTask,
   lastSandboxBackend,
   openArtifactGates,
@@ -142,6 +156,7 @@ import {
   type ScrubbedSnapshotHandle
 } from './snapshots'
 import { evaluatePassProvenance, evaluateTaskState, type EvaluatedTaskState } from './state'
+import { WorkflowChangeRefusedError, computeWorkflowChange } from './workflowChange'
 import { validateAndNormalizeTaskGraph } from './taskGraph'
 import { indexPath as getWorktreeIndexPath, readIndex, removeEntry, validateIndex } from './taskWorktrees'
 import {
@@ -344,7 +359,7 @@ export class SmartFlowsEngine {
   }
 
   /** The long-lived registry, so every run of this engine shares its slots. */
-  getSandboxRegistry(config = this.getConfig()): SandboxRegistry {
+  getSandboxRegistry(config = this.getProjectConfig()): SandboxRegistry {
     if (this.link) return this.link.sandboxFor(config)
     if (this.injectedSandbox) return this.injectedSandbox
     const { image, maxConcurrent } = config.implementation.sandbox
@@ -399,8 +414,185 @@ export class SmartFlowsEngine {
     return [...this.worktreeIndexWarnings]
   }
 
-  getConfig(): EffectiveSmartFlowsConfig {
+  getProjectConfig(): EffectiveSmartFlowsConfig {
     return loadProjectConfig(this.configRoot).effective
+  }
+
+  private async resolveTaskConfigInternal(slug: string): Promise<{
+    taskDir: string
+    config: EffectiveSmartFlowsConfig
+    workflow: TaskWorkflowWire
+    issue?: WorkflowIssueWire
+    error?: UnknownWorkflowError | WorkflowUnavailableError
+  }> {
+    const loaded = loadProjectConfig(this.configRoot)
+    const projectConfig = loaded.effective
+    const cleanSlug = sanitizeSlug(slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(cleanSlug, projectConfig)
+      if (loc.kind === 'worktree') {
+        return loc.engine.resolveTaskConfigInternal(cleanSlug)
+      }
+    }
+    const taskDir = await this.requireTask(cleanSlug, projectConfig)
+    const manifest = loadManifest(taskDir)
+    const choice: WorkflowChoice = manifest.workflow ?? null
+    try {
+      const resolved = resolveWorkflow(loaded.raw, choice)
+      return {
+        taskDir,
+        config: resolved.config,
+        workflow: { choice: resolved.choice, name: resolved.name }
+      }
+    } catch (err) {
+      if (err instanceof UnknownWorkflowError || err instanceof WorkflowUnavailableError) {
+        const canChange = !hasRecords(loadImplementationRecords(taskDir))
+        const validNames = workflowNames(loaded.raw, BUILTIN_PRESETS)
+        const name = err.workflowName
+        const hint = canChange
+          ? `Change the task's workflow or restore '${name}' in smartflows.json.`
+          : `Implementation has already started, so restore '${name}' in smartflows.json.`
+        const issue: WorkflowIssueWire = {
+          name,
+          reason: `${err.message} ${hint}`,
+          validNames,
+          canChange
+        }
+        const workflow: TaskWorkflowWire = { choice, name, issue }
+        return {
+          taskDir,
+          config: projectConfig,
+          workflow,
+          issue,
+          error: err
+        }
+      }
+      throw err
+    }
+  }
+
+  async getTaskConfig(slug: string): Promise<{
+    config: EffectiveSmartFlowsConfig
+    workflow: TaskWorkflowWire
+    issue?: WorkflowIssueWire
+  }> {
+    const res = await this.resolveTaskConfigInternal(slug)
+    return {
+      config: res.config,
+      workflow: res.workflow,
+      ...(res.issue ? { issue: res.issue } : {})
+    }
+  }
+
+  async requireTaskConfig(slug: string): Promise<{
+    config: EffectiveSmartFlowsConfig
+    workflow: TaskWorkflowWire
+  }> {
+    const res = await this.resolveTaskConfigInternal(slug)
+    if (res.error) throw res.error
+    return {
+      config: res.config,
+      workflow: res.workflow
+    }
+  }
+
+  async previewTaskWorkflow(
+    slug: string,
+    choice: WorkflowChoice
+  ): Promise<WorkflowChangePreviewWire> {
+    const loaded = loadProjectConfig(this.configRoot)
+    const cleanSlug = sanitizeSlug(slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(cleanSlug, loaded.effective)
+      if (loc.kind === 'worktree') {
+        return loc.engine.previewTaskWorkflow(cleanSlug, choice)
+      }
+    }
+    const taskDir = await this.requireTask(cleanSlug, loaded.effective)
+    await reapStaleInFlightRuns(taskDir)
+    const manifest = loadManifest(taskDir)
+    const liveRuns = loadLiveRuns(taskDir)
+    return computeWorkflowChange({
+      taskDir,
+      manifest,
+      rawConfig: loaded.raw,
+      toChoice: choice,
+      liveRuns
+    }).preview
+  }
+
+  async setTaskWorkflow(params: {
+    slug: string
+    workflow: WorkflowChoice
+    token: string
+  }): Promise<EvaluatedTaskState> {
+    const initialConfig = this.getProjectConfig()
+    const cleanSlug = sanitizeSlug(params.slug)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(cleanSlug, initialConfig)
+      if (loc.kind === 'worktree') {
+        return loc.engine.setTaskWorkflow({ ...params, slug: cleanSlug })
+      }
+    }
+    const taskDir = await this.requireTask(cleanSlug, initialConfig)
+    await reapStaleInFlightRuns(taskDir)
+
+    let nextConfig!: EffectiveSmartFlowsConfig
+    let nextState!: EvaluatedTaskState
+    let changeReason!: string
+
+    await withTaskLock(taskDir, () => {
+      const loaded = loadProjectConfig(this.configRoot)
+      const manifest = loadManifest(taskDir)
+      const liveRuns = loadLiveRuns(taskDir)
+      const computed = computeWorkflowChange({
+        taskDir,
+        manifest,
+        rawConfig: loaded.raw,
+        toChoice: params.workflow,
+        liveRuns
+      })
+
+      if (computed.preview.token !== params.token) {
+        throw new WorkflowChangeRefusedError(
+          'WORKFLOW_CHANGE_STALE_TOKEN',
+          'Workflow change preview is stale because the task or configuration changed. Preview again before applying.'
+        )
+      }
+
+      if (params.workflow === null) {
+        manifest.workflow = undefined
+      } else {
+        manifest.workflow = params.workflow
+      }
+      manifest.preset = computed.toBasePreset
+      if (computed.preview.approvalWithdrawn) {
+        manifest.approval = undefined
+      }
+      saveManifestUnsafe(taskDir, manifest)
+
+      nextConfig = computed.toConfig
+      nextState = computed.toState
+      const label =
+        params.workflow === null
+          ? `follow project (${computed.preview.to.name})`
+          : computed.preview.to.name
+      changeReason = computed.preview.approvalWithdrawn
+        ? `Changed workflow to ${label} (approval withdrawn)`
+        : `Changed workflow to ${label}`
+    })
+
+    this.emitTaskUpdated(cleanSlug, nextState.badge, changeReason)
+
+    this.autoCommitTask({
+      repoRoot: this.repoRoot,
+      tasksDir: nextConfig.tasksDir,
+      slug: cleanSlug,
+      message: `chore(smartflows): set task ${cleanSlug} workflow`,
+      config: nextConfig
+    })
+
+    return nextState
   }
 
   private readCachedWorktreeIndex(): TaskWorktreeIndex {
@@ -458,7 +650,7 @@ export class SmartFlowsEngine {
     return delegate
   }
 
-  resolveTaskLocation(slug: string, config = this.getConfig()): ResolvedTaskLocation {
+  resolveTaskLocation(slug: string, config = this.getProjectConfig()): ResolvedTaskLocation {
     const cleanSlug = sanitizeSlug(slug)
     if (!this.isWorktreeDelegate) {
       const idx = this.readCachedWorktreeIndex()
@@ -480,7 +672,7 @@ export class SmartFlowsEngine {
     }
   }
 
-  getTaskDir(slug: string, config = this.getConfig()): string {
+  getTaskDir(slug: string, config = this.getProjectConfig()): string {
     const cleanSlug = sanitizeSlug(slug)
     if (!this.isWorktreeDelegate) {
       const loc = this.resolveTaskLocation(cleanSlug, config)
@@ -548,7 +740,7 @@ export class SmartFlowsEngine {
   }
 
   listTaskSlugs(): string[] {
-    const config = this.getConfig()
+    const config = this.getProjectConfig()
     const slugs = new Set<string>()
     const root = path.join(this.repoRoot, config.tasksDir)
     if (fs.existsSync(root)) {
@@ -625,13 +817,14 @@ export class SmartFlowsEngine {
     manifest: TaskManifest
     state: EvaluatedTaskState
     config: EffectiveSmartFlowsConfig
+    workflow: TaskWorkflowWire
     taskDir: string
     origin?: TaskOriginWire
   }> {
-    const config = this.getConfig()
+    const projectConfig = this.getProjectConfig()
     const cleanSlug = sanitizeSlug(slug)
     if (!this.isWorktreeDelegate) {
-      const loc = this.resolveTaskLocation(cleanSlug, config)
+      const loc = this.resolveTaskLocation(cleanSlug, projectConfig)
       if (loc.kind === 'worktree') {
         const inner = await loc.engine.getTaskStatus(cleanSlug)
         const prov = readJsonIfExists(
@@ -649,8 +842,7 @@ export class SmartFlowsEngine {
         return { ...inner, origin }
       }
     }
-    const taskDir = path.join(this.repoRoot, config.tasksDir, cleanSlug)
-    await this.requireTask(cleanSlug, config)
+    const { taskDir, config, workflow, issue } = await this.resolveTaskConfigInternal(cleanSlug)
     await reapStaleInFlightRuns(taskDir)
     const manifest = loadManifest(taskDir)
     const implementation = await readImplementationState(
@@ -662,16 +854,17 @@ export class SmartFlowsEngine {
       taskDir,
       manifest,
       config,
-      implementation: implementation?.state
+      implementation: implementation?.state,
+      workflowIssue: issue
     })
-    return { manifest, state, config, taskDir }
+    return { manifest, state, config, workflow, taskDir }
   }
 
   /**
    * Returns the directory of an existing task, and adopts a folder that only has a brief.
    * Every write calls this before its first lock, because the lock creates the directory.
    */
-  async requireTask(slug: string, config = this.getConfig()): Promise<string> {
+  async requireTask(slug: string, config = this.getProjectConfig()): Promise<string> {
     const cleanSlug = sanitizeSlug(slug)
     const taskDir = this.getTaskDir(cleanSlug, config)
     if (!fs.existsSync(path.join(taskDir, 'data', 'manifest.json'))) {
@@ -765,21 +958,22 @@ export class SmartFlowsEngine {
    */
   async createTask(params: {
     slug: string
-    preset?: PresetName
+    workflow?: WorkflowChoice
     briefContent?: string
     briefFilePath?: string
     /** Internal option used by GitHub IntakeWorker after `ensureTaskWorktree`. */
     allowIndexedWorktree?: boolean
   }): Promise<{ slug: string; taskDir: string; manifest: TaskManifest }> {
-    const config = this.getConfig()
+    const loaded = loadProjectConfig(this.configRoot)
+    const projectConfig = loaded.effective
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
-      const loc = this.resolveTaskLocation(slug, config)
+      const loc = this.resolveTaskLocation(slug, projectConfig)
       if (loc.kind === 'worktree') {
         if (params.allowIndexedWorktree) {
           return loc.engine.createTask({
             slug,
-            preset: params.preset,
+            workflow: params.workflow,
             briefContent: params.briefContent,
             briefFilePath: params.briefFilePath
           })
@@ -787,16 +981,14 @@ export class SmartFlowsEngine {
         throw new WorktreeSlugConflictError(slug)
       }
     }
-    const taskDir = path.join(this.repoRoot, config.tasksDir, slug)
+    const taskDir = path.join(this.repoRoot, projectConfig.tasksDir, slug)
     const manifestPath = path.join(taskDir, 'data', 'manifest.json')
     if (fs.existsSync(manifestPath)) {
       throw new Error(`Task '${slug}' already exists at ${taskDir}`)
     }
 
-    fs.mkdirSync(path.join(taskDir, 'data'), { recursive: true })
-    fs.mkdirSync(path.join(taskDir, '.smartflows', 'staging'), { recursive: true })
-    fs.mkdirSync(path.join(taskDir, '.smartflows', 'logs'), { recursive: true })
-    fs.mkdirSync(path.join(taskDir, '.smartflows', 'assets'), { recursive: true })
+    const workflowChoice: WorkflowChoice = params.workflow ?? null
+    const resolved = resolveWorkflow(loaded.raw, workflowChoice)
 
     const briefAbs = path.join(taskDir, '00-task-brief.md')
     let briefText: string
@@ -809,6 +1001,11 @@ export class SmartFlowsEngine {
     } else {
       briefText = `# Task Brief: ${slug}\n\nDescribe the problem, goals, constraints, and acceptance criteria here.\n`
     }
+
+    fs.mkdirSync(path.join(taskDir, 'data'), { recursive: true })
+    fs.mkdirSync(path.join(taskDir, '.smartflows', 'staging'), { recursive: true })
+    fs.mkdirSync(path.join(taskDir, '.smartflows', 'logs'), { recursive: true })
+    fs.mkdirSync(path.join(taskDir, '.smartflows', 'assets'), { recursive: true })
 
     writeTextAtomic(briefAbs, briefText)
     const briefSha = sha256Text(briefText)
@@ -823,7 +1020,8 @@ export class SmartFlowsEngine {
       slug,
       createdAt: now,
       updatedAt: now,
-      preset: params.preset ?? config.preset,
+      preset: resolved.basePreset,
+      ...(workflowChoice !== null ? { workflow: workflowChoice } : {}),
       brief: {
         path: '00-task-brief.md',
         sha256: briefSha
@@ -833,7 +1031,7 @@ export class SmartFlowsEngine {
       masterReviews: []
     }
 
-    applyTaskGitignorePolicy(taskDir, config)
+    applyTaskGitignorePolicy(taskDir, resolved.config)
     writeJsonAtomic(manifestPath, manifest)
     this.emitTaskUpdated(slug, 'NEW', 'Task created')
     return { slug, taskDir, manifest }
@@ -848,12 +1046,11 @@ export class SmartFlowsEngine {
     author?: string
     scope?: 'global' | 'scoped'
     targetIds?: string[]
-  }): Promise<HumanNote> {
-    const config = this.getConfig()
+  }, config = this.getProjectConfig()): Promise<HumanNote> {
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
       const loc = this.resolveTaskLocation(slug, config)
-      if (loc.kind === 'worktree') return loc.engine.addHumanNote(params)
+      if (loc.kind === 'worktree') return loc.engine.addHumanNote(params, config)
     }
     const taskDir = await this.requireTask(slug, config)
 
@@ -889,7 +1086,7 @@ export class SmartFlowsEngine {
     newBriefMarkdown: string,
     opts?: { expectedSha256?: string }
   ): Promise<{ briefSha256: string }> {
-    const config = this.getConfig()
+    const config = this.getProjectConfig()
     const cleanSlug = sanitizeSlug(slug)
     if (!this.isWorktreeDelegate) {
       const loc = this.resolveTaskLocation(cleanSlug, config)
@@ -923,7 +1120,7 @@ export class SmartFlowsEngine {
     content: string
     expectedSha256?: string
   }): Promise<{ sha256: string; revision: number }> {
-    const config = this.getConfig()
+    const config = this.getProjectConfig()
     const cleanSlug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
       const loc = this.resolveTaskLocation(cleanSlug, config)
@@ -995,128 +1192,148 @@ export class SmartFlowsEngine {
     reviewsCreated: string[]
     state: EvaluatedTaskState
   }> {
-    const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
-      const loc = this.resolveTaskLocation(slug, config)
+      const loc = this.resolveTaskLocation(slug)
       if (loc.kind === 'worktree') {
         return loc.engine.runPlanBatch({ ...params, includeWorkingTree: false })
       }
     }
-    const taskDir = await this.requireTask(slug, config)
+    const resolved = await this.requireTaskConfig(slug)
+    const { config, workflow } = resolved
+    const taskDir = path.join(this.repoRoot, config.tasksDir, slug)
     const includeWorkingTree = this.isWorktreeDelegate
       ? false
       : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
 
-    // 1. Deterministic Context Inventory (100% TypeScript code + ffprobe/ffmpeg)
-    const context = await buildDeterministicContext({
-      repoRoot: this.repoRoot,
+    const planLease = await this.startCommand(slug, {
       taskDir,
-      tasksDir: config.tasksDir,
-      includeWorkingTree
-    })
-    await withTaskLock(taskDir, () => {
-      const manifest = loadManifest(taskDir)
-      const ctxSha = writeJsonAtomic(path.join(taskDir, 'data', '00-context.json'), context)
-      const liveBriefSha = sha256File(path.join(taskDir, manifest.brief.path))
-      manifest.brief.sha256 = liveBriefSha
-      manifest.context = {
-        path: 'data/00-context.json',
-        sha256: ctxSha,
-        headSha: context.headSha
-      }
-      saveManifestUnsafe(taskDir, manifest)
+      command: 'plan',
+      expectedWorkflow: workflow.choice
     })
 
-    let scopedNoteId: string | undefined
-    if (params.notes && params.notes.trim()) {
-      const note = await this.addHumanNote({
-        slug,
-        text: params.notes,
-        scope: 'scoped'
+    try {
+      // 1. Deterministic Context Inventory (100% TypeScript code + ffprobe/ffmpeg)
+      const context = await buildDeterministicContext({
+        repoRoot: this.repoRoot,
+        taskDir,
+        tasksDir: config.tasksDir,
+        includeWorkingTree
       })
-      scopedNoteId = note.id
-    }
+      await withTaskLock(taskDir, () => {
+        const manifest = loadManifest(taskDir)
+        const ctxSha = writeJsonAtomic(path.join(taskDir, 'data', '00-context.json'), context)
+        const liveBriefSha = sha256File(path.join(taskDir, manifest.brief.path))
+        manifest.brief.sha256 = liveBriefSha
+        manifest.context = {
+          path: 'data/00-context.json',
+          sha256: ctxSha,
+          headSha: context.headSha
+        }
+        saveManifestUnsafe(taskDir, manifest)
+      })
 
-    // 2. Conditional Clarify Gate (§3.1 step 1)
-    const manifestSnap = loadManifest(taskDir)
-    const existingClar = manifestSnap.clarifications
-      ? readJsonIfExists(
-          path.join(taskDir, manifestSnap.clarifications.path),
-          ClarificationsArtifactSchema
-        )
-      : null
-    const alreadyAnsweredForBrief =
-      existingClar &&
-      existingClar.briefSha256 === manifestSnap.brief.sha256 &&
-      existingClar.questions.every((q) => Boolean(q.answer && q.answer.trim()))
+      let scopedNoteId: string | undefined
+      if (params.notes && params.notes.trim()) {
+        const note = await this.addHumanNote({
+          slug,
+          text: params.notes,
+          scope: 'scoped'
+        }, config)
+        scopedNoteId = note.id
+      }
 
-    const clarified =
-      config.planning.clarify.enabled && !params.skipClarify && !alreadyAnsweredForBrief
-    if (clarified) {
-      const clarifyArtifact = await this.executeClarifyCheck(slug, includeWorkingTree, params.onStarted)
-      if (clarifyArtifact.questions.length > 0) {
-        const { state } = await this.getTaskStatus(slug)
-        this.emitTaskUpdated(slug, state.badge, 'Paused at Clarify Gate')
-        return {
-          pausedAtClarify: true,
-          clarifications: clarifyArtifact,
-          proposalsCreated: [],
-          reviewsCreated: [],
-          state
+      // 2. Conditional Clarify Gate (§3.1 step 1)
+      const manifestSnap = loadManifest(taskDir)
+      const alreadyAnsweredForBrief = isClarifyAnsweredForCurrentBrief(taskDir, manifestSnap)
+
+      const clarified =
+        config.planning.clarify.enabled && !params.skipClarify && !alreadyAnsweredForBrief
+      if (clarified) {
+        const clarifyArtifact = await this.executeClarifyCheck({
+          slug,
+          taskDir,
+          config,
+          workflowChoice: workflow.choice,
+          includeWorkingTree,
+          onStarted: params.onStarted
+        })
+        if (clarifyArtifact.questions.length > 0) {
+          await planLease.complete({ status: 'completed' })
+          const { state } = await this.getTaskStatus(slug)
+          this.emitTaskUpdated(slug, state.badge, 'Paused at Clarify Gate')
+          return {
+            pausedAtClarify: true,
+            clarifications: clarifyArtifact,
+            proposalsCreated: [],
+            reviewsCreated: [],
+            state
+          }
         }
       }
-    }
 
-    // 3. Blind Initial Plan Proposals
-    const proposeOutcome = await this.runPropose({
-      slug,
-      agents: params.agents ?? config.planning.proposals.agents,
-      blind: config.planning.proposals.blind,
-      includeWorkingTree,
-      noteIds: scopedNoteId ? [scopedNoteId] : undefined,
-      autoReview: false,
-      onStarted: clarified ? undefined : params.onStarted
-    })
+      // 3. Blind Initial Plan Proposals
+      const proposeOutcome = await this.runPropose(
+        {
+          slug,
+          agents: params.agents ?? config.planning.proposals.agents,
+          blind: config.planning.proposals.blind,
+          includeWorkingTree,
+          noteIds: scopedNoteId ? [scopedNoteId] : undefined,
+          autoReview: false,
+          onStarted: clarified ? undefined : params.onStarted
+        },
+        resolved
+      )
 
-    // 4. Configured Cross-Reviews across the newly created proposals
-    const reviewsPerPlan =
-      params.reviewsPerPlan ?? config.planning.crossReview.reviewsPerProposal
-    const reviewsCreated = await this.runCrossReviewsForProposals({
-      slug,
-      proposalIds: proposeOutcome.createdProposalIds,
-      reviewsPerProposal: reviewsPerPlan,
-      policy: config.planning.crossReview.policy,
-      rubric: config.planning.crossReview.rubric,
-      includeWorkingTree,
-      noteIds: scopedNoteId ? [scopedNoteId] : undefined
-    })
+      // 4. Configured Cross-Reviews across the newly created proposals
+      const reviewsPerPlan =
+        params.reviewsPerPlan ?? config.planning.crossReview.reviewsPerProposal
+      const reviewsCreated = await this.runCrossReviewsForProposals({
+        slug,
+        taskDir,
+        config,
+        workflowChoice: workflow.choice,
+        proposalIds: proposeOutcome.createdProposalIds,
+        reviewsPerProposal: reviewsPerPlan,
+        policy: config.planning.crossReview.policy,
+        rubric: config.planning.crossReview.rubric,
+        includeWorkingTree,
+        noteIds: scopedNoteId ? [scopedNoteId] : undefined
+      })
 
-    this.autoCommitTask({
-      repoRoot: this.repoRoot,
-      tasksDir: config.tasksDir,
-      slug,
-      message: `smartflows(${slug}): initial plan proposals and cross-reviews`,
-      config
-    })
+      this.autoCommitTask({
+        repoRoot: this.repoRoot,
+        tasksDir: config.tasksDir,
+        slug,
+        message: `smartflows(${slug}): initial plan proposals and cross-reviews`,
+        config
+      })
 
-    const { state } = await this.getTaskStatus(slug)
-    this.emitTaskUpdated(slug, state.badge, 'Plan batch completed; Workbench ready')
-    return {
-      pausedAtClarify: false,
-      proposalsCreated: proposeOutcome.createdProposalIds,
-      reviewsCreated,
-      state
+      await planLease.complete({ status: 'completed' })
+      const { state } = await this.getTaskStatus(slug)
+      this.emitTaskUpdated(slug, state.badge, 'Plan batch completed; Workbench ready')
+      return {
+        pausedAtClarify: false,
+        proposalsCreated: proposeOutcome.createdProposalIds,
+        reviewsCreated,
+        state
+      }
+    } catch (err: any) {
+      await planLease.complete({ status: 'failed', errorMessage: err?.message })
+      throw err
     }
   }
 
-  private async executeClarifyCheck(
-    slug: string,
-    includeWorkingTree: boolean,
+  private async executeClarifyCheck(params: {
+    slug: string
+    taskDir: string
+    config: EffectiveSmartFlowsConfig
+    workflowChoice: WorkflowChoice
+    includeWorkingTree: boolean
     onStarted?: () => void
-  ): Promise<ClarificationsArtifact> {
-    const config = this.getConfig()
-    const taskDir = this.getTaskDir(slug, config)
+  }): Promise<ClarificationsArtifact> {
+    const { slug, taskDir, config, workflowChoice, includeWorkingTree, onStarted } = params
     const detections = await this.registry.detectAll()
     const resolved = resolveCallableAgentId({
       requestedAgentId: config.planning.clarify.agent,
@@ -1127,10 +1344,12 @@ export class SmartFlowsEngine {
     const lease = await this.startCommand(slug, {
       taskDir,
       command: 'clarify',
-      agents: [resolved.agentId]
+      agents: [resolved.agentId],
+      expectedWorkflow: workflowChoice
     }, onStarted)
 
     const snapshot = await this.createPlanningSnapshot({
+      config,
       repoRoot: this.repoRoot,
       tasksDir: config.tasksDir,
       slug,
@@ -1211,7 +1430,7 @@ export class SmartFlowsEngine {
     answers: Record<string, string>
     answeredBy?: string
   }): Promise<ClarificationsArtifact> {
-    const config = this.getConfig()
+    const config = this.getProjectConfig()
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
       const loc = this.resolveTaskLocation(slug, config)
@@ -1263,24 +1482,28 @@ export class SmartFlowsEngine {
    * (with 1 automatic heading-repair retry), buffers in `.smartflows/staging/`,
    * and atomically materializes `01-plan-proposal-XX.md` only after all finish!
    */
-  async runPropose(params: {
-    slug: string
-    agents?: string[]
-    blind?: boolean
-    notes?: string
-    noteIds?: string[]
-    autoReview?: boolean
-    includeWorkingTree?: boolean
-  } & StartHook): Promise<{ createdProposalIds: string[]; createdReviewIds: string[] }> {
-    const config = this.getConfig()
+  async runPropose(
+    params: {
+      slug: string
+      agents?: string[]
+      blind?: boolean
+      notes?: string
+      noteIds?: string[]
+      autoReview?: boolean
+      includeWorkingTree?: boolean
+    } & StartHook,
+    preResolved?: { config: EffectiveSmartFlowsConfig; workflow: TaskWorkflowWire }
+  ): Promise<{ createdProposalIds: string[]; createdReviewIds: string[] }> {
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
-      const loc = this.resolveTaskLocation(slug, config)
+      const loc = this.resolveTaskLocation(slug, preResolved?.config)
       if (loc.kind === 'worktree') {
-        return loc.engine.runPropose({ ...params, includeWorkingTree: false })
+        return loc.engine.runPropose({ ...params, includeWorkingTree: false }, preResolved)
       }
     }
-    const taskDir = await this.requireTask(slug, config)
+    const resolved = preResolved ?? (await this.requireTaskConfig(slug))
+    const { config, workflow } = resolved
+    const taskDir = path.join(this.repoRoot, config.tasksDir, slug)
     const includeWorkingTree = this.isWorktreeDelegate
       ? false
       : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
@@ -1314,7 +1537,7 @@ export class SmartFlowsEngine {
         slug,
         text: params.notes,
         scope: blind ? 'scoped' : 'global'
-      })
+      }, config)
       inputNoteIds.push(note.id)
     }
 
@@ -1398,7 +1621,8 @@ export class SmartFlowsEngine {
       command: 'propose',
       agents: allocated.slots.map((s) => s.agentId),
       inputs: [{ path: '00-task-brief.md', sha256: allocated.briefSha }],
-      outputs: allocated.slots.map((s) => s.relPath)
+      outputs: allocated.slots.map((s) => s.relPath),
+      expectedWorkflow: workflow.choice
     }, params.onStarted)
 
     let totalIn = 0
@@ -1409,6 +1633,7 @@ export class SmartFlowsEngine {
       const stagedResults = await Promise.all(
         allocated.slots.map(async (slot) => {
           const snapshot = await this.createPlanningSnapshot({
+            config,
             repoRoot: this.repoRoot,
             tasksDir: config.tasksDir,
             slug,
@@ -1562,6 +1787,9 @@ export class SmartFlowsEngine {
       if (params.autoReview) {
         createdReviewIds = await this.runCrossReviewsForProposals({
           slug,
+          taskDir,
+          config,
+          workflowChoice: workflow.choice,
           proposalIds: createdProposalIds,
           reviewsPerProposal: config.planning.crossReview.reviewsPerProposal,
           policy: config.planning.crossReview.policy,
@@ -1586,6 +1814,9 @@ export class SmartFlowsEngine {
 
   private async runCrossReviewsForProposals(params: {
     slug: string
+    taskDir: string
+    config: EffectiveSmartFlowsConfig
+    workflowChoice: WorkflowChoice
     proposalIds: string[]
     reviewsPerProposal: number | 'all-peers'
     policy: 'different-family' | 'all-peers'
@@ -1596,8 +1827,7 @@ export class SmartFlowsEngine {
     if (params.reviewsPerProposal === 0 || params.proposalIds.length === 0) {
       return []
     }
-    const config = this.getConfig()
-    const taskDir = this.getTaskDir(params.slug, config)
+    const { config, taskDir, workflowChoice } = params
     const manifest = loadManifest(taskDir)
     const targetRecords = manifest.proposals.filter(
       (s) => params.proposalIds.includes(s.id) && s.status === 'active'
@@ -1616,18 +1846,21 @@ export class SmartFlowsEngine {
     // Run cross-reviews concurrently (RunQueue enforces per-provider concurrency limits!)
     const results = await Promise.all(
       assignments.map((asgn) =>
-        this.runReview({
-          slug: params.slug,
-          target: asgn.targetProposalId,
-          agents: [asgn.reviewerAgentId],
-          rubric: params.rubric,
-          noteIds: params.noteIds,
-          includeWorkingTree: params.includeWorkingTree,
-          sameFamilyWarningOverride: asgn.sameFamilyWarning,
-          siblingProposalIds: targetRecords
-            .filter((s) => s.id !== asgn.targetProposalId)
-            .map((s) => s.id)
-        })
+        this.runReview(
+          {
+            slug: params.slug,
+            target: asgn.targetProposalId,
+            agents: [asgn.reviewerAgentId],
+            rubric: params.rubric,
+            noteIds: params.noteIds,
+            includeWorkingTree: params.includeWorkingTree,
+            sameFamilyWarningOverride: asgn.sameFamilyWarning,
+            siblingProposalIds: targetRecords
+              .filter((s) => s.id !== asgn.targetProposalId)
+              .map((s) => s.id)
+          },
+          { config, workflow: { choice: workflowChoice, name: workflowChoice ?? config.preset } }
+        )
       )
     )
     for (const r of results) createdIds.push(...r.createdReviewIds)
@@ -1638,32 +1871,36 @@ export class SmartFlowsEngine {
    * `smartflows review <slug> --target <P01..PNN | master>` — Runs 1..N read-only
    * reviewers with any `--rubric` (`builtin:*` or `prompts/*.md`) and renders `.md`.
    */
-  async runReview(params: {
-    slug: string
-    target: string // 'master' or 'P01'..'PNN'
-    agents?: string[]
-    rubric?: string
-    notes?: string
-    noteIds?: string[]
-    passId?: string
-    diffSincePass1Sha256?: string
-    includeWorkingTree?: boolean
-    sameFamilyWarningOverride?: boolean
-    siblingProposalIds?: string[]
-  } & StartHook): Promise<{
+  async runReview(
+    params: {
+      slug: string
+      target: string // 'master' or 'P01'..'PNN'
+      agents?: string[]
+      rubric?: string
+      notes?: string
+      noteIds?: string[]
+      passId?: string
+      diffSincePass1Sha256?: string
+      includeWorkingTree?: boolean
+      sameFamilyWarningOverride?: boolean
+      siblingProposalIds?: string[]
+    } & StartHook,
+    preResolved?: { config: EffectiveSmartFlowsConfig; workflow: TaskWorkflowWire }
+  ): Promise<{
     createdReviewIds: string[]
     masterReviews?: MasterReviewArtifact[]
     proposalReviews?: ProposalReviewArtifact[]
   }> {
-    const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
-      const loc = this.resolveTaskLocation(slug, config)
+      const loc = this.resolveTaskLocation(slug, preResolved?.config)
       if (loc.kind === 'worktree') {
-        return loc.engine.runReview({ ...params, includeWorkingTree: false })
+        return loc.engine.runReview({ ...params, includeWorkingTree: false }, preResolved)
       }
     }
-    const taskDir = await this.requireTask(slug, config)
+    const resolved = preResolved ?? (await this.requireTaskConfig(slug))
+    const { config, workflow } = resolved
+    const taskDir = path.join(this.repoRoot, config.tasksDir, slug)
     const includeWorkingTree = this.isWorktreeDelegate
       ? false
       : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
@@ -1676,7 +1913,7 @@ export class SmartFlowsEngine {
         text: params.notes,
         scope: 'scoped',
         targetIds: [params.target]
-      })
+      }, config)
       inputNoteIds.push(note.id)
     }
 
@@ -1726,7 +1963,8 @@ export class SmartFlowsEngine {
         taskDir,
         command: 'review-proposal',
         targetId,
-        agents: reviewerIds
+        agents: reviewerIds,
+        expectedWorkflow: workflow.choice
       }, params.onStarted)
 
       try {
@@ -1781,6 +2019,7 @@ export class SmartFlowsEngine {
             }
 
             const snapshot = await this.createPlanningSnapshot({
+              config,
               repoRoot: this.repoRoot,
               tasksDir: config.tasksDir,
               slug,
@@ -1930,7 +2169,8 @@ export class SmartFlowsEngine {
           taskDir,
           command: 'review-master',
           targetId: '02-master-plan.md',
-          agents: reviewerIds
+          agents: reviewerIds,
+          expectedWorkflow: workflow.choice
         }, params.onStarted)
       : null
 
@@ -2034,6 +2274,7 @@ export class SmartFlowsEngine {
     const reviews = await Promise.all(
       slots.map(async (slot) => {
         const snapshot = await this.createPlanningSnapshot({
+          config,
           repoRoot: this.repoRoot,
           tasksDir: config.tasksDir,
           slug,
@@ -2152,15 +2393,15 @@ export class SmartFlowsEngine {
     conflictCandidatePath?: string
     state: EvaluatedTaskState
   }> {
-    const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
-      const loc = this.resolveTaskLocation(slug, config)
+      const loc = this.resolveTaskLocation(slug)
       if (loc.kind === 'worktree') {
         return loc.engine.runMaster({ ...params, includeWorkingTree: false })
       }
     }
-    const taskDir = await this.requireTask(slug, config)
+    const { config, workflow } = await this.requireTaskConfig(slug)
+    const taskDir = path.join(this.repoRoot, config.tasksDir, slug)
     const includeWorkingTree = this.isWorktreeDelegate
       ? false
       : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
@@ -2193,7 +2434,8 @@ export class SmartFlowsEngine {
         ? [{ path: '02-master-plan.md', sha256: expectedTargetSha256 }]
         : [],
       outputs: ['02-master-plan.md', 'data/02-findings-ledger.json', 'data/02-decisions.json'],
-      force: params.force
+      force: params.force,
+      expectedWorkflow: workflow.choice
     }, params.onStarted)
 
     try {
@@ -2357,7 +2599,11 @@ export class SmartFlowsEngine {
 
       let autoApproved = false
       if (params.approveIfClean && expectedTargetSha256) {
-        const { state: preApproveState } = await this.getTaskStatus(slug)
+        const preApproveState = evaluateTaskState({
+          taskDir,
+          manifest: loadManifest(taskDir),
+          config
+        })
         if (preApproveState.masterPlanState.allPassesVerifiedOnLatestAgentRevision) {
           await withTaskLock(taskDir, () => {
             const manifest = loadManifest(taskDir)
@@ -2457,6 +2703,7 @@ export class SmartFlowsEngine {
     }
 
     const snapshot = await this.createPlanningSnapshot({
+      config,
       repoRoot: this.repoRoot,
       tasksDir: config.tasksDir,
       slug,
@@ -2677,21 +2924,27 @@ export class SmartFlowsEngine {
     splitGraph?: TaskGraphArtifact
     state: EvaluatedTaskState
   }> {
-    const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
-      const loc = this.resolveTaskLocation(slug, config)
+      const loc = this.resolveTaskLocation(slug)
       if (loc.kind === 'worktree') return loc.engine.runApprove(params)
     }
-    const taskDir = await this.requireTask(slug, config)
+    const resolved = await this.requireTaskConfig(slug)
+    const { config, workflow } = resolved
+    const taskDir = path.join(this.repoRoot, config.tasksDir, slug)
 
     const lease = await this.startCommand(slug, {
       taskDir,
-      command: 'approve'
+      command: 'approve',
+      expectedWorkflow: workflow.choice
     })
 
     try {
-      const { state: currentState } = await this.getTaskStatus(slug)
+      const currentState = evaluateTaskState({
+        taskDir,
+        manifest: loadManifest(taskDir),
+        config
+      })
       if (currentState.conflict) {
         throw new Error(
           `Cannot approve task '${slug}' while a CAS conflict is unresolved on ${currentState.conflict.target}.`
@@ -2775,7 +3028,7 @@ export class SmartFlowsEngine {
 
       let splitGraph: TaskGraphArtifact | undefined
       if (params.split) {
-        const splitRes = await this.runSplit({ slug })
+        const splitRes = await this.runSplit({ slug }, resolved)
         splitGraph = splitRes.taskGraph
       }
 
@@ -2799,29 +3052,38 @@ export class SmartFlowsEngine {
    * DAG (`data/03-task-graph.json`) with Wave-0 shared contracts and automatic
    * serialization of overlapping `ownedPaths`, rendering `subtasks/TNN-*.md`.
    */
-  async runSplit(params: {
-    slug: string
-    agent?: string
-    includeWorkingTree?: boolean
-  } & StartHook): Promise<{
+  async runSplit(
+    params: {
+      slug: string
+      agent?: string
+      includeWorkingTree?: boolean
+    } & StartHook,
+    preResolved?: { config: EffectiveSmartFlowsConfig; workflow: TaskWorkflowWire }
+  ): Promise<{
     taskGraph: TaskGraphArtifact
     renderedFiles: string[]
     state: EvaluatedTaskState
   }> {
-    const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
-      const loc = this.resolveTaskLocation(slug, config)
+      const loc = this.resolveTaskLocation(slug, preResolved?.config)
       if (loc.kind === 'worktree') {
-        return loc.engine.runSplit({ ...params, includeWorkingTree: false })
+        return loc.engine.runSplit({ ...params, includeWorkingTree: false }, preResolved)
       }
     }
-    const taskDir = await this.requireTask(slug, config)
+    const resolved = preResolved ?? (await this.requireTaskConfig(slug))
+    const { config, workflow } = resolved
+    const taskDir = path.join(this.repoRoot, config.tasksDir, slug)
     const includeWorkingTree = this.isWorktreeDelegate
       ? false
       : (params.includeWorkingTree ?? config.safety.includeWorkingTreeInSnapshots)
 
-    const { manifest: curManifest, state: curState } = await this.getTaskStatus(slug)
+    const curManifest = loadManifest(taskDir)
+    const curState = evaluateTaskState({
+      taskDir,
+      manifest: curManifest,
+      config
+    })
     if (!curState.canSplit || !curManifest.approval) {
       if (curManifest.approval?.status === 'APPROVED_AUTO') {
         throw new Error(
@@ -2844,10 +3106,12 @@ export class SmartFlowsEngine {
       taskDir,
       command: 'split',
       agents: [decomposer.agentId],
-      outputs: ['data/03-task-graph.json']
+      outputs: ['data/03-task-graph.json'],
+      expectedWorkflow: workflow.choice
     }, params.onStarted)
 
     const snapshot = await this.createPlanningSnapshot({
+      config,
       repoRoot: this.repoRoot,
       tasksDir: config.tasksDir,
       slug,
@@ -3021,7 +3285,7 @@ export class SmartFlowsEngine {
     proposalId: string,
     status: 'active' | 'inactive' = 'inactive'
   ): Promise<EvaluatedTaskState> {
-    const config = this.getConfig()
+    const config = this.getProjectConfig()
     const cleanSlug = sanitizeSlug(slug)
     if (!this.isWorktreeDelegate) {
       const loc = this.resolveTaskLocation(cleanSlug, config)
@@ -3057,7 +3321,7 @@ export class SmartFlowsEngine {
     note?: string
     resolvedBy?: string
   }): Promise<EvaluatedTaskState> {
-    const config = this.getConfig()
+    const config = this.getProjectConfig()
     const cleanSlug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
       const loc = this.resolveTaskLocation(cleanSlug, config)
@@ -3117,12 +3381,15 @@ export class SmartFlowsEngine {
     slug: string
     strategy: 'keep-human' | 'accept-candidate' | 'merge'
   } & StartHook): Promise<EvaluatedTaskState> {
-    const config = this.getConfig()
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
-      const loc = this.resolveTaskLocation(slug, config)
+      const loc = this.resolveTaskLocation(slug)
       if (loc.kind === 'worktree') return loc.engine.resolveConflict(params)
     }
+    const config =
+      params.strategy === 'keep-human'
+        ? this.getProjectConfig()
+        : (await this.requireTaskConfig(slug)).config
     const taskDir = await this.requireTask(slug, config)
     const manifestBefore = loadManifest(taskDir)
     const conflict = manifestBefore.conflict
@@ -3316,9 +3583,12 @@ export class SmartFlowsEngine {
     }
   }
 
-  /** The engine and environment that own a task, wherever its files live. */
-  private implementationOwner(slug: string): { engine: SmartFlowsEngine; env: ImplementationEnv } {
-    const config = this.getConfig()
+  /** The engine and environment that own a task, using project-only fields (synchronous). */
+  private implementationOwnerProject(slug: string): {
+    engine: SmartFlowsEngine
+    env: ImplementationEnv
+  } {
+    const config = this.getProjectConfig()
     const cleanSlug = sanitizeSlug(slug)
     const engine = this.isWorktreeDelegate
       ? this
@@ -3326,22 +3596,40 @@ export class SmartFlowsEngine {
     return { engine, env: engine.implementationEnv(cleanSlug, config) }
   }
 
-  private async requireImplementationOwner(
-    slug: string
-  ): Promise<{ engine: SmartFlowsEngine; env: ImplementationEnv }> {
-    const owner = this.implementationOwner(slug)
-    await owner.engine.requireTask(slug)
-    return owner
+  /** The engine and environment that own a task, resolved with the task's workflow. */
+  private async getImplementationOwner(
+    slug: string,
+    mode: 'lenient' | 'strict'
+  ): Promise<{ engine: SmartFlowsEngine; env: ImplementationEnv; workflow: TaskWorkflowWire }> {
+    const projectConfig = this.getProjectConfig()
+    const cleanSlug = sanitizeSlug(slug)
+    const engine = this.isWorktreeDelegate
+      ? this
+      : this.resolveTaskLocation(cleanSlug, projectConfig).engine
+    const resolved =
+      mode === 'strict'
+        ? await engine.requireTaskConfig(cleanSlug)
+        : await engine.getTaskConfig(cleanSlug)
+    return {
+      engine,
+      env: engine.implementationEnv(cleanSlug, resolved.config),
+      workflow: resolved.workflow
+    }
   }
 
   /** Holds one lease and one abort controller for a command that opens sandboxes. */
   private async withSandboxCommand<T>(
     command: 'implement' | 'check',
     env: ImplementationEnv,
+    expectedWorkflow: WorkflowChoice,
     run: (env: ImplementationEnv, host: { leaseRunId: string; signal: AbortSignal }) => Promise<T>,
     onStarted?: () => void
   ): Promise<T> {
-    const lease = await this.startCommand(env.slug, { taskDir: env.taskDir, command }, onStarted)
+    const lease = await this.startCommand(
+      env.slug,
+      { taskDir: env.taskDir, command, expectedWorkflow },
+      onStarted
+    )
     const ac = new AbortController()
     const ids = new Set([lease.runId])
     this.activeAborts.set(lease.runId, ac)
@@ -3387,40 +3675,49 @@ export class SmartFlowsEngine {
   async runImplement(
     params: ImplementOptions & StartHook
   ): Promise<ImplementResult & { state: EvaluatedTaskState }> {
-    const { engine, env } = this.implementationOwner(params.slug)
-    if (engine !== this) return engine.runImplement(params)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(params.slug)
+      if (loc.kind === 'worktree') return loc.engine.runImplement(params)
+    }
+    const { env, workflow } = await this.getImplementationOwner(params.slug, 'strict')
     const { onStarted, ...options } = params
     const { slug, taskDir, config } = env
     await this.getTaskStatus(slug)
     // Checked again under the lease. This one keeps refusals out of the run history.
     requireApprovedGraph(taskDir, config)
 
-    const result = await this.withSandboxCommand('implement', env, async (runEnv, host) => {
-      const note = options.note?.trim()
-      this.emitTaskUpdated(slug, 'IMPLEMENTING', 'Implementation started')
-      const outcome = await implementTask(
-        runEnv,
-        { ...options, note },
-        {
-          ...host,
-          onMilestone: async (event) => {
-            const { state } = await this.getTaskStatus(slug)
-            this.emitTaskUpdated(slug, state.badge, event.message)
-            await (this.link?.onMilestone ?? this.milestoneHandler)?.(event)
+    const result = await this.withSandboxCommand(
+      'implement',
+      env,
+      workflow.choice,
+      async (runEnv, host) => {
+        const note = options.note?.trim()
+        this.emitTaskUpdated(slug, 'IMPLEMENTING', 'Implementation started')
+        const outcome = await implementTask(
+          runEnv,
+          { ...options, note },
+          {
+            ...host,
+            onMilestone: async (event) => {
+              const { state } = await this.getTaskStatus(slug)
+              this.emitTaskUpdated(slug, state.badge, event.message)
+              await (this.link?.onMilestone ?? this.milestoneHandler)?.(event)
+            }
           }
+        )
+        if (note && outcome.runId) {
+          // Kept for the record. Scoped, so later planning runs do not pick it up.
+          await this.addHumanNote({
+            slug,
+            text: note,
+            scope: 'scoped',
+            targetIds: options.subtaskId ? [options.subtaskId] : []
+          })
         }
-      )
-      if (note && outcome.runId) {
-        // Kept for the record. Scoped, so later planning runs do not pick it up.
-        await this.addHumanNote({
-          slug,
-          text: note,
-          scope: 'scoped',
-          targetIds: options.subtaskId ? [options.subtaskId] : []
-        })
-      }
-      return outcome
-    }, onStarted)
+        return outcome
+      },
+      onStarted
+    )
     const { state } = await this.getTaskStatus(slug)
     this.emitTaskUpdated(slug, state.badge, `Implementation ${result.outcome}`)
     return { ...result, state }
@@ -3430,14 +3727,18 @@ export class SmartFlowsEngine {
   async runCheck(
     params: CheckOptions & StartHook
   ): Promise<CheckResult & { state: EvaluatedTaskState }> {
-    const { engine, env } = this.implementationOwner(params.slug)
-    if (engine !== this) return engine.runCheck(params)
+    if (!this.isWorktreeDelegate) {
+      const loc = this.resolveTaskLocation(params.slug)
+      if (loc.kind === 'worktree') return loc.engine.runCheck(params)
+    }
+    const { env, workflow } = await this.getImplementationOwner(params.slug, 'strict')
     const { onStarted, ...options } = params
     await this.getTaskStatus(env.slug)
     requireApprovedGraph(env.taskDir, env.config)
     const result = await this.withSandboxCommand(
       'check',
       env,
+      workflow.choice,
       (runEnv, { signal }) => checkTask(runEnv, options, signal),
       onStarted
     )
@@ -3448,7 +3749,7 @@ export class SmartFlowsEngine {
 
   /** Asks a live run, in this or another process, to stop after its current step. */
   async stopImplementation(slug: string): Promise<{ stopping: boolean }> {
-    const { slug: cleanSlug, taskDir } = (await this.requireImplementationOwner(slug)).env
+    const { slug: cleanSlug, taskDir } = (await this.getImplementationOwner(slug, 'lenient')).env
     await reapStaleInFlightRuns(taskDir)
     if (!loadLiveRuns(taskDir).some((r) => r.command === 'implement')) return { stopping: false }
     writeStopRequest(taskDir, this.userLabel())
@@ -3463,7 +3764,7 @@ export class SmartFlowsEngine {
     rationale: string
     by?: string
   }): Promise<EvaluatedTaskState> {
-    const { taskDir } = (await this.requireImplementationOwner(params.slug)).env
+    const { taskDir } = (await this.getImplementationOwner(params.slug, 'lenient')).env
     await dismissEscalation({
       taskDir,
       id: params.escalationId,
@@ -3480,7 +3781,7 @@ export class SmartFlowsEngine {
     paths?: string[]
     by?: string
   }): Promise<EvaluatedTaskState & { decision: DecisionRecord }> {
-    const { env } = await this.requireImplementationOwner(params.slug)
+    const { env } = await this.getImplementationOwner(params.slug, 'strict')
     const { subtaskId, paths, by = this.userLabel() } = params
     const decision = await acknowledgeProtectedPaths(env, { subtaskId, paths, by })
     const state = await this.afterDecision(params.slug, `Accepted protected paths of ${subtaskId}`)
@@ -3491,7 +3792,7 @@ export class SmartFlowsEngine {
     slug: string
     by?: string
   }): Promise<EvaluatedTaskState & { decision: DecisionRecord }> {
-    const { env } = await this.requireImplementationOwner(params.slug)
+    const { env } = await this.getImplementationOwner(params.slug, 'strict')
     const decision = await acknowledgeBaseline(env, params.by ?? this.userLabel())
     const state = await this.afterDecision(params.slug, 'Accepted the failing baseline')
     return { ...state, decision }
@@ -3499,7 +3800,7 @@ export class SmartFlowsEngine {
 
   /** What a human still has to agree to before this task builds here. Null for a sandbox. */
   getMissingLocalConsent(slug: string, sandbox?: SandboxBackend): MissingLocalConsent | null {
-    const { env } = this.implementationOwner(slug)
+    const { env } = this.implementationOwnerProject(slug)
     const backend = sandbox ?? env.config.implementation.sandbox.backend
     return findMissingLocalConsent(
       env,
@@ -3510,13 +3811,13 @@ export class SmartFlowsEngine {
 
   /** Human decision: this task may be built on this machine. */
   async allowLocalBuild(params: { slug: string; by?: string }): Promise<EvaluatedTaskState> {
-    const { env } = await this.requireImplementationOwner(params.slug)
+    const { env } = await this.getImplementationOwner(params.slug, 'lenient')
     recordLocalConsent(env, params.by ?? this.userLabel())
     return this.afterDecision(params.slug, 'Allowed to build on this machine')
   }
 
   async getImplementation(slug: string): Promise<ImplementationDetail> {
-    const { env } = await this.requireImplementationOwner(slug)
+    const { env } = await this.getImplementationOwner(slug, 'lenient')
     await reapStaleInFlightRuns(env.taskDir)
     return describeRecords(
       await readImplementationState(env, loadManifest(env.taskDir), loadLiveRuns(env.taskDir))
@@ -3528,12 +3829,14 @@ export class SmartFlowsEngine {
     subtaskId: string,
     maxBytes?: number
   ): Promise<ImplementationDiff> {
-    return readImplementationDiff(this.implementationOwner(slug).env, subtaskId, maxBytes)
+    const { env } = await this.getImplementationOwner(slug, 'lenient')
+    return readImplementationDiff(env, subtaskId, maxBytes)
   }
 
   /** For GitHub sync, once the task branch holds built code. */
   async openArtifactGates(slug: string): Promise<GateOutcome<ArtifactGates>> {
-    return openArtifactGates(this.implementationOwner(slug).env)
+    const { env } = await this.getImplementationOwner(slug, 'lenient')
+    return openArtifactGates(env)
   }
 
   private userLabel(): string {
@@ -3568,10 +3871,11 @@ export class SmartFlowsEngine {
 
   /** Reads the code from the integration branch once it holds built work. */
   private async createPlanningSnapshot(
-    opts: Omit<CreateScrubbedSnapshotOptions, 'source'>
+    opts: Omit<CreateScrubbedSnapshotOptions, 'source'> & { config: EffectiveSmartFlowsConfig }
   ): Promise<ScrubbedSnapshotHandle> {
-    const source = await findPlanningSource(this.implementationEnv(opts.slug, this.getConfig()))
-    return createScrubbedSnapshot(source ? { ...opts, source } : opts)
+    const { config, ...snapshotOpts } = opts
+    const source = await findPlanningSource(this.implementationEnv(snapshotOpts.slug, config))
+    return createScrubbedSnapshot(source ? { ...snapshotOpts, source } : snapshotOpts)
   }
 
   /**

@@ -161,7 +161,7 @@ describe('SmartFlowsEngine parent-project worktree facade', () => {
     saveProjectConfig(primary, { version: 1, preset: 'quick-build' })
     const loc = engine.resolveTaskLocation('gh-9-facade')
     expect(loc.kind).toBe('worktree')
-    expect(loc.engine.getConfig().preset).toBe('quick-build')
+    expect(loc.engine.getProjectConfig().preset).toBe('quick-build')
 
     // Restore plan-standard so clarify+proposals run, then snapshot primary right before runPlanBatch
     saveProjectConfig(primary, { version: 1, preset: 'plan-standard' })

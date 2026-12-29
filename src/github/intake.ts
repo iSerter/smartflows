@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { loadProjectConfig } from '../engine/configLoader'
 import {
   branchExists,
   ensureTaskWorktree,
@@ -9,15 +10,30 @@ import {
 import { writeJsonAtomic } from '../engine/utils'
 import type { SmartFlowsEngine } from '../engine/workflows'
 import type { GithubConfig } from '../schemas/config'
+import {
+  BUILTIN_PRESETS,
+  UnknownWorkflowError,
+  WorkflowUnavailableError,
+  resolveWorkflow
+} from '../schemas/presets'
+import {
+  choiceFromLegacyPreset,
+  defaultWorkflowName,
+  workflowNames,
+  type WorkflowChoice
+} from '../schemas/workflowLayers'
 import type { DoctorAlert } from '../schemas/wireTypes'
+import { paginateGhApi } from './ghTransport'
 import { renderClaimComment, renderIssueBrief, renderQueuedNote, parseClaimMarker } from './render'
 import { resolveDefaultBranch } from './repoCoords'
 import { pruneIntakeWindow, setIssueStage, type GithubStateStore } from './state'
 import {
   classifyCandidates,
   deriveSlugBase,
+  isActorAllowed,
   isAuthorAllowed,
-  nextFreeSlug
+  nextFreeSlug,
+  type RawGithubIssueEvent
 } from './triggers'
 import {
   GhTransportError,
@@ -36,13 +52,20 @@ const ACTIVE_INTAKE_STAGES = new Set([
   'task-created'
 ])
 
-function normalizeNextLinkPath(nextUrl: string): string {
-  try {
-    const u = new URL(nextUrl, 'https://api.github.com')
-    return `${u.pathname}${u.search}`
-  } catch {
-    return nextUrl
+const DEFAULT_MAX_EVENT_PAGES = 50
+
+function extractIssueLabelNames(
+  labels: Array<{ name?: string } | string> | undefined
+): Set<string> {
+  const out = new Set<string>()
+  if (!Array.isArray(labels)) return out
+  for (const item of labels) {
+    const name = typeof item === 'string' ? item : item?.name
+    if (typeof name === 'string' && name.length > 0) {
+      out.add(name)
+    }
   }
+  return out
 }
 
 export interface IntakeWorkerOptions {
@@ -56,9 +79,12 @@ export interface IntakeWorkerOptions {
   store: GithubStateStore
   getConfig: () => GithubConfig
   onAlert: (alert: DoctorAlert) => void
+  onClearAlert?: (alertId: string) => void
   countInFlightIssueTasks: () => Promise<number>
   clock?: () => number
   gitExec?: GitAsyncRunner
+  /** Maximum pages to read from `/issues/{n}/events` before treating the read as incomplete. */
+  maxEventPages?: number
   /** Shows a planning batch as running from its start until its end. */
   trackOperation?: (slug: string, action: string) => { end(): void }
   /** Test-only hook invoked after a stage is persisted to simulate crash mid-intake. */
@@ -98,11 +124,13 @@ export class IntakeWorker {
   }
 
   async waitForIdle(): Promise<void> {
-    if (this.drainPromise) {
-      await this.drainPromise.catch(() => {})
-    }
-    if (this.activeRunPromises.size > 0) {
-      await Promise.allSettled([...this.activeRunPromises])
+    while (this.drainPromise || this.activeRunPromises.size > 0) {
+      if (this.drainPromise) {
+        await this.drainPromise.catch(() => {})
+      }
+      if (this.activeRunPromises.size > 0) {
+        await Promise.allSettled([...this.activeRunPromises])
+      }
     }
   }
 
@@ -119,7 +147,7 @@ export class IntakeWorker {
   private async drainLoop(): Promise<void> {
     do {
       this.rerunRequested = false
-      await this.drain(this.abortController.signal)
+      await this.drainOnce(this.abortController.signal)
     } while (this.rerunRequested && !this.stopped)
   }
 
@@ -210,6 +238,22 @@ export class IntakeWorker {
 
   async drain(signal?: AbortSignal): Promise<void> {
     if (this.stopped || signal?.aborted) return
+    if (this.drainPromise) {
+      await this.drainPromise.catch(() => {})
+      if (this.stopped || signal?.aborted) return
+    }
+    const run = this.drainOnce(signal)
+    const tracked = run.catch(() => {}).finally(() => {
+      if (this.drainPromise === tracked) {
+        this.drainPromise = null
+      }
+    })
+    this.drainPromise = tracked
+    await run
+  }
+
+  private async drainOnce(signal?: AbortSignal): Promise<void> {
+    if (this.stopped || signal?.aborted) return
 
     const initialState = this.opts.store.read()
     const pendingEntries = Object.entries(initialState.issues)
@@ -227,6 +271,146 @@ export class IntakeWorker {
         break
       }
     }
+  }
+
+  private workflowAlertId(issueNumber: number): string {
+    return `github-workflow-${this.opts.projectId}-${issueNumber}`
+  }
+
+  private checkWorkflowChoice(
+    choice: WorkflowChoice
+  ): { ok: true } | { ok: false; name: string; reason: string; validNames: string[] } {
+    const loaded = loadProjectConfig(this.opts.parentEngine.configRoot)
+    const validNames = workflowNames(loaded.raw, BUILTIN_PRESETS)
+    try {
+      resolveWorkflow(loaded.raw, choice)
+      return { ok: true }
+    } catch (err) {
+      if (err instanceof UnknownWorkflowError) {
+        return {
+          ok: false,
+          name: err.workflowName,
+          reason: `Unknown workflow '${err.workflowName}'`,
+          validNames: err.validNames
+        }
+      }
+      if (err instanceof WorkflowUnavailableError) {
+        return {
+          ok: false,
+          name: err.workflowName,
+          reason: err.reason,
+          validNames
+        }
+      }
+      const name = choice ?? defaultWorkflowName(loaded.raw)
+      return {
+        ok: false,
+        name,
+        reason: err instanceof Error ? err.message : String(err),
+        validNames
+      }
+    }
+  }
+
+  private async selectWorkflowForIssue(
+    issueNumber: number,
+    issueLabels: Array<{ name?: string } | string> | undefined,
+    cfg: GithubConfig,
+    signal?: AbortSignal
+  ): Promise<{ ok: true; choice: WorkflowChoice } | { ok: false; reason: string }> {
+    const currentLabels = extractIssueLabelNames(issueLabels)
+    const activeMappedLabels = new Set<string>()
+    for (const label of currentLabels) {
+      if (Object.hasOwn(cfg.workflowLabels, label)) {
+        activeMappedLabels.add(label)
+      }
+    }
+
+    if (activeMappedLabels.size > 0) {
+      let eventsRes
+      try {
+        eventsRes = await paginateGhApi<RawGithubIssueEvent>(
+          this.opts.transport,
+          `/repos/${this.opts.coords.owner}/${this.opts.coords.name}/issues/${issueNumber}/events?per_page=100`,
+          {
+            maxPages: this.opts.maxEventPages ?? DEFAULT_MAX_EVENT_PAGES,
+            signal
+          }
+        )
+      } catch (err) {
+        if (signal?.aborted || (err instanceof GhTransportError && err.kind === 'aborted')) {
+          throw err
+        }
+        return {
+          ok: false,
+          reason: err instanceof Error ? err.message : String(err)
+        }
+      }
+
+      if (!eventsRes.ok) {
+        const detail =
+          eventsRes.reason === 'too-many-pages'
+            ? `more than ${eventsRes.pages} pages of events`
+            : eventsRes.reason === 'http-error'
+              ? `HTTP ${eventsRes.status}`
+              : 'unexpected response format'
+        return { ok: false, reason: detail }
+      }
+
+      // GitHub returns oldest events first; record the latest `labeled` event per active mapped label.
+      const latestByLabel = new Map<string, { ev: RawGithubIssueEvent; order: number }>()
+      for (let i = 0; i < eventsRes.items.length; i++) {
+        const ev = eventsRes.items[i]!
+        if (ev.event !== 'labeled') continue
+        const labelName = ev.label?.name
+        if (!labelName || !activeMappedLabels.has(labelName)) continue
+        latestByLabel.set(labelName, { ev, order: i })
+      }
+
+      let winner: { label: string; order: number } | undefined
+      for (const [labelName, entry] of latestByLabel) {
+        const actor = entry.ev.actor
+        if (actor?.type !== 'User' || !actor.login || !isActorAllowed(actor.login, cfg)) {
+          continue
+        }
+        if (!winner || entry.order > winner.order) {
+          winner = { label: labelName, order: entry.order }
+        }
+      }
+
+      if (winner && Object.hasOwn(cfg.workflowLabels, winner.label)) {
+        return { ok: true, choice: cfg.workflowLabels[winner.label]! }
+      }
+    }
+
+    if (cfg.workflow) {
+      return { ok: true, choice: cfg.workflow }
+    }
+    if (cfg.preset) {
+      const raw = loadProjectConfig(this.opts.parentEngine.configRoot).raw
+      return { ok: true, choice: choiceFromLegacyPreset(raw, cfg.preset) }
+    }
+    return { ok: true, choice: null }
+  }
+
+  private async requeueWithWorkflowAlert(
+    issueNumber: number,
+    alert: Omit<DoctorAlert, 'id' | 'severity' | 'source'>
+  ): Promise<false> {
+    await this.opts.store.update((s) => {
+      const cur = s.issues[String(issueNumber)]
+      if (cur) {
+        cur.stage = 'queued'
+        delete cur.workflow
+      }
+    })
+    this.opts.onAlert({
+      id: this.workflowAlertId(issueNumber),
+      severity: 'warning',
+      source: 'automation',
+      ...alert
+    })
+    return false
   }
 
   /**
@@ -312,6 +496,7 @@ export class IntakeWorker {
       body?: string | null
       html_url: string
       user?: { login?: string; type?: string }
+      labels?: Array<{ name?: string } | string>
       pull_request?: unknown
     }
 
@@ -343,6 +528,30 @@ export class IntakeWorker {
         detail: `github.requireAllowlistedAuthor is enabled, so issue #${issueNumber} triggered by @${rec.actor} was skipped without posting to GitHub.`
       })
       return false
+    }
+
+    // ── Stage 1.5: Workflow selection & validation ─────────────────────
+    if (rec.workflow === undefined) {
+      const selected = await this.selectWorkflowForIssue(issueNumber, issue.labels, cfg, signal)
+      if (!selected.ok) {
+        return this.requeueWithWorkflowAlert(issueNumber, {
+          title: `Could not read label events for GitHub issue #${issueNumber}`,
+          detail: `Workflow selection for issue #${issueNumber} could not read all label events (${selected.reason}). The issue remains queued.`
+        })
+      }
+      const checked = this.checkWorkflowChoice(selected.choice)
+      if (!checked.ok) {
+        return this.requeueWithWorkflowAlert(issueNumber, {
+          title: `GitHub issue #${issueNumber} cannot use workflow '${checked.name}'`,
+          detail: `${checked.reason}. Valid workflows: ${checked.validNames.join(', ')}.`
+        })
+      }
+      await this.opts.store.update((s) => {
+        const cur = s.issues[String(issueNumber)]
+        if (cur) cur.workflow = selected.choice
+      })
+      this.opts.onClearAlert?.(this.workflowAlertId(issueNumber))
+      rec = this.opts.store.read().issues[String(issueNumber)]!
     }
 
     // ── Stage 2: Multi-host claim protocol ─────────────────────────────
@@ -403,29 +612,23 @@ export class IntakeWorker {
       }
 
       // Paginate issue comments and pick lowest claim ID authored by authenticated ghLogin
+      const commentsRes = await paginateGhApi<{
+        id?: number
+        body?: string
+        user?: { login?: string }
+      }>(
+        this.opts.transport,
+        `/repos/${this.opts.coords.owner}/${this.opts.coords.name}/issues/${issueNumber}/comments?per_page=100`,
+        { maxPages: 20, signal }
+      )
       const validClaims: number[] = []
-      let nextPath: string | undefined =
-        `/repos/${this.opts.coords.owner}/${this.opts.coords.name}/issues/${issueNumber}/comments?per_page=100`
-      let pages = 0
-      while (nextPath && pages < 20) {
-        const listRes = await this.opts.transport.api({ method: 'GET', path: nextPath }, signal)
-        if (listRes.status < 200 || listRes.status >= 300 || !Array.isArray(listRes.json)) {
-          break
+      for (const comment of commentsRes.items) {
+        if (typeof comment.id !== 'number' || !comment.body) continue
+        if (ghLogin && comment.user?.login?.toLowerCase() !== ghLogin.toLowerCase()) continue
+        const parsed = parseClaimMarker(comment.body)
+        if (parsed && parsed.issue === issueNumber) {
+          validClaims.push(comment.id)
         }
-        for (const comment of listRes.json as Array<{
-          id?: number
-          body?: string
-          user?: { login?: string }
-        }>) {
-          if (typeof comment.id !== 'number' || !comment.body) continue
-          if (ghLogin && comment.user?.login?.toLowerCase() !== ghLogin.toLowerCase()) continue
-          const parsed = parseClaimMarker(comment.body)
-          if (parsed && parsed.issue === issueNumber) {
-            validClaims.push(comment.id)
-          }
-        }
-        nextPath = listRes.link?.next ? normalizeNextLinkPath(listRes.link.next) : undefined
-        pages += 1
       }
 
       const winnerId = validClaims.length > 0 ? Math.min(...validClaims) : myClaimId
@@ -493,7 +696,7 @@ export class IntakeWorker {
     }
 
     // ── Stage 4 & 5: Allocate collision-free slug/branch & worktree ────
-    const parentConfig = this.opts.parentEngine.getConfig()
+    const parentConfig = this.opts.parentEngine.getProjectConfig()
     let slug = rec.slug
     if (!slug) {
       const baseSlug = deriveSlugBase(issueNumber, issue.title ?? '')
@@ -547,6 +750,17 @@ export class IntakeWorker {
       })
     }
 
+    if (rec.stage !== 'task-created') {
+      const checkedBeforeWorktree = this.checkWorkflowChoice(rec.workflow ?? null)
+      if (!checkedBeforeWorktree.ok) {
+        return this.requeueWithWorkflowAlert(issueNumber, {
+          title: `GitHub issue #${issueNumber} cannot use workflow '${checkedBeforeWorktree.name}'`,
+          detail: `${checkedBeforeWorktree.reason}. Valid workflows: ${checkedBeforeWorktree.validNames.join(', ')}.`
+        })
+      }
+      this.opts.onClearAlert?.(this.workflowAlertId(issueNumber))
+    }
+
     const wtEntry = await ensureTaskWorktree({
       primaryRepoRoot: this.opts.primaryRepoRoot,
       homeDir: this.opts.homeDir,
@@ -575,7 +789,7 @@ export class IntakeWorker {
     if (!fs.existsSync(manifestPath)) {
       await this.opts.parentEngine.createTask({
         slug,
-        preset: cfg.preset ?? undefined,
+        workflow: rec.workflow ?? null,
         briefContent: brief.markdown,
         allowIndexedWorktree: true
       })

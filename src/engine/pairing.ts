@@ -138,8 +138,13 @@ export function resolveCallableAgentId(params: {
  * - Never self-reviews; prefers distinct `family` first; tags `sameFamilyWarning: true`
  *   only when falling back to same-family different-harness peers.
  */
+export type ProposalForCrossReview = Pick<
+  ProposalManifestRecord,
+  'id' | 'agentId' | 'family' | 'configuredModel' | 'reportedModel'
+>
+
 export function assignCrossReviewers(params: {
-  proposals: ProposalManifestRecord[]
+  proposals: Array<ProposalManifestRecord | ProposalForCrossReview>
   candidatePoolIds?: string[]
   reviewsPerProposal: number | 'all-peers'
   policy: 'different-family' | 'all-peers'

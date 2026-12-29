@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ModelFamilySchema, PresetNameSchema, TargetSubtasksSchema } from './config'
+import { ModelFamilySchema, TargetSubtasksSchema } from './config'
 import {
   DesignForkSchema,
   FactCheckItemSchema,
@@ -406,7 +406,8 @@ export const TaskManifestSchema = z.object({
   slug: z.string().min(1),
   createdAt: z.string(),
   updatedAt: z.string(),
-  preset: PresetNameSchema,
+  workflow: z.string().min(1).optional(),
+  preset: z.string().optional(),
   brief: z.object({
     path: z.string().min(1),
     sha256: z.string().min(1)

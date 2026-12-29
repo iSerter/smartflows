@@ -1,7 +1,15 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { EffectiveSmartFlowsConfig } from '../schemas/config'
+import type { EvaluatedTaskState } from '../engine/state'
 import { getSmartFlowsHomeDir } from '../engine/utils'
+import { WorkflowChangeRefusedError } from '../engine/workflowChange'
+import type { EffectiveSmartFlowsConfig } from '../schemas/config'
+import { UnknownWorkflowError } from '../schemas/presets'
+import type {
+  TaskActivityWire,
+  WorkflowChangePreviewWire
+} from '../schemas/wireTypes'
+import type { WorkflowChoice } from '../schemas/workflowLayers'
 
 export function readLocalServerToken(homeDir = getSmartFlowsHomeDir()): string | null {
   const tokenPath = path.join(homeDir, 'server.token')
@@ -145,4 +153,135 @@ export async function delegateActionToServer<T = any>(params: {
   }
 
   return { delegated: true, data: res.json.result as T }
+}
+
+interface WorkflowServerErrorBody {
+  ok?: boolean
+  error?: string
+  code?: string
+  validNames?: string[]
+}
+
+function throwWorkflowServerError(
+  status: number,
+  body: WorkflowServerErrorBody | null,
+  workflow: WorkflowChoice
+): never {
+  if (status === 400 && body?.code === 'UNKNOWN_WORKFLOW' && Array.isArray(body.validNames)) {
+    throw new UnknownWorkflowError(workflow ?? '', body.validNames)
+  }
+  if (status === 409) {
+    const code =
+      body?.code === 'WORKFLOW_CHANGE_STALE_TOKEN'
+        ? 'WORKFLOW_CHANGE_STALE_TOKEN'
+        : 'WORKFLOW_CHANGE_REFUSED'
+    throw new WorkflowChangeRefusedError(
+      code,
+      body?.error ?? `Workflow change refused (HTTP ${status})`
+    )
+  }
+  throw new Error(body?.error ?? `Server returned HTTP ${status}`)
+}
+
+async function registerRepoOnServer(
+  repoRoot: string,
+  serverUrl: string,
+  homeDir?: string
+): Promise<string | undefined> {
+  const res = await postToServer<{ ok?: boolean; project?: { id?: string } }>({
+    path: '/api/projects',
+    body: { path: repoRoot },
+    serverUrl,
+    homeDir
+  }).catch(() => null)
+  return res && res.kind === 'ok' && typeof res.json?.project?.id === 'string'
+    ? res.json.project.id
+    : undefined
+}
+
+export async function delegateWorkflowPreviewToServer(params: {
+  config: EffectiveSmartFlowsConfig
+  repoRoot: string
+  slug: string
+  workflow: WorkflowChoice
+  homeDir?: string
+}): Promise<{ delegated: true; preview: WorkflowChangePreviewWire } | { delegated: false }> {
+  const token = readLocalServerToken(params.homeDir)
+  if (!token) return { delegated: false }
+  const online = await isLocalServerOnline(params.config)
+  if (!online) return { delegated: false }
+
+  const serverUrl = `http://${params.config.server.host}:${params.config.server.port}`
+  const projectId = await registerRepoOnServer(params.repoRoot, serverUrl, params.homeDir)
+
+  const res = await postToServer<
+    { ok?: boolean; preview?: WorkflowChangePreviewWire } & WorkflowServerErrorBody
+  >({
+    path: `/api/tasks/${encodeURIComponent(params.slug)}/workflow/preview`,
+    body: {
+      repoRoot: params.repoRoot,
+      ...(projectId ? { projectId } : {}),
+      workflow: params.workflow
+    },
+    serverUrl,
+    homeDir: params.homeDir
+  })
+
+  if (res.kind === 'no-token' || res.kind === 'offline') {
+    return { delegated: false }
+  }
+  if (res.kind === 'http-error') {
+    throwWorkflowServerError(res.status, res.json as WorkflowServerErrorBody | null, params.workflow)
+  }
+  if (!res.json || res.json.ok === false || !res.json.preview) {
+    throwWorkflowServerError(res.status, res.json as WorkflowServerErrorBody | null, params.workflow)
+  }
+  return { delegated: true, preview: res.json.preview }
+}
+
+export async function delegateSetWorkflowToServer(params: {
+  config: EffectiveSmartFlowsConfig
+  repoRoot: string
+  slug: string
+  workflow: WorkflowChoice
+  token: string
+  expectedActivity?: string
+  homeDir?: string
+}): Promise<
+  | { delegated: true; state: EvaluatedTaskState; activity?: TaskActivityWire }
+  | { delegated: false }
+> {
+  const token = readLocalServerToken(params.homeDir)
+  if (!token) return { delegated: false }
+  const online = await isLocalServerOnline(params.config)
+  if (!online) return { delegated: false }
+
+  const serverUrl = `http://${params.config.server.host}:${params.config.server.port}`
+  const projectId = await registerRepoOnServer(params.repoRoot, serverUrl, params.homeDir)
+
+  const res = await postToServer<
+    { ok?: boolean; state?: EvaluatedTaskState; activity?: TaskActivityWire } & WorkflowServerErrorBody
+  >({
+    path: `/api/tasks/${encodeURIComponent(params.slug)}/actions/set-workflow`,
+    body: {
+      repoRoot: params.repoRoot,
+      ...(projectId ? { projectId } : {}),
+      workflow: params.workflow,
+      token: params.token,
+      ...(params.expectedActivity !== undefined ? { expectedActivity: params.expectedActivity } : {})
+    },
+    serverUrl,
+    homeDir: params.homeDir
+  })
+
+  if (res.kind === 'no-token' || res.kind === 'offline') {
+    return { delegated: false }
+  }
+  if (res.kind === 'http-error') {
+    throwWorkflowServerError(res.status, res.json as WorkflowServerErrorBody | null, params.workflow)
+  }
+  if (!res.json || res.json.ok === false || !res.json.state) {
+    throwWorkflowServerError(res.status, res.json as WorkflowServerErrorBody | null, params.workflow)
+  }
+  return { delegated: true, state: res.json.state, activity: res.json.activity }
 }

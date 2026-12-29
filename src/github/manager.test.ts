@@ -331,6 +331,98 @@ describe('GithubPollerManager', () => {
     expect(store).toBeDefined()
     expect(store!.read().version).toBe(1)
   })
+
+  it('wires onClearAlert for IntakeWorker so a workflow alert clears once the workflow is restored', async () => {
+    const projectId = computeRepoId(primary)
+    const fake = new FakeGhTransport({ login: 'alice', defaultBranch: 'main' })
+    const engine = new SmartFlowsEngine({ repoRoot: primary, homeDir, registry: makeRegistry() })
+
+    // Configure an unavailable workflow (missing agent) mapped to a label
+    fs.writeFileSync(
+      path.join(primary, 'smartflows.json'),
+      JSON.stringify({
+        version: 1,
+        preset: 'plan-standard',
+        workflows: {
+          broken: {
+            extends: 'plan-standard',
+            planning: { proposals: { agents: ['missing-agent'], blind: true } }
+          }
+        },
+        github: {
+          enabled: true,
+          repo: 'acme/app',
+          allowedActors: ['alice'],
+          pollerHosts: ['other-box'],
+          workflowLabels: { 'workflow:broken': 'broken' }
+        }
+      }),
+      'utf-8'
+    )
+
+    const mgr = new GithubPollerManager({
+      homeDir,
+      getEngineForProject: () => ({ projectId, engine }),
+      listProjects: () => [{ id: projectId, path: primary }],
+      transportFactory: () => fake,
+      hostname: 'my-laptop',
+      workbenchDefaultBaseUrl: () => 'http://127.0.0.1:4317'
+    })
+    await mgr.reconcileProject(projectId)
+
+    fake.addIssue('acme/app', { number: 90, title: 'Alert clear test', author: 'alice' })
+    fake.addLabelEvent('acme/app', { id: 9001, issueNumber: 90, label: 'workflow:broken', actor: 'alice' })
+    const comment = fake.addComment('acme/app', {
+      id: 9002,
+      issueNumber: 90,
+      actor: 'alice',
+      body: '/smartflows plan'
+    })
+
+    const res = await mgr.submitTrigger(projectId, { issueNumber: 90, commentId: comment.id })
+    expect(res.httpStatus).toBe(202)
+    await mgr.waitForProjectIdle(projectId)
+
+    expect(
+      mgr.getAutomationAlerts(projectId).some((a) => a.id === `github-workflow-${projectId}-90`)
+    ).toBe(true)
+
+    // Restore the workflow in smartflows.json and re-trigger drain via reconcile/broadcast
+    fs.writeFileSync(
+      path.join(primary, 'smartflows.json'),
+      JSON.stringify({
+        version: 1,
+        preset: 'plan-standard',
+        workflows: {
+          broken: { extends: 'plan-standard' }
+        },
+        github: {
+          enabled: true,
+          repo: 'acme/app',
+          allowedActors: ['alice'],
+          pollerHosts: ['other-box'],
+          workflowLabels: { 'workflow:broken': 'broken' }
+        }
+      }),
+      'utf-8'
+    )
+
+    mgr.onBroadcast({
+      type: 'agent-run-finished',
+      projectId,
+      taskSlug: 'unrelated',
+      agentRunId: 'r1',
+      agentId: 'claude-opus',
+      ok: true,
+      durationMs: 1
+    })
+    await mgr.waitForProjectIdle(projectId)
+
+    expect(
+      mgr.getAutomationAlerts(projectId).some((a) => a.id === `github-workflow-${projectId}-90`)
+    ).toBe(false)
+    await mgr.stopAll()
+  })
 })
 
 describe('GithubPollerManager and implementation', () => {

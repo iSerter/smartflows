@@ -13,6 +13,53 @@
       "enum": ["plan-standard", "plan-deep", "full-factory", "quick-build"],
       "default": "plan-standard"
     },
+    "defaultWorkflow": {
+      "type": "string",
+      "minLength": 1
+    },
+    "workflows": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+        "not": {
+          "enum": ["plan-standard", "plan-deep", "full-factory", "quick-build", "constructor", "prototype"]
+        }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["extends"],
+        "properties": {
+          "extends": {
+            "type": "string",
+            "enum": ["plan-standard", "plan-deep", "full-factory", "quick-build"]
+          },
+          "description": { "type": "string" },
+          "agents": { "$ref": "#/properties/agents" },
+          "fallbacks": { "$ref": "#/properties/fallbacks" },
+          "planning": { "$ref": "#/properties/planning" },
+          "implementation": {
+            "type": "object",
+            "properties": {
+              "enabled": { "type": "boolean" },
+              "builder": { "$ref": "#/properties/implementation/properties/builder" },
+              "checks": { "$ref": "#/properties/implementation/properties/checks" },
+              "codeReviewPasses": { "$ref": "#/properties/implementation/properties/codeReviewPasses" },
+              "integrationReviewPasses": { "$ref": "#/properties/implementation/properties/integrationReviewPasses" },
+              "integration": {
+                "type": "object",
+                "required": ["reviewWaves"],
+                "properties": {
+                  "reviewWaves": { "type": "string", "enum": ["every", "final"] }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    },
     "agents": {
       "type": "object",
       "additionalProperties": {
@@ -290,6 +337,17 @@
           "type": ["string", "null"],
           "enum": ["plan-standard", "plan-deep", "full-factory", "quick-build", null],
           "default": null
+        },
+        "workflow": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        },
+        "workflowLabels": {
+          "type": "object",
+          "propertyNames": { "minLength": 1 },
+          "additionalProperties": { "type": "string", "minLength": 1 },
+          "default": {}
         }
       },
       "if": {

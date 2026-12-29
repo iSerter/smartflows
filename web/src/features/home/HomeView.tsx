@@ -26,9 +26,12 @@ import {
 import {
   deriveNextAction,
   getBadgePresentation,
+  hasActiveWorkflowIssue,
   isRunningBadge,
+  needsAttention,
   originPill
 } from '../../model/taskPresentation'
+import { taskWorkflowDisplayName } from '../../model/workflowModel'
 import { LoadNotice, RefreshNotice } from '../../app/LoadNotice'
 import { EscalationBanner } from '../workbench/EscalationBanner'
 import {
@@ -56,6 +59,7 @@ export function HomeView({
   onOpenNewTask,
   onStartPlanning,
   onOpenRuns,
+  onOpenWorkflowSettings,
   onResolveTask,
   isBusy
 }: {
@@ -74,12 +78,13 @@ export function HomeView({
   onOpenNewTask: () => void
   onStartPlanning: (task: TaskSummaryItem) => void
   onOpenRuns: () => void
+  onOpenWorkflowSettings?: () => void
   onResolveTask: (task: TaskSummaryItem, action: 'complete' | 'cancel' | 'reopen') => void
   /** True while an action of this task is on its way. */
   isBusy: (slug: string) => boolean
 }) {
   const tasks = loadedTasks ?? []
-  const attentionTasks = tasks.filter((t) => getBadgePresentation(t.state.badge).needsHumanAttention)
+  const attentionTasks = tasks.filter((t) => needsAttention(t.state))
   const sortedAlerts = sortAlerts(alerts ?? [])
 
   const copyRemediation = (cmd: string) => {
@@ -129,6 +134,8 @@ export function HomeView({
       onOpenRuns()
     } else if (next.action === 'start-planning') {
       onStartPlanning(item)
+    } else if (next.action === 'restore-workflow' && onOpenWorkflowSettings) {
+      onOpenWorkflowSettings()
     } else {
       onOpenTask(item.slug)
     }
@@ -362,6 +369,7 @@ export function HomeView({
               <div className="grid gap-4 md:grid-cols-2">
                 {attentionTasks.map((item) => {
                   const pres = getBadgePresentation(item.state.badge)
+                  const missingWorkflow = hasActiveWorkflowIssue(item.state)
                   const next = deriveNextAction(item.state, item.manifest, item.activity)
                   return (
                     <div
@@ -380,7 +388,11 @@ export function HomeView({
                             </button>
                             {renderOriginPills(item)}
                           </div>
-                          <StatusPill label={pres.label} tone={pres.tone} />
+                          {missingWorkflow ? (
+                            <StatusPill label="Missing workflow" tone="danger" />
+                          ) : (
+                            <StatusPill label={pres.label} tone={pres.tone} />
+                          )}
                         </div>
                         <p className="text-sm text-fg-secondary leading-relaxed">
                           {next.reason}
@@ -420,6 +432,7 @@ export function HomeView({
             <div className="overflow-hidden rounded-2xl border border-hairline bg-surface shadow-sf-sm divide-y divide-hairline">
               {tasks.map((item) => {
                 const pres = getBadgePresentation(item.state.badge)
+                const missingWorkflow = hasActiveWorkflowIssue(item.state)
                 const next = deriveNextAction(item.state, item.manifest, item.activity)
                 return (
                   <div
@@ -440,13 +453,17 @@ export function HomeView({
                           tone={pres.tone}
                           pulse={isRunningBadge(item.state.badge)}
                         />
+                        {missingWorkflow && (
+                          <StatusPill label="Missing workflow" tone="danger" />
+                        )}
                         {renderOriginPills(item)}
                         {item.state.hasStaleArtifacts && (
                           <StatusPill label="Brief changed" tone="attention" />
                         )}
                       </div>
                       <div className="text-[13px] text-fg-muted">
-                        {item.manifest.preset} · {item.state.activeProposalCount} plans ·{' '}
+                        {taskWorkflowDisplayName(item.workflow, item.manifest.preset)} ·{' '}
+                        {item.state.activeProposalCount} plans ·{' '}
                         {item.state.proposalReviewCount} reviews
                         {item.state.masterPlanState.exists
                           ? ` · Master v${item.manifest.masterPlan?.revision ?? 1}`
@@ -458,7 +475,7 @@ export function HomeView({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      {item.state.badge === 'NEW' && (
+                      {item.state.badge === 'NEW' && !missingWorkflow && (
                         <Button
                           variant="secondary"
                           size="sm"

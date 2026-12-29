@@ -28,6 +28,7 @@ describe('activity token', () => {
     ['a conflict', { conflict: { target: 'x' } }],
     ['the answers', { clarifications: { sha256: 'a' } }],
     ['the task graph', { taskGraph: { sha256: 'a' } }],
+    ['the workflow', { workflow: 'plan-deep' }],
     ['a running command', {}, { inFlightRuns: [{ runId: 'r' }] }]
   ])('changes with %s', (_, manifest, state) => {
     const { token } = setup()
@@ -73,6 +74,25 @@ describe('TaskOperations', () => {
     ops.track(again).end()
     first.end()
     ops.start(again)
+  })
+
+  it('refuses set-workflow while any operation is active, and refuses other actions during set-workflow', () => {
+    const { ops } = setup()
+    const op = ops.start({ ...task, action: 'propose', status: view() })
+    expect(() => ops.start({ ...task, action: 'set-workflow', status: view() })).toThrow(
+      expect.objectContaining({ code: 'ALREADY_RUNNING' })
+    )
+    op.end()
+
+    const change = ops.start({ ...task, action: 'set-workflow', status: view() })
+    expect(() => ops.start({ ...task, action: 'set-workflow', status: view() })).toThrow(
+      expect.objectContaining({ code: 'ALREADY_RUNNING' })
+    )
+    expect(() => ops.start({ ...task, action: 'propose', status: view() })).toThrow(
+      expect.objectContaining({ code: 'ALREADY_RUNNING' })
+    )
+    change.end()
+    ops.start({ ...task, action: 'set-workflow', status: view() }).end()
   })
 
   it('announces the start and one end', () => {

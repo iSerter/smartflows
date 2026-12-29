@@ -7,14 +7,17 @@ import type { CliAgentRegistry } from '@iserter/cli-agents'
 import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
+import { isClarifyAnsweredForCurrentBrief } from '../engine/clarifyGate'
 import {
   loadProjectConfig,
   previewBatchCost,
   saveProjectConfig
 } from '../engine/configLoader'
+import { choiceFromLegacyPreset, type WorkflowChoice } from '../schemas/workflowLayers'
 import type { GitExecSync } from '../engine/gitPolicy'
 import type { HeadlessProbeResult } from '../engine/headless'
 import { reapStaleInFlightRuns } from '../engine/locks'
+import { needsSandboxCleanup } from '../engine/sandboxCleanup'
 import { pruneOrphanedSnapshots } from '../engine/snapshots'
 import {
   indexPath as getWorktreeIndexPath,
@@ -44,8 +47,9 @@ import {
   ProposalReviewArtifactSchema,
   TaskGraphArtifactSchema
 } from '../schemas/artifacts'
-import type { PresetName } from '../schemas/config'
-import { BUILTIN_PRESETS, resolveEffectiveConfig } from '../schemas/presets'
+import type { EffectiveSmartFlowsConfig, RawSmartFlowsConfig } from '../schemas/config'
+import { BUILTIN_PRESETS, resolveWorkflow } from '../schemas/presets'
+import { describeWorkflows } from '../schemas/workflowCatalog'
 import {
   errorResponse,
   errorText,
@@ -122,6 +126,44 @@ const ClarifyBodySchema = z.object({
   continuePlan: z.boolean().optional(),
   expectedActivity: z.string().optional()
 })
+const CreateTaskBodySchema = z
+  .object({
+    projectId: z.string().optional(),
+    slug: z.string().min(1),
+    briefContent: z.string().optional(),
+    workflow: z.string().min(1).nullable().optional(),
+    preset: z.string().min(1).nullable().optional()
+  })
+  .strict()
+const WorkflowPreviewBodySchema = z
+  .object({
+    projectId: z.string().optional(),
+    repoRoot: z.string().optional(),
+    workflow: z.string().min(1).nullable()
+  })
+  .strict()
+const SetWorkflowBodySchema = z
+  .object({
+    projectId: z.string().optional(),
+    repoRoot: z.string().optional(),
+    workflow: z.string().min(1).nullable(),
+    token: z.string().min(1),
+    expectedActivity: z.string().optional()
+  })
+  .strict()
+
+function resolveWorkflowChoice(
+  raw: RawSmartFlowsConfig,
+  input: { workflow?: string | null; preset?: string | null }
+): WorkflowChoice {
+  const { workflow, preset } = input
+  if (workflow !== undefined && preset !== undefined && workflow !== preset) {
+    throw new RequestError('Cannot specify both `workflow` and `preset` with different values.', 400)
+  }
+  if (workflow !== undefined) return workflow
+  if (preset !== undefined) return choiceFromLegacyPreset(raw, preset)
+  return null
+}
 
 export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
   const host = opts.host ?? '127.0.0.1'
@@ -324,7 +366,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
     for (const eng of [...startedEngines]) {
       if (shutdownAbort.signal.aborted) return
       try {
-        if (!eng.getConfig().implementation.enabled) continue
+        if (!needsSandboxCleanup(eng)) continue
         const { failures } = await eng.reapSandboxes()
         for (const { driverId, error } of failures) {
           console.error(`Old ${driverId} sandboxes could not be removed: ${error.message}`)
@@ -466,7 +508,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         configPath: loaded.configPath,
         existsOnDisk: loaded.existsOnDisk,
         raw: loaded.raw,
-        effective: loaded.effective
+        effective: loaded.effective,
+        workflows: describeWorkflows(loaded.raw)
       })
     } catch (err) {
       return errorResponse(c, err, 400)
@@ -490,7 +533,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         ok: true,
         configPath: saved.configPath,
         raw: reloaded.raw,
-        effective: saved.effective
+        effective: saved.effective,
+        workflows: describeWorkflows(reloaded.raw)
       })
     } catch (err) {
       return errorResponse(c, err, 400)
@@ -503,9 +547,10 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       const { engine, projectId } = getEngineForProject(c.req.query('projectId'))
       watcher?.noteRead(projectId, engine.repoRoot)
       const { statuses, unreadable } = await engine.listTaskStatuses()
-      const tasks = statuses.map(({ slug, manifest, state, origin }) => ({
+      const tasks = statuses.map(({ slug, manifest, state, workflow, origin }) => ({
         slug,
         manifest,
+        workflow,
         ...operations.decorate({ projectId, slug }, { manifest, state }),
         ...(origin ? { origin } : {})
       }))
@@ -517,16 +562,12 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
 
   app.post('/api/tasks', async (c) => {
     try {
-      const body = (await readJsonBody(c)) as {
-        projectId?: string
-        slug: string
-        preset?: PresetName
-        briefContent?: string
-      }
+      const body = parseRequest(CreateTaskBodySchema, await readJsonBody(c))
       const { engine, projectId } = getEngineForProject(body.projectId)
+      const workflow = resolveWorkflowChoice(loadProjectConfig(engine.configRoot).raw, body)
       const created = await engine.createTask({
         slug: body.slug,
-        preset: body.preset,
+        workflow,
         briefContent: body.briefContent
       })
       broadcast(projectId, { type: 'project-updated' })
@@ -536,6 +577,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         ok: true,
         slug,
         manifest: created.manifest,
+        workflow: status.workflow,
         ...operations.decorate({ projectId, slug }, status)
       })
     } catch (err) {
@@ -548,7 +590,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       const slug = c.req.param('slug')
       const { engine, projectId } = getEngineForProject(c.req.query('projectId'))
       watcher?.noteRead(projectId, engine.repoRoot)
-      const { manifest, state, taskDir, config, origin } = await engine.getTaskStatus(slug)
+      const { manifest, state, taskDir, config, workflow, origin } = await engine.getTaskStatus(slug)
 
       const readTextOpt = (rel?: string): string | null => {
         if (!rel) return null
@@ -615,6 +657,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         projectId,
         config,
         manifest,
+        workflow,
         ...operations.decorate({ projectId, slug }, { manifest, state }),
         ...(origin ? { origin } : {}),
         documents: {
@@ -731,17 +774,31 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
 
   app.post('/api/tasks/:slug/preview', async (c) => {
     try {
+      const slug = c.req.param('slug')
       const body = parseRequest(PreviewRequestSchema, await readJsonBody(c))
       const { engine } = getEngineForProject(body.projectId)
-      const config = body.preset
-        ? resolveEffectiveConfig({ ...loadProjectConfig(engine.repoRoot).raw, preset: body.preset })
-        : engine.getConfig()
+      const hasWorkflowOverride = body.workflow !== undefined || body.preset !== undefined
+      let config: EffectiveSmartFlowsConfig
+      let skipClarify = false
+      if (hasWorkflowOverride) {
+        const loaded = loadProjectConfig(engine.configRoot)
+        const choice = resolveWorkflowChoice(loaded.raw, body)
+        config = resolveWorkflow(loaded.raw, choice).config
+      } else if (slug === '_new') {
+        config = engine.getProjectConfig()
+      } else {
+        config = (await engine.requireTaskConfig(slug)).config
+        if (body.action === 'plan') {
+          const status = await engine.getTaskStatus(slug)
+          skipClarify = isClarifyAnsweredForCurrentBrief(status.taskDir, status.manifest)
+        }
+      }
       const { action } = body
       const implementation =
         action === 'implement' || action === 'check'
           ? await loadImplementationPreview({
               engine,
-              slug: c.req.param('slug'),
+              slug,
               action,
               config,
               options: {
@@ -752,6 +809,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
               }
             })
           : {}
+      const detections = await engine.registry.detectAll()
       const preview = previewBatchCost({
         ...implementation,
         action,
@@ -759,7 +817,9 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
         agents: body.agents,
         reviewsPerPlan: body.reviewsPerPlan,
         autoReview: body.autoReview,
-        skipInitialSynthesis: body.skipInitialSynthesis
+        skipInitialSynthesis: body.skipInitialSynthesis,
+        skipClarify,
+        detections
       })
       const { graph, landedSubtaskIds, wave, subtaskId } = implementation
       if (action === 'implement' && graph && landedSubtaskIds) {
@@ -769,9 +829,53 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       }
       const localConsent =
         action === 'implement' && config.implementation.enabled
-          ? engine.getMissingLocalConsent(c.req.param('slug'), body.sandbox)
+          ? engine.getMissingLocalConsent(slug, body.sandbox)
           : null
       return c.json({ ok: true, preview: { ...preview, ...(localConsent ? { localConsent } : {}) } })
+    } catch (err) {
+      return errorResponse(c, err, 400)
+    }
+  })
+
+  app.post('/api/tasks/:slug/workflow/preview', async (c) => {
+    try {
+      const slug = c.req.param('slug')
+      const body = parseRequest(WorkflowPreviewBodySchema, await readJsonBody(c))
+      const { engine } = getEngineForProject(body.projectId, body.repoRoot)
+      const preview = await engine.previewTaskWorkflow(slug, body.workflow)
+      return c.json({ ok: true, preview })
+    } catch (err) {
+      return errorResponse(c, err, 400)
+    }
+  })
+
+  app.post('/api/tasks/:slug/actions/set-workflow', async (c) => {
+    try {
+      const slug = c.req.param('slug')
+      const body = parseRequest(SetWorkflowBodySchema, await readJsonBody(c))
+      const { engine, projectId } = getEngineForProject(body.projectId, body.repoRoot)
+      const status = await engine.getTaskStatus(slug)
+      const operation = operations.start({
+        projectId,
+        slug,
+        action: 'set-workflow',
+        expectedActivity: body.expectedActivity,
+        status
+      })
+      try {
+        await engine.setTaskWorkflow({
+          slug,
+          workflow: body.workflow,
+          token: body.token
+        })
+      } finally {
+        operation.end()
+      }
+      const updated = await engine.getTaskStatus(slug)
+      return c.json({
+        ok: true,
+        ...operations.decorate({ projectId, slug }, updated)
+      })
     } catch (err) {
       return errorResponse(c, err, 400)
     }

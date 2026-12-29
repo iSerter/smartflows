@@ -11,7 +11,7 @@ beforeEach(async () => {
   await h.createTask(h.alpha, '01-first')
   page = await h.signIn()
   await ui.main(page).getByRole('button', { name: 'New task' }).click()
-  await ui.dialog(page).getByLabel('Workflow preset').selectOption('plan-deep')
+  await ui.dialog(page).getByLabel('Workflow', { exact: true }).selectOption('plan-deep')
   await ui.dialog(page).getByLabel('Task slug').fill('02-mine')
 })
 afterEach(() => h.stop())
@@ -23,7 +23,7 @@ it('keeps the chosen preset while another task changes', async () => {
   await page.waitForLoadState('networkidle').catch(() => {})
   const dialog = ui.dialog(page)
   expect(await dialog.getByLabel('Task slug').inputValue()).toBe('02-mine')
-  expect(await dialog.getByLabel('Workflow preset').inputValue()).toBe('plan-deep')
+  expect(await dialog.getByLabel('Workflow', { exact: true }).inputValue()).toBe('plan-deep')
 })
 
 it('does not create the task again when only the start of planning failed', async () => {
@@ -39,6 +39,8 @@ it('does not create the task again when only the start of planning failed', asyn
   await dialog.getByRole('button', { name: 'Start planning', exact: true }).click()
   await expectGone(dialog)
   expect(page.url()).toContain('/t/02-mine')
+  // A task that names plan-deep does not get the project's Clarify override.
+  await h.agents.waiting('clarify', 1)
   await expectVisible(ui.button(page, 'Watch live'))
   expect(h.net.countAnswers(/ POST \/api\/tasks$/)).toBe(1)
 })

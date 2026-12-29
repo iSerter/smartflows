@@ -17,7 +17,7 @@ import {
   type RoutePatch
 } from '../lib/router'
 import { useTheme } from '../lib/theme'
-import { getBadgePresentation } from '../model/taskPresentation'
+import { needsAttention } from '../model/taskPresentation'
 import { useTaskAction } from '../state/actions'
 import { useProjectData } from '../state/projectData'
 import { projectsQuery, queryClient, useLoadingBar } from '../state/queries'
@@ -147,9 +147,7 @@ export function AppShell() {
     ? projectData.tasks?.find((t) => t.slug === openTaskSlug)
     : undefined
 
-  const attentionCount = (projectData.tasks ?? []).filter(
-    (t) => getBadgePresentation(t.state.badge).needsHumanAttention
-  ).length
+  const attentionCount = (projectData.tasks ?? []).filter((t) => needsAttention(t.state)).length
 
   const routeKind = parsedRoute?.kind ?? 'home'
   const runsDockOpen =
@@ -363,6 +361,13 @@ export function AppShell() {
                         onOpenNewTask={() => setNewTaskOpen(true)}
                         onStartPlanning={handleStartPlanning}
                         onOpenRuns={handleOpenRunsDock}
+                        onOpenWorkflowSettings={() =>
+                          safeNavigate({
+                            kind: 'settings',
+                            projectId: activeProjectId,
+                            tab: 'workflows'
+                          })
+                        }
                         onResolveTask={handleResolveTask}
                         isBusy={(slug) => isBusy(activeProjectId, slug)}
                       />
@@ -373,6 +378,7 @@ export function AppShell() {
                         key={`${parsedRoute.projectId}::${parsedRoute.slug}`}
                         route={parsedRoute}
                         detail={taskDetail.detail}
+                        workflows={projectData.workflows}
                         error={taskDetail.error}
                         notFound={taskDetail.notFound}
                         compactViewport={compactViewport}
@@ -468,6 +474,7 @@ export function AppShell() {
                 onOpenChange={setNewTaskOpen}
                 projectId={activeProjectId}
                 config={projectData.config}
+                workflows={projectData.workflows}
                 onCreated={(slug, launched) => {
                   void liveSync.refetchTask(activeProjectId, slug)
                   // This function is the one from the click, so the user may have moved on.

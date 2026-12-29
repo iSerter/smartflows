@@ -1,49 +1,42 @@
-import { Sparkles } from 'lucide-react'
-import React, { useRef, useState } from 'react'
-import { createTaskApi } from '../../api'
-import { useForm } from '../../model/formDefaults'
+import { Info, Sparkles } from 'lucide-react'
+import React, { useMemo, useRef, useState } from 'react'
+import { createTaskApi, type WorkflowCatalogEntryWire } from '../../api'
+import {
+  buildCreateTaskRequest,
+  buildStartPlanPayload,
+  buildWorkflowSelectOptions,
+  decodeWorkflowChoice,
+  defaultSelectedWorkflowValue,
+  findWorkflowEntry,
+  formatWorkflowSummary,
+  namedDefaultDiffersFromProject
+} from '../../model/workflowModel'
 import { useTaskAction } from '../../state/actions'
 import { queryClient, tasksQuery } from '../../state/queries'
 import { Button, Sheet, pushToast } from '../../ui'
-import { AgentPicker } from '../workbench/sheets/AgentPicker'
 import { BatchPreviewBox, useActionPreview } from '../workbench/sheets/BatchPreviewBox'
 
-type Preset = 'plan-standard' | 'plan-deep'
-
-interface PlanForm {
-  preset: Preset
-  agents: string[]
-}
-
-function formDefaults(config: any): PlanForm {
-  return {
-    preset: config?.preset === 'plan-deep' ? 'plan-deep' : 'plan-standard',
-    agents: config?.planning?.proposals?.agents ?? ['claude-opus', 'agy-gemini']
-  }
-}
+const DEFAULT_BRIEF =
+  '# Problem & Goal\n\nDescribe what we are building, key constraints, and acceptance criteria.\n'
 
 export function NewTaskSheet({
   open,
   onOpenChange,
   projectId,
   config,
+  workflows,
   onCreated
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   projectId: string
   config: any
+  workflows: WorkflowCatalogEntryWire[]
   onCreated: (slug: string, launched: boolean) => void
 }) {
-  const configuredAgents: Record<string, any> = config?.agents ?? {}
-  const allAgentIds = Object.keys(configuredAgents)
-
   const [slug, setSlug] = useState('')
-  const [briefContent, setBriefContent] = useState(
-    '# Problem & Goal\n\nDescribe what we are building, key constraints, and acceptance criteria.\n'
-  )
-  const [form, change] = useForm(open, config ? formDefaults(config) : null, formDefaults(null))
-  const { preset, agents } = form
+  const [briefContent, setBriefContent] = useState(DEFAULT_BRIEF)
+  const [selectedValue, setSelectedValue] = useState(defaultSelectedWorkflowValue)
   /** Set when the task exists but planning did not start, so that a retry does not create it again. */
   const [created, setCreated] = useState<{ slug: string; token: string } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -51,31 +44,38 @@ export function NewTaskSheet({
   const workingRef = useRef(false)
   const { run } = useTaskAction()
 
-  // Decides about the confirmation until the server's preview arrives.
-  const planners = Math.max(1, agents.length)
-  const configuredReviews = config?.planning?.crossReview?.reviewsPerProposal
-  const reviewsEach =
-    preset === 'plan-deep'
-      ? Math.max(1, planners - 1)
-      : typeof configuredReviews === 'number'
-        ? configuredReviews
-        : 1
-  const reviewsPerPlan = preset === 'plan-deep' ? ('all-peers' as const) : 1
+  const options = useMemo(() => buildWorkflowSelectOptions(workflows), [workflows])
+  const defaultOptions = useMemo(() => options.filter((o) => o.group === 'default'), [options])
+  const projectOptions = useMemo(() => options.filter((o) => o.group === 'workflows'), [options])
+  const presetOptions = useMemo(() => options.filter((o) => o.group === 'presets'), [options])
+
+  const selectedEntry = useMemo(
+    () => findWorkflowEntry(workflows, selectedValue),
+    [workflows, selectedValue]
+  )
+  const selectedChoice = decodeWorkflowChoice(selectedValue)
+  const selectedAvailable = selectedEntry ? selectedEntry.available : true
+  const differsFromDefault = useMemo(
+    () => namedDefaultDiffersFromProject(workflows, selectedEntry),
+    [workflows, selectedEntry]
+  )
+  const formattedSummary = useMemo(
+    () => (selectedEntry?.summary ? formatWorkflowSummary(selectedEntry.summary) : null),
+    [selectedEntry]
+  )
+
   const preview = useActionPreview({
-    enabled: open && agents.length > 0,
+    enabled: open && selectedAvailable,
     projectId,
     slug: slug.trim(),
     action: 'plan',
-    preset,
-    agents,
-    reviewsPerPlan,
-    clientEstimateRuns:
-      (config?.planning?.clarify?.enabled ? 1 : 0) + planners + planners * reviewsEach,
+    workflow: selectedChoice,
     confirmThreshold: config?.safety?.confirmBatchAboveRuns ?? 10
   })
 
   const finish = (taskSlug: string, launched: boolean) => {
     setSlug('')
+    setSelectedValue(defaultSelectedWorkflowValue())
     setCreated(null)
     onOpenChange(false)
     onCreated(taskSlug, launched)
@@ -87,6 +87,7 @@ export function NewTaskSheet({
       // The name belongs to a task now.
       if (created) setSlug('')
       setCreated(null)
+      setSelectedValue(defaultSelectedWorkflowValue())
     }
     onOpenChange(next)
   }
@@ -96,13 +97,16 @@ export function NewTaskSheet({
       projectId,
       slug: task.slug,
       action: 'plan',
-      payload: { agents, reviewsPerPlan },
+      payload: buildStartPlanPayload(),
       token: task.token,
       failure: 'Could not start planning',
       onAccepted: () => {
         pushToast({
           title: 'Planning batch started',
-          description: `Streaming ${preview.totalRuns} planned run(s) for ${task.slug}.`,
+          description:
+            preview.totalRuns !== null
+              ? `Streaming ${preview.totalRuns} planned run(s) for ${task.slug}.`
+              : `Streaming agents for ${task.slug}.`,
           tone: 'info'
         })
         finish(task.slug, true)
@@ -122,13 +126,26 @@ export function NewTaskSheet({
       setError('Enter a task slug (for example, 03-auth-refactor).')
       return
     }
+    if (!selectedAvailable) {
+      setError(
+        selectedEntry?.unavailableReason ?? 'The selected workflow is currently unavailable.'
+      )
+      return
+    }
     workingRef.current = true
     setBusy(true)
     setError(null)
     try {
       let task = created
       if (!task) {
-        const res = await createTaskApi({ projectId, slug: slug.trim(), preset, briefContent })
+        const res = await createTaskApi(
+          buildCreateTaskRequest({
+            projectId,
+            slug,
+            selectedValue,
+            briefContent
+          })
+        )
         task = { slug: res.slug, token: res.activity.token }
         setCreated(task)
       }
@@ -164,14 +181,14 @@ export function NewTaskSheet({
           </Button>
           <Button
             variant="secondary"
-            disabled={busy}
+            disabled={busy || (!created && !selectedAvailable)}
             onClick={() => void handleSubmit(false)}
           >
             {created && !busy ? 'Open the task' : 'Create brief only'}
           </Button>
           <Button
             variant="primary"
-            disabled={busy || agents.length === 0 || preview.needsConfirmation}
+            disabled={busy || (!created && !selectedAvailable) || preview.needsConfirmation}
             onClick={() => void handleSubmit(true)}
           >
             <Sparkles className="h-3.5 w-3.5" />
@@ -214,38 +231,104 @@ export function NewTaskSheet({
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="new-task-preset" className="block text-sm font-medium text-fg">
-              Workflow preset
+            <label htmlFor="new-task-workflow" className="block text-sm font-medium text-fg">
+              Workflow
             </label>
             <select
-              id="new-task-preset"
-              value={preset}
+              id="new-task-workflow"
+              value={selectedValue}
               disabled={created !== null}
-              onChange={(e) => {
-                const next = e.target.value as Preset
-                const deep = next === 'plan-deep' && allAgentIds.length >= 3
-                change({
-                  preset: next,
-                  agents: deep ? allAgentIds.slice(0, 3) : formDefaults(config).agents
-                })
-              }}
+              onChange={(e) => setSelectedValue(e.target.value)}
               className="h-10 w-full rounded-xl border border-hairline bg-canvas px-3.5 text-sm text-fg focus:border-accent focus:outline-none"
             >
-              <option value="plan-standard">plan-standard (2 planners, 1 review each)</option>
-              <option value="plan-deep">plan-deep (3+ planners, all-peers, security pass)</option>
+              {defaultOptions.length === 0 && (
+                <option value="">Project default</option>
+              )}
+              {defaultOptions.map((opt) => (
+                <option key={`default:${opt.value}`} value={opt.value} disabled={opt.disabled}>
+                  {opt.label}
+                </option>
+              ))}
+              {projectOptions.length > 0 && (
+                <optgroup label="Project workflows">
+                  {projectOptions.map((opt) => (
+                    <option key={`wf:${opt.value}`} value={opt.value} disabled={opt.disabled}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {presetOptions.length > 0 && (
+                <optgroup label="Built-in presets">
+                  {presetOptions.map((opt) => (
+                    <option key={`preset:${opt.value}`} value={opt.value} disabled={opt.disabled}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </div>
         </div>
 
-        <div className="space-y-2">
-          <div className="text-sm font-medium text-fg">Blind planning agents</div>
-          <AgentPicker
-            agents={configuredAgents}
-            selected={agents}
-            onChange={(next) => change({ agents: next })}
-            describe={(agent) => `${agent.provider}:${agent.model}`}
-          />
-        </div>
+        {/* Read-only workflow summary from the catalog */}
+        {selectedEntry && (
+          <div className="rounded-xl border border-hairline bg-surface-subtle/40 p-3.5 text-xs space-y-2">
+            {selectedEntry.description && (
+              <p className="text-fg-secondary">{selectedEntry.description}</p>
+            )}
+
+            {!selectedEntry.available && (
+              <p className="text-danger-fg">
+                Unavailable: {selectedEntry.unavailableReason ?? 'Cannot resolve this workflow.'}
+              </p>
+            )}
+
+            {differsFromDefault && (
+              <div className="flex items-start gap-2 rounded-lg border border-info-border/40 bg-info-bg/50 px-2.5 py-2 text-info-fg">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Naming &ldquo;{selectedEntry.name}&rdquo; ignores top-level project process
+                  overrides and differs from &ldquo;Project default ({selectedEntry.name})&rdquo;.
+                </span>
+              </div>
+            )}
+
+            {formattedSummary && (
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] sm:grid-cols-3">
+                <div>
+                  <dt className="text-fg-muted">Clarify</dt>
+                  <dd className="font-medium text-fg">{formattedSummary.clarify}</dd>
+                </div>
+                <div>
+                  <dt className="text-fg-muted">Planners</dt>
+                  <dd className="font-medium text-fg">{formattedSummary.planners}</dd>
+                </div>
+                <div>
+                  <dt className="text-fg-muted">Cross-reviews</dt>
+                  <dd className="font-medium text-fg">{formattedSummary.reviewsPerProposal}</dd>
+                </div>
+                <div>
+                  <dt className="text-fg-muted">Master passes</dt>
+                  <dd className="font-medium text-fg">{formattedSummary.masterReviewPasses}</dd>
+                </div>
+                <div>
+                  <dt className="text-fg-muted">Builds</dt>
+                  <dd className="font-medium text-fg">{formattedSummary.builds}</dd>
+                </div>
+                {formattedSummary.codeReviewPasses !== null && (
+                  <div>
+                    <dt className="text-fg-muted">Build passes</dt>
+                    <dd className="font-medium text-fg">
+                      Code: {formattedSummary.codeReviewPasses} · Integration:{' '}
+                      {formattedSummary.integrationReviewPasses}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+            )}
+          </div>
+        )}
 
         <div className="space-y-1.5">
           <label htmlFor="new-task-brief" className="block text-sm font-medium text-fg">

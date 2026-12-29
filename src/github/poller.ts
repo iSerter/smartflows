@@ -1,5 +1,6 @@
 import type { GithubConfig } from '../schemas/config'
 import type { DoctorAlert } from '../schemas/wireTypes'
+import { normalizeNextLinkPath } from './ghTransport'
 import { recordBatch, type GithubStateStore } from './state'
 import {
   candidatesFromComments,
@@ -44,15 +45,6 @@ export interface ProjectPollerOptions {
   clearTimeoutImpl?: (timer: ReturnType<typeof setTimeout>) => void
   /** Test-only hook invoked right before the atomic batch write. */
   beforeCommit?: () => void
-}
-
-function normalizeNextLinkPath(nextUrl: string): string {
-  try {
-    const u = new URL(nextUrl, 'https://api.github.com')
-    return `${u.pathname}${u.search}`
-  } catch {
-    return nextUrl
-  }
 }
 
 export class ProjectPoller {

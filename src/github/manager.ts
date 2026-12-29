@@ -14,8 +14,10 @@ import {
 import { computeRepoId } from '../engine/utils'
 import type { SmartFlowsEngine, SmartFlowsLiveEvent } from '../engine/workflows'
 import { effectiveGithubEnabled } from '../schemas/githubSafety'
+import { BUILTIN_PRESETS } from '../schemas/presets'
 import type { DoctorAlert } from '../schemas/wireTypes'
-import { GhCliTransport } from './ghTransport'
+import { workflowNames } from '../schemas/workflowLayers'
+import { GhCliTransport, paginateGhApi } from './ghTransport'
 import { IntakeWorker } from './intake'
 import { ProjectPoller } from './poller'
 import { resolveRepoCoords } from './repoCoords'
@@ -70,15 +72,6 @@ interface ManagedProjectRuntime {
   reason?: string
 }
 
-function normalizeNextLinkPath(nextUrl: string): string {
-  try {
-    const u = new URL(nextUrl, 'https://api.github.com')
-    return `${u.pathname}${u.search}`
-  } catch {
-    return nextUrl
-  }
-}
-
 /** Runs git without hooks and filters, but with the worktree's own index for its status. */
 function hardenedRemoval(git: HardenedGit, worktreeDir: string): GitAsyncRunner {
   const pointer = fs.readFileSync(path.join(worktreeDir, '.git'), 'utf-8')
@@ -106,7 +99,7 @@ export async function gitForWorktreeRemoval(params: {
   const git = await openBuiltRepository({
     repoRoot: engine.repoRoot,
     branch: entry.branch,
-    taskDir: path.join(entry.worktreeDir, engine.getConfig().tasksDir, slug)
+    taskDir: path.join(entry.worktreeDir, engine.getProjectConfig().tasksDir, slug)
   })
   return git ? hardenedRemoval(git, entry.worktreeDir) : gitAsync
 }
@@ -170,7 +163,7 @@ export class GithubPollerManager {
     const loaded = loadProjectConfig(proj.path)
     const cfg = loaded.effective
 
-    if (!effectiveGithubEnabled(cfg.github)) {
+    if (!effectiveGithubEnabled(cfg.github, workflowNames(loaded.raw, BUILTIN_PRESETS))) {
       await this.teardownProject(projectId)
       this.inactiveStatusByProject.set(projectId, {
         state: 'disabled',
@@ -267,6 +260,7 @@ export class GithubPollerManager {
         store,
         getConfig: getGhConfig,
         onAlert: (a) => this.setAlert(projectId, a),
+        onClearAlert: (id) => this.clearAlert(projectId, id),
         countInFlightIssueTasks: () => this.countInFlightIssueTasks(projectId),
         clock: this.opts.clock,
         gitExec: this.opts.gitAsync,
@@ -394,7 +388,8 @@ export class GithubPollerManager {
   private async onMilestone(rt: ManagedProjectRuntime, event: MilestoneEvent): Promise<void> {
     if (this.stopped || this.runtimes.get(rt.projectId) !== rt) return
     // The settings may have changed since the last reconcile.
-    if (!effectiveGithubEnabled(loadProjectConfig(rt.repoRoot).effective.github)) return
+    const loaded = loadProjectConfig(rt.repoRoot)
+    if (!effectiveGithubEnabled(loaded.effective.github, workflowNames(loaded.raw, BUILTIN_PRESETS))) return
     let outcome: SyncOutcome
     try {
       outcome = await rt.syncer.syncMilestone(event)
@@ -469,8 +464,9 @@ export class GithubPollerManager {
       return { httpStatus: 403, body: { rejected: 'disabled' } }
     }
 
-    const cfg = loadProjectConfig(rt.repoRoot).effective.github
-    if (!effectiveGithubEnabled(cfg)) {
+    const loaded = loadProjectConfig(rt.repoRoot)
+    const cfg = loaded.effective.github
+    if (!effectiveGithubEnabled(cfg, workflowNames(loaded.raw, BUILTIN_PRESETS))) {
       return { httpStatus: 403, body: { rejected: 'disabled' } }
     }
 
@@ -542,25 +538,17 @@ export class GithubPollerManager {
       if (!cfg.triggers.label) {
         return { httpStatus: 422, body: { rejected: 'unattributable' } }
       }
-      const matching: RawGithubIssueEvent[] = []
-      let nextPath: string | undefined =
-        `/repos/${rt.coords.owner}/${rt.coords.name}/issues/${req.issueNumber}/events?per_page=100`
-      let pages = 0
-      while (nextPath && pages < 10) {
-        const res = await rt.transport.api({ method: 'GET', path: nextPath })
-        if (res.status < 200 || res.status >= 300 || !Array.isArray(res.json)) break
-        for (const ev of res.json as RawGithubIssueEvent[]) {
-          if (
-            ev.event === 'labeled' &&
-            ev.label?.name === cfg.triggers.label &&
-            ev.actor?.login
-          ) {
-            matching.push(ev)
-          }
-        }
-        nextPath = res.link?.next ? normalizeNextLinkPath(res.link.next) : undefined
-        pages += 1
-      }
+      const eventsRes = await paginateGhApi<RawGithubIssueEvent>(
+        rt.transport,
+        `/repos/${rt.coords.owner}/${rt.coords.name}/issues/${req.issueNumber}/events?per_page=100`,
+        { maxPages: 10 }
+      )
+      const matching = eventsRes.items.filter(
+        (ev) =>
+          ev.event === 'labeled' &&
+          ev.label?.name === cfg.triggers.label &&
+          Boolean(ev.actor?.login)
+      )
       if (matching.length === 0) {
         return { httpStatus: 422, body: { rejected: 'unattributable' } }
       }
@@ -744,7 +732,8 @@ export function createGithubManagerIfNeeded(
   if (!forceCreate) {
     const anyEnabled = opts.listProjects().some((p) => {
       try {
-        return effectiveGithubEnabled(loadProjectConfig(p.path).effective.github)
+        const loaded = loadProjectConfig(p.path)
+        return effectiveGithubEnabled(loaded.effective.github, workflowNames(loaded.raw, BUILTIN_PRESETS))
       } catch {
         return false
       }

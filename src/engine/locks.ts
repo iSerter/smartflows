@@ -12,6 +12,7 @@ import {
   type RuntimeState,
   type TaskManifest
 } from '../schemas/artifacts'
+import type { WorkflowChoice } from '../schemas/workflowLayers'
 import { getProcessStartTime, isProcessOwnerAlive } from './processIdentity'
 import { renderDecisionSummaryMarkdown, renderFindingsLedgerMarkdown } from './renderers'
 import {
@@ -384,6 +385,7 @@ export async function registerInFlightCommand(params: {
   inputs?: Array<{ path: string; sha256: string }>
   outputs?: string[]
   force?: boolean
+  expectedWorkflow?: WorkflowChoice
 }): Promise<RegisteredRunLease> {
   await reapStaleInFlightRuns(params.taskDir)
 
@@ -396,6 +398,17 @@ export async function registerInFlightCommand(params: {
     )
     if (conflict.decision === 'block') {
       throw new CommandConflictError(conflict.reason)
+    }
+
+    if (params.expectedWorkflow !== undefined) {
+      const manifest = loadManifest(params.taskDir)
+      const actualWorkflow: WorkflowChoice = manifest.workflow ?? null
+      if (actualWorkflow !== params.expectedWorkflow) {
+        const label = (w: WorkflowChoice) => (w === null ? 'follow project' : `'${w}'`)
+        throw new CommandConflictError(
+          `Task workflow changed before '${params.command}' could start (expected ${label(params.expectedWorkflow)}, found ${label(actualWorkflow)}). Retry the command.`
+        )
+      }
     }
 
     const runId = params.runId ?? `${params.command}-${Date.now()}-${randomUUID().slice(0, 6)}`

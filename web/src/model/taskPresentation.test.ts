@@ -8,8 +8,10 @@ import type { EvaluatedTaskStateDto } from '../api'
 import {
   PAUSE_REASON_PRESENTATION,
   TASK_BADGE_PRESENTATION,
+  countActiveAgentRuns,
   deriveLifecycleStages,
   deriveNextAction,
+  needsAttention,
   originPill
 } from './taskPresentation'
 
@@ -394,5 +396,208 @@ describe('taskPresentation & deriveNextAction', () => {
     )
     expect(ready.action).toBe('view-merge-instructions')
     expect(ready.reason).toContain('smartflows/01-test')
+  })
+
+  it('handles workflowIssue in deriveNextAction across closed, live, plan lease, conflict, and started implementation', () => {
+    const issue = (canChange: boolean) => ({
+      name: 'feature',
+      reason: "Unknown workflow 'feature'.",
+      validNames: ['plan-standard', 'plan-deep'],
+      canChange
+    })
+
+    // Closed tasks silence the workflow issue and offer reopen-task
+    expect(
+      deriveNextAction(makeState({ badge: 'COMPLETED', workflowIssue: issue(true) })).action
+    ).toBe('reopen-task')
+    expect(
+      deriveNextAction(makeState({ badge: 'CANCELLED', workflowIssue: issue(false) })).action
+    ).toBe('reopen-task')
+
+    // Open task without a live run offers change-workflow when canChange is true
+    const changeable = deriveNextAction(
+      makeState({ badge: 'NEW', workflowIssue: issue(true) })
+    )
+    expect(changeable.action).toBe('change-workflow')
+    expect(changeable.tone).toBe('danger')
+    expect(changeable.reason).toContain('feature')
+
+    // Started implementation (canChange: false) offers restore-workflow
+    const started = deriveNextAction(
+      makeState({
+        badge: 'IMPLEMENTATION_PAUSED',
+        workflowIssue: issue(false),
+        implementation: makeImplementation({ started: true })
+      })
+    )
+    expect(started.action).toBe('restore-workflow')
+    expect(started.tone).toBe('danger')
+
+    // Without a live run, workflowIssue precedes CONFLICT
+    const withConflict = deriveNextAction(
+      makeState({
+        badge: 'CONFLICT',
+        workflowIssue: issue(true),
+        conflict: {
+          target: '02-master-plan.md',
+          expectedSha256: 'a',
+          humanSha256: 'b',
+          candidatePath: 'cand.md',
+          detectedAt: 'now'
+        }
+      })
+    )
+    expect(withConflict.action).toBe('change-workflow')
+
+    // Live runs silence the workflowIssue branch (including RUNNING, IMPLEMENTING, and only a plan lease)
+    expect(
+      deriveNextAction(
+        makeState({
+          badge: 'RUNNING',
+          workflowIssue: issue(true),
+          inFlightRuns: [{ runId: 'r1', command: 'propose' }]
+        })
+      ).action
+    ).toBe('watch-live')
+
+    expect(
+      deriveNextAction(
+        makeState({
+          badge: 'IMPLEMENTING',
+          workflowIssue: issue(false)
+        })
+      ).action
+    ).toBe('watch-live')
+
+    const onlyPlanLease = deriveNextAction(
+      makeState({
+        badge: 'WORKBENCH_READY',
+        workflowIssue: issue(true),
+        inFlightRuns: [{ runId: 'p1', command: 'plan' }]
+      })
+    )
+    expect(onlyPlanLease.action).toBe('watch-live')
+    expect(onlyPlanLease.title).toBe('Planning in progress')
+  })
+
+  it('derives needsAttention for badges, workflow issues, closed tasks, and live runs', () => {
+    const issue = {
+      name: 'feature',
+      reason: "Unknown workflow 'feature'.",
+      validNames: ['plan-standard'],
+      canChange: true
+    }
+
+    expect(needsAttention(makeState({ badge: 'NEW' }))).toBe(false)
+    expect(needsAttention(makeState({ badge: 'WORKBENCH_READY' }))).toBe(true)
+    expect(needsAttention(makeState({ badge: 'CONFLICT' }))).toBe(true)
+    expect(needsAttention(makeState({ badge: 'COMPLETED' }))).toBe(false)
+    expect(needsAttention(makeState({ badge: 'CANCELLED' }))).toBe(false)
+
+    // Workflow issue puts otherwise-quiet open tasks under attention
+    expect(needsAttention(makeState({ badge: 'NEW', workflowIssue: issue }))).toBe(true)
+    expect(needsAttention(makeState({ badge: 'APPROVED', workflowIssue: issue }))).toBe(true)
+    expect(needsAttention(makeState({ badge: 'SPLIT_COMPLETE', workflowIssue: issue }))).toBe(true)
+
+    // Closed tasks are never listed for a workflow issue
+    expect(needsAttention(makeState({ badge: 'COMPLETED', workflowIssue: issue }))).toBe(false)
+    expect(needsAttention(makeState({ badge: 'CANCELLED', workflowIssue: issue }))).toBe(false)
+
+    // A task with a live run (including only a plan lease) is not listed because of the issue
+    expect(needsAttention(makeState({ badge: 'RUNNING', workflowIssue: issue }))).toBe(false)
+    expect(needsAttention(makeState({ badge: 'IMPLEMENTING', workflowIssue: issue }))).toBe(false)
+    expect(
+      needsAttention(
+        makeState({
+          badge: 'NEW',
+          workflowIssue: issue,
+          inFlightRuns: [{ runId: 'p1', command: 'plan' }]
+        })
+      )
+    ).toBe(false)
+    expect(
+      needsAttention(
+        makeState({
+          badge: 'NEW',
+          workflowIssue: issue,
+          inFlightRuns: [{ runId: 'r1', command: 'propose' }]
+        })
+      )
+    ).toBe(false)
+  })
+
+  it('does not count the plan lease as an agent run in next-action counts', () => {
+    expect(countActiveAgentRuns([])).toBe(0)
+    expect(countActiveAgentRuns([{ runId: 'p1', command: 'plan' }])).toBe(0)
+    expect(
+      countActiveAgentRuns([
+        { runId: 'p1', command: 'plan' },
+        { runId: 'r1', command: 'propose' }
+      ])
+    ).toBe(1)
+    expect(
+      countActiveAgentRuns([
+        { runId: 'p1', command: 'plan' },
+        { runId: 'r1', command: 'propose' },
+        { runId: 'r2', command: 'propose' }
+      ])
+    ).toBe(2)
+
+    const withPlanAndOneAgent = deriveNextAction(
+      makeState({
+        badge: 'RUNNING',
+        inFlightRuns: [
+          { runId: 'p1', command: 'plan' },
+          { runId: 'r1', command: 'propose' }
+        ]
+      })
+    )
+    expect(withPlanAndOneAgent.action).toBe('watch-live')
+    expect(withPlanAndOneAgent.title).toBe('1 agent run in progress')
+
+    const withOnlyPlanLease = deriveNextAction(
+      makeState({
+        badge: 'RUNNING',
+        inFlightRuns: [{ runId: 'p1', command: 'plan' }]
+      })
+    )
+    expect(withOnlyPlanLease.action).toBe('watch-live')
+    expect(withOnlyPlanLease.title).toBe('Planning in progress')
+
+    // Conflict secondary chip ignores the plan lease
+    const conflictWithOnlyPlan = deriveNextAction(
+      makeState({
+        badge: 'CONFLICT',
+        conflict: {
+          target: '02-master-plan.md',
+          expectedSha256: 'a',
+          humanSha256: 'b',
+          candidatePath: 'cand.md',
+          detectedAt: 'now'
+        },
+        inFlightRuns: [{ runId: 'p1', command: 'plan' }]
+      })
+    )
+    expect(conflictWithOnlyPlan.secondaryChips.some((c) => c.id === 'in-flight')).toBe(false)
+
+    const conflictWithPlanAndAgent = deriveNextAction(
+      makeState({
+        badge: 'CONFLICT',
+        conflict: {
+          target: '02-master-plan.md',
+          expectedSha256: 'a',
+          humanSha256: 'b',
+          candidatePath: 'cand.md',
+          detectedAt: 'now'
+        },
+        inFlightRuns: [
+          { runId: 'p1', command: 'plan' },
+          { runId: 'r1', command: 'propose' }
+        ]
+      })
+    )
+    expect(conflictWithPlanAndAgent.secondaryChips.find((c) => c.id === 'in-flight')?.label).toBe(
+      '1 run(s) active'
+    )
   })
 })

@@ -376,7 +376,7 @@ describe('delegation', () => {
     server.close()
     expect(
       await delegateLongAction({
-        config: t.engine.getConfig(), repoRoot: repo, slug: SLUG, action: 'implement', payload: {}
+        config: t.engine.getProjectConfig(), repoRoot: repo, slug: SLUG, action: 'implement', payload: {}
       })
     ).toEqual({ delegated: false })
   })

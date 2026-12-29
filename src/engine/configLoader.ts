@@ -22,6 +22,7 @@ import type { CredentialBridge, SandboxDriverId, SandboxReadiness } from '../san
 import type { TaskGraphArtifact } from '../schemas/artifacts'
 import {
   RawSmartFlowsConfigSchema,
+  type AgentConfig,
   type EffectiveSmartFlowsConfig,
   type RawSmartFlowsConfig,
   type ReviewPassConfig,
@@ -31,20 +32,30 @@ import {
   validateGithubSafety,
   type GithubSafetyIssue
 } from '../schemas/githubSafety'
-import { resolveEffectiveConfig } from '../schemas/presets'
+import {
+  BUILTIN_PRESETS,
+  UnknownWorkflowError,
+  WorkflowUnavailableError,
+  resolveEffectiveConfig,
+  resolveWorkflow
+} from '../schemas/presets'
+import { workflowNames } from '../schemas/workflowLayers'
 import type { DoctorAlert } from '../schemas/wireTypes'
 import { toIssues } from '../schemas/zodIssues'
-import { collectAuthAlerts, requiredAgentIds } from './alerts'
+import { collectAuthAlerts, requiredAgentIds, type WorkflowAlertInput } from './alerts'
 import { checkCodexAuthFilePerms, probeHeadless, type HeadlessProbeResult } from './headless'
 import { checkGitVersion, type GitVersionCheck } from './implementation/gitPlumbing'
 import { findMissingAgent } from './implementation/preflight'
 import { listDependencyCaches } from './implementation/setup'
 import {
   AgentUnavailableError,
+  assignCrossReviewers,
   isAgentCallable,
   NoReviewerAvailableError,
   resolveCallableAgentId,
-  selectPassReviewers
+  selectMasterPassReviewers,
+  selectPassReviewers,
+  type ProposalForCrossReview
 } from './pairing'
 import { pruneOrphanedSnapshots } from './snapshots'
 import { validateIndex } from './taskWorktrees'
@@ -100,8 +111,9 @@ export function loadProjectConfig(repoRoot: string): {
   const parsedJson = JSON.parse(fs.readFileSync(configPath, 'utf-8'))
   const raw = withReadableIssues(() => RawSmartFlowsConfigSchema.parse(parsedJson))
   const effective = withReadableIssues(() => resolveEffectiveConfig(raw))
+  const validNames = workflowNames(raw, BUILTIN_PRESETS)
   const githubRawEnabled = effective.github.enabled
-  const safety = validateGithubSafety(effective.github)
+  const safety = validateGithubSafety(effective.github, validNames)
   if (githubRawEnabled && !safety.ok) {
     effective.github = { ...effective.github, enabled: false }
   }
@@ -130,10 +142,63 @@ export function saveProjectConfig(
   rawInput: unknown
 ): { configPath: string; effective: EffectiveSmartFlowsConfig } {
   const raw = withReadableIssues(() => RawSmartFlowsConfigSchema.parse(rawInput))
-  const effective = withReadableIssues(() => resolveEffectiveConfig(raw))
-  const safety = validateGithubSafety(effective.github)
+  let effective: EffectiveSmartFlowsConfig
+  try {
+    effective = withReadableIssues(() => resolveEffectiveConfig(raw))
+  } catch (err) {
+    if (err instanceof UnknownWorkflowError) {
+      throw new ConfigValidationError([{ path: 'defaultWorkflow', message: err.message }])
+    }
+    if (err instanceof WorkflowUnavailableError) {
+      const isCustomDefault = Boolean(
+        raw.defaultWorkflow && raw.workflows && Object.hasOwn(raw.workflows, raw.defaultWorkflow)
+      )
+      const issuePath = isCustomDefault
+        ? err.path
+          ? `workflows.${raw.defaultWorkflow}.${err.path}`
+          : `workflows.${raw.defaultWorkflow}`
+        : err.path ?? ''
+      throw new ConfigValidationError([{ path: issuePath, message: err.reason }])
+    }
+    throw err
+  }
+
+  const issues: GithubSafetyIssue[] = []
+  if (raw.workflows) {
+    for (const wfName of Object.keys(raw.workflows)) {
+      if (!Object.hasOwn(raw.workflows, wfName)) continue
+      try {
+        resolveWorkflow(raw, wfName)
+      } catch (err) {
+        if (err instanceof WorkflowUnavailableError) {
+          issues.push({
+            path: err.path ? `workflows.${wfName}.${err.path}` : `workflows.${wfName}`,
+            message: err.reason
+          })
+        } else if (err instanceof ZodError) {
+          for (const iss of toIssues(err)) {
+            issues.push({
+              path: iss.path ? `workflows.${wfName}.${iss.path}` : `workflows.${wfName}`,
+              message: iss.message
+            })
+          }
+        } else {
+          issues.push({
+            path: `workflows.${wfName}`,
+            message: err instanceof Error ? err.message : String(err)
+          })
+        }
+      }
+    }
+  }
+
+  const validNames = workflowNames(raw, BUILTIN_PRESETS)
+  const safety = validateGithubSafety(effective.github, validNames)
   if (!safety.ok) {
-    throw new ConfigValidationError(safety.issues)
+    issues.push(...safety.issues)
+  }
+  if (issues.length > 0) {
+    throw new ConfigValidationError(issues)
   }
   const configPath = path.join(repoRoot, CONFIG_FILENAME)
   writeJsonAtomic(configPath, raw)
@@ -427,23 +492,75 @@ async function probeBackend(
   )
 }
 
+function evaluateNamedWorkflows(
+  raw: RawSmartFlowsConfig,
+  providers: Record<CliProviderId, DetectionResult>
+): {
+  workflowWarnings: WorkflowAlertInput[]
+  buildingConfigs: EffectiveSmartFlowsConfig[]
+} {
+  const workflowWarnings: WorkflowAlertInput[] = []
+  const buildingConfigs: EffectiveSmartFlowsConfig[] = []
+  if (!raw.workflows) return { workflowWarnings, buildingConfigs }
+
+  for (const wfName of Object.keys(raw.workflows)) {
+    if (!Object.hasOwn(raw.workflows, wfName)) continue
+    try {
+      const resolved = resolveWorkflow(raw, wfName)
+      const wfConfig = resolved.config
+      if (wfConfig.implementation.enabled) {
+        buildingConfigs.push(wfConfig)
+      }
+      const uncallableAgents: Array<{ agentId: string; reason: string }> = []
+      for (const agentId of requiredAgentIds(wfConfig)) {
+        const agentCfg = wfConfig.agents[agentId]
+        if (!agentCfg) continue
+        const check = isAgentCallable(agentCfg, providers)
+        if (!check.ok) {
+          uncallableAgents.push({ agentId, reason: check.reason ?? 'Unavailable' })
+        }
+      }
+      if (uncallableAgents.length > 0) {
+        workflowWarnings.push({ name: wfName, uncallableAgents })
+      }
+    } catch (err) {
+      const brokenReason =
+        err instanceof WorkflowUnavailableError
+          ? err.reason
+          : err instanceof Error
+            ? err.message
+            : String(err)
+      workflowWarnings.push({ name: wfName, brokenReason })
+    }
+  }
+  return { workflowWarnings, buildingConfigs }
+}
+
 async function probeBuilderLogins(
-  config: EffectiveSmartFlowsConfig,
+  configs: EffectiveSmartFlowsConfig[],
   bridge: CredentialBridge
 ): Promise<BuilderLoginDoctorEntry[]> {
   const groups = new Map<string, { provider: CliProviderId; model: string; agentIds: string[] }>()
-  for (const [agentId, { provider, model }] of Object.entries(config.agents)) {
-    const key = provider === 'opencode' ? `${provider} ${model}` : provider
-    const group = groups.get(key)
-    if (group) group.agentIds.push(agentId)
-    else groups.set(key, { provider, model, agentIds: [agentId] })
+  for (const config of configs) {
+    for (const [agentId, { provider, model }] of Object.entries(config.agents)) {
+      const key = provider === 'opencode' ? `${provider} ${model}` : provider
+      const group = groups.get(key)
+      if (group) {
+        if (!group.agentIds.includes(agentId)) group.agentIds.push(agentId)
+      } else {
+        groups.set(key, { provider, model, agentIds: [agentId] })
+      }
+    }
   }
+  const stepTimeoutMs = Math.round(
+    (configs[0]?.safety.stepTimeoutMinutes ?? 20) * 60_000
+  )
   return Promise.all(
     [...groups.values()].map(async ({ provider, model, agentIds }) => {
       const login = await bridge.stage({
         provider,
         model,
-        stepTimeoutMs: Math.round(config.safety.stepTimeoutMinutes * 60_000)
+        stepTimeoutMs
       })
       return {
         provider,
@@ -464,9 +581,13 @@ async function collectSandboxReadiness(
   opts: SandboxProbeOptions & {
     readOnly: boolean
     providers: Record<CliProviderId, DetectionResult>
+    buildingConfigs?: EffectiveSmartFlowsConfig[]
   }
 ): Promise<SandboxReadinessSection> {
-  const { enabled, sandbox, builder } = config.implementation
+  const { sandbox } = config.implementation
+  const effectiveBuildingConfigs =
+    opts.buildingConfigs ?? (config.implementation.enabled ? [config] : [])
+  const enabled = effectiveBuildingConfigs.length > 0
   const local = sandbox.backend === 'local'
   const skipTart = local
     ? 'Not checked, because this project builds without a sandbox.'
@@ -486,7 +607,7 @@ async function collectSandboxReadiness(
     ),
     (opts.gitVersionProbe ?? checkGitVersion)(),
     enabled && !local
-      ? probeBuilderLogins(config, opts.credentialBridge ?? createCredentialBridge())
+      ? probeBuilderLogins(effectiveBuildingConfigs, opts.credentialBridge ?? createCredentialBridge())
       : []
   ])
 
@@ -505,15 +626,22 @@ async function collectSandboxReadiness(
       )
     }
   })
-  const agentProblem =
-    enabled && local
-      ? findMissingAgent(
-          config,
-          [builder.agent, ...Object.values(builder.perWave), ...Object.values(builder.perSubtask)],
-          opts.providers,
-          opts.providers
-        )
-      : null
+  let agentProblem: string | null = null
+  if (enabled && local) {
+    for (const bc of effectiveBuildingConfigs) {
+      const { builder } = bc.implementation
+      const problem = findMissingAgent(
+        bc,
+        [builder.agent, ...Object.values(builder.perWave), ...Object.values(builder.perSubtask)],
+        opts.providers,
+        opts.providers
+      )
+      if (problem) {
+        agentProblem = problem
+        break
+      }
+    }
+  }
   return {
     enabled,
     ...(agentProblem ? { agentProblem } : {}),
@@ -624,22 +752,31 @@ export async function collectAlertsForProject(params: SandboxProbeOptions & {
     }
   }
 
-  const sandbox = config.implementation.enabled
-    ? await collectSandboxReadiness(
-        config,
-        params.sandboxRegistry ??
-          createDefaultSandboxRegistry({
-            config: config.implementation.sandbox,
-            homeDir: params.homeDir
-          }),
-        { ...params, providers, readOnly: true }
-      )
-    : undefined
+  const wfEval = evaluateNamedWorkflows(loaded.raw, providers)
+  const buildingConfigs = [
+    ...(config.implementation.enabled ? [config] : []),
+    ...wfEval.buildingConfigs
+  ]
+
+  const sandbox =
+    buildingConfigs.length > 0
+      ? await collectSandboxReadiness(
+          config,
+          params.sandboxRegistry ??
+            createDefaultSandboxRegistry({
+              config: config.implementation.sandbox,
+              homeDir: params.homeDir
+            }),
+          { ...params, providers, readOnly: true, buildingConfigs }
+        )
+      : undefined
 
   return collectAuthAlerts({
     config,
     agents,
     sandbox,
+    buildingConfigs,
+    workflowWarnings: wfEval.workflowWarnings,
     ghAuth,
     ghInstalled: Boolean(ghBin),
     headless,
@@ -648,6 +785,7 @@ export async function collectAlertsForProject(params: SandboxProbeOptions & {
     codexAuthPerms: checkCodexAuthFilePerms(),
     githubRawEnabled: loaded.githubRawEnabled,
     githubSafetyIssues: loaded.githubSafetyIssues,
+    validWorkflowNames: workflowNames(loaded.raw, BUILTIN_PRESETS),
     legacySandboxNames: loaded.legacySandboxNames
   })
 }
@@ -723,6 +861,12 @@ export async function runDoctor(params: SandboxProbeOptions & {
     ghAuthProbe: params.ghAuthProbe
   })
 
+  const wfEval = evaluateNamedWorkflows(loaded.raw, providers)
+  const buildingConfigs = [
+    ...(config.implementation.enabled ? [config] : []),
+    ...wfEval.buildingConfigs
+  ]
+
   const sandboxRegistry =
     params.sandboxRegistry ??
     createDefaultSandboxRegistry({
@@ -730,7 +874,12 @@ export async function runDoctor(params: SandboxProbeOptions & {
       homeDir: params.homeDir
     })
   const [readiness, reapReport, disk] = await Promise.all([
-    collectSandboxReadiness(config, sandboxRegistry, { ...params, providers, readOnly: false }),
+    collectSandboxReadiness(config, sandboxRegistry, {
+      ...params,
+      providers,
+      readOnly: false,
+      buildingConfigs
+    }),
     reapSandboxes(sandboxRegistry),
     measureSandboxDisk(params)
   ])
@@ -741,6 +890,8 @@ export async function runDoctor(params: SandboxProbeOptions & {
     config,
     agents,
     sandbox,
+    buildingConfigs,
+    workflowWarnings: wfEval.workflowWarnings,
     ghAuth: github.auth,
     ghInstalled: github.installed,
     headless,
@@ -748,6 +899,7 @@ export async function runDoctor(params: SandboxProbeOptions & {
     codexAuthPerms: checkCodexAuthFilePerms(),
     githubRawEnabled: loaded.githubRawEnabled,
     githubSafetyIssues: loaded.githubSafetyIssues,
+    validWorkflowNames: workflowNames(loaded.raw, BUILTIN_PRESETS),
     legacySandboxNames: loaded.legacySandboxNames
   })
 
@@ -988,6 +1140,8 @@ export function previewBatchCost(params: {
   reviewsPerPlan?: number | 'all-peers'
   autoReview?: boolean
   skipInitialSynthesis?: boolean
+  skipClarify?: boolean
+  detections?: Partial<Record<CliProviderId, DetectionResult>>
   /** The remaining fields apply to `implement`, which cannot do without the graph. */
   graph?: Pick<TaskGraphArtifact, 'subtasks'>
   landedSubtaskIds?: string[]
@@ -999,6 +1153,7 @@ export function previewBatchCost(params: {
   sandbox?: SandboxBackend
 }): BatchCostPreview {
   const { config } = params
+  const detections = params.detections ?? {}
   const byAgent: Record<string, number> = {}
   const byProvider: Partial<Record<CliProviderId, number>> = {}
   const notes: string[] = []
@@ -1012,46 +1167,109 @@ export function previewBatchCost(params: {
     }
   }
 
-  if (params.action === 'plan') {
-    if (config.planning.clarify.enabled) {
-      addRun(config.planning.clarify.agent, 1)
-    }
-    const planners = params.agents ?? config.planning.proposals.agents
-    for (const p of planners) addRun(p, 1)
+  const note = (text: string): void => {
+    if (!notes.includes(text)) notes.push(text)
+  }
 
-    const revSpec = params.reviewsPerPlan ?? config.planning.crossReview.reviewsPerProposal
-    const revPerPlan =
-      revSpec === 'all-peers' ? Math.max(1, planners.length - 1) : revSpec
-    for (let i = 0; i < planners.length; i++) {
-      for (let r = 0; r < revPerPlan; r++) {
-        const peer = planners[(i + r + 1) % planners.length] ?? planners[0]!
-        addRun(peer, 1)
+  const resolveAgent = (
+    requestedAgentId: string
+  ): { agentId: string; agent: AgentConfig } | null => {
+    try {
+      return resolveCallableAgentId({ requestedAgentId, config, detections })
+    } catch (err) {
+      if (err instanceof AgentUnavailableError) {
+        note(err.message)
+        return null
+      }
+      throw err
+    }
+  }
+
+  const countProposalsAndCrossReviews = (
+    requestedPlanners: string[],
+    reviewsPerProposal: number | 'all-peers'
+  ): void => {
+    const proposals: ProposalForCrossReview[] = []
+    for (let i = 0; i < requestedPlanners.length; i++) {
+      const resolved = resolveAgent(requestedPlanners[i]!)
+      if (!resolved) continue
+      addRun(resolved.agentId, 1)
+      proposals.push({
+        id: `P${String(i + 1).padStart(2, '0')}`,
+        agentId: resolved.agentId,
+        family: resolved.agent.family,
+        configuredModel: resolved.agent.model
+      })
+    }
+
+    if (reviewsPerProposal === 0 || proposals.length === 0) return
+
+    const assignments = assignCrossReviewers({
+      proposals,
+      reviewsPerProposal,
+      policy: config.planning.crossReview.policy,
+      config,
+      detections
+    })
+    for (const asgn of assignments) {
+      addRun(asgn.reviewerAgentId, 1)
+    }
+    for (const proposal of proposals) {
+      if (!assignments.some((a) => a.targetProposalId === proposal.id)) {
+        note(`No callable peer reviewer available for proposal by '${proposal.agentId}'.`)
       }
     }
+  }
+
+  if (params.action === 'plan') {
+    if (config.planning.clarify.enabled && !params.skipClarify) {
+      const clarify = resolveAgent(config.planning.clarify.agent)
+      if (clarify) addRun(clarify.agentId, 1)
+    }
+    const planners = params.agents ?? config.planning.proposals.agents
+    const reviewsPerProposal =
+      params.reviewsPerPlan ?? config.planning.crossReview.reviewsPerProposal
+    countProposalsAndCrossReviews(planners, reviewsPerProposal)
   } else if (params.action === 'propose') {
     const planners = params.agents ?? config.planning.proposals.agents
-    for (const p of planners) addRun(p, 1)
-    if (params.autoReview) {
-      const revSpec = config.planning.crossReview.reviewsPerProposal
-      const revPerPlan = revSpec === 'all-peers' ? Math.max(1, planners.length - 1) : revSpec
-      for (const p of planners) addRun(p, revPerPlan)
-    }
+    const reviewsPerProposal = params.autoReview
+      ? config.planning.crossReview.reviewsPerProposal
+      : 0
+    countProposalsAndCrossReviews(planners, reviewsPerProposal)
   } else if (params.action === 'review') {
     const reviewers = params.agents ?? [config.planning.proposals.agents[0]!]
-    for (const r of reviewers) addRun(r, 1)
-  } else if (params.action === 'master') {
-    const synth = params.agents?.[0] ?? config.planning.synthesis.agent
-    // Step A + Step B = 2 turns (omitted when skipInitialSynthesis is true)
-    if (!params.skipInitialSynthesis) {
-      addRun(synth, 2)
+    for (const r of reviewers) {
+      const resolved = resolveAgent(r)
+      if (resolved) addRun(resolved.agentId, 1)
     }
+  } else if (params.action === 'master') {
+    const synthRequested = params.agents?.[0] ?? config.planning.synthesis.agent
+    const synthResolved = resolveAgent(synthRequested)
+    // Step A + Step B = 2 turns (omitted when skipInitialSynthesis is true)
+    if (synthResolved && !params.skipInitialSynthesis) {
+      addRun(synthResolved.agentId, 2)
+    }
+    const synthId = synthResolved?.agentId ?? synthRequested
+    const synthFamily = synthResolved?.agent.family ?? config.agents[synthRequested]!.family
     for (const pass of config.planning.masterReviewPasses) {
-      const count = Array.isArray(pass.reviewers) ? pass.reviewers.length : (pass.count ?? 1)
-      const peer =
-        Object.keys(config.agents).find(
-          (id) => config.agents[id]?.family !== config.agents[synth]?.family
-        ) ?? synth
-      addRun(peer, count)
+      try {
+        const reviewerIds = selectMasterPassReviewers({
+          pass,
+          synthesizerAgentId: synthId,
+          synthesizerFamily: synthFamily,
+          config,
+          detections
+        })
+        for (const reviewerId of reviewerIds) {
+          addRun(reviewerId, 1)
+        }
+      } catch (err) {
+        if (err instanceof NoReviewerAvailableError || err instanceof AgentUnavailableError) {
+          note(err.message)
+        } else {
+          throw err
+        }
+      }
     }
     notes.push(
       `Up to ${config.planning.synthesis.maxAutoRevisionsPerInvocation ?? 0} auto-revision(s) may run if review passes request changes.`

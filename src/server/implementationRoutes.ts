@@ -17,7 +17,6 @@ import { readJsonIfExists } from '../engine/utils'
 import type { SmartFlowsEngine, SmartFlowsLiveEvent, StartHook } from '../engine/workflows'
 import { TaskGraphArtifactSchema, type TaskGraphArtifact } from '../schemas/artifacts'
 import {
-  PresetNameSchema,
   SandboxBackendSchema,
   type EffectiveSmartFlowsConfig
 } from '../schemas/config'
@@ -81,7 +80,8 @@ export const PreviewRequestSchema = ScopeSchema.extend({
   slug: z.string().optional(),
   projectId: z.string().optional(),
   action: z.enum(['plan', 'propose', 'review', 'master', 'split', 'implement', 'check']),
-  preset: PresetNameSchema.optional(),
+  workflow: z.string().min(1).nullable().optional(),
+  preset: z.string().min(1).nullable().optional(),
   agents: z.array(z.string()).optional(),
   reviewsPerPlan: z.union([z.number().int().min(0), z.literal('all-peers')]).optional(),
   autoReview: z.boolean().optional(),
@@ -125,7 +125,7 @@ async function refuseEarly(
   options: ImplementOptions | CheckOptions
 ): Promise<void> {
   const taskDir = await engine.requireTask(options.slug)
-  const config = engine.getConfig()
+  const { config } = await engine.requireTaskConfig(options.slug)
   const { graph } = requireApprovedGraph(taskDir, config)
   const { wave, subtaskId } = options
   if (command === 'implement') {
@@ -155,10 +155,11 @@ export async function loadImplementationPreview(params: {
   engine: SmartFlowsEngine
   slug: string
   action: 'implement' | 'check'
-  config: EffectiveSmartFlowsConfig
+  config?: EffectiveSmartFlowsConfig
   options: Pick<PreviewRequest, 'wave' | 'subtaskId' | 'builder' | 'sandbox'>
 }): Promise<Partial<Parameters<typeof previewBatchCost>[0]>> {
-  const { engine, slug, config, options } = params
+  const { engine, slug, options } = params
+  const config = params.config ?? (await engine.requireTaskConfig(slug)).config
   if (params.action === 'check' || !config.implementation.enabled) return options
   requireKnownAgent(config, options.builder)
   const taskDir = await engine.requireTask(slug)
