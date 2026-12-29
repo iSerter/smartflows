@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T11:34:10.646Z",
+  "id": "build-02",
+  "scopeId": "T05",
+  "runId": "run-01",
+  "cause": "check-repair",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "afcd9230527d687e02ac07cba1fbaa24e954dc47",
+  "baseTreeSha": "bb20a12ab337097663ac92ccae362c58202adea4",
+  "startTreeSha": "56e9ae99b207b8c009d5fbb02a144bd6f38b58af",
+  "treeSha": "56e9ae99b207b8c009d5fbb02a144bd6f38b58af",
+  "codeTreeSha": "28f83c6145c2ab21c8684871162bf87538863af1",
+  "checkpointRef": "refs/smartflows/08-named-workflows/T05/build-02",
+  "subtaskSpecSha256": "b89296bfdd96ae13c58a420e153c2f320dc5cd989a21965b64d5229fa61aa416",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/cli/bin.ts",
+      "src/cli/implementCommands.ts",
+      "src/cli/installer.ts",
+      "src/cli/serverClient.ts",
+      "src/cli/workflowCommands.test.ts",
+      "src/cli/workflowCommands.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Verified that the sole failure in `pnpm test --maxWorkers=4 --minWorkers=1` (`src/engine/implementation/scheduler.test.ts`, landing order `['T01', 'T03', 'T02', 'T04']` vs `['T01', 'T02', 'T03', 'T04']`) is an unrelated concurrency flake outside `src/cli/**`. Re-running `pnpm typecheck` and `src/engine/implementation/scheduler.test.ts` passed (13/13). No changes were needed to the T05 implementation in `src/cli/**`.",
+    "testsAdded": [],
+    "findingsLedgerEntries": [],
+    "noChangeReason": "The only failing test in the verification run (`src/engine/implementation/scheduler.test.ts > runSchedule > runs three waves to the end, and builds nothing twice on resume`) is an unrelated concurrency flake outside the owned `src/cli/**` paths (in wave 1, `T02` and `T03` run concurrently and `T03` landed before `T02`). Re-running `pnpm typecheck` and `vitest run src/engine/implementation/scheduler.test.ts` passed completely (13/13 tests in `scheduler.test.ts`). All CLI changes and tests in `src/cli/**` already passed and require no modification."
+  },
+  "unsandboxed": true
+}

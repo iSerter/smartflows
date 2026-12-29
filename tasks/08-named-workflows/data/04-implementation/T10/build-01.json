@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T04:20:48.968Z",
+  "id": "build-01",
+  "scopeId": "T10",
+  "runId": "run-02",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "b799a2cdfb6923f9dc4b3d6d679403336786168a",
+  "baseTreeSha": "b6813087acad37ac9f399089bc1ae7f7e3cb8cf2",
+  "startTreeSha": "b6813087acad37ac9f399089bc1ae7f7e3cb8cf2",
+  "treeSha": "2bda1b902947b823577d1f89741123fad9f228ee",
+  "codeTreeSha": "dd09a68b1d917e558c0ff8ec587d0c2b7aa2850e",
+  "checkpointRef": "refs/smartflows/08-named-workflows/T10/build-01",
+  "subtaskSpecSha256": "0eb924edd4b41ea717bc710115193f11957de41a4566168d2d2a04db2303dac4",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "CHANGELOG.md",
+      "README.md",
+      "docs/dev-guide/architecture.md",
+      "docs/dev-guide/github-automation.md",
+      "docs/dev-guide/implementation-factory.md",
+      "docs/dev-guide/quickstart.md",
+      "web/e2e/forms.e2e.ts",
+      "web/e2e/workflows.e2e.ts",
+      "web/src/features/settings/SettingsView.tsx",
+      "web/src/features/settings/WorkflowsTab.tsx",
+      "web/src/model/workflowSettings.test.ts",
+      "web/src/model/workflowSettings.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "T10 is done. On the final tree, `pnpm typecheck` passes and `pnpm test --maxWorkers=4 --minWorkers=1` passes (1670/1670). `pnpm test:browser` passed 46/46 after the last change under `web/`; only documentation changed after that run.\n\nOne earlier unit-test run had a single failure: a build-order assertion in `src/engine/implementation/service.test.ts` got `T01, T03, T02, T04`. That file passed alone, and the next full run passed. I did not change `src/`, so it looks timing-dependent and may show up again.\n\n**Browser tests**\n- The new `web/e2e/workflows.e2e.ts` covers the New Task form, Settings, the workflow change sheet and recovery of a task with a missing workflow.\n- `forms.e2e.ts` now uses the label \"Workflow\" and checks that its `plan-deep` task runs Clarify.\n- `secondary-views.e2e.ts` needed no change.\n\n**UI fixes found by the tests**\n- After a reload, the Workflows tab selected `plan-standard` because it chose before the config had loaded. It now selects the project's first workflow, or the default (`resolveSelectedWorkflow`, with a unit test).\n- The default-change notice read \"1 open task that follow the project\". It now reads \"1 open task that follows the project\".\n\n**Documentation**\n- I updated the README and the four guides, and created `CHANGELOG.md` with an \"Unreleased\" section.\n- I also added a `plan` row to the lock conflict table in `architecture.md`.\n\nAs planned, `.agents/skills/smartflows/SKILL.md` was not changed and still needs a manual update before the merge. `package.json` is unchanged.",
+    "testsAdded": [
+      "web/e2e/workflows.e2e.ts",
+      "web/e2e/forms.e2e.ts",
+      "web/src/model/workflowSettings.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

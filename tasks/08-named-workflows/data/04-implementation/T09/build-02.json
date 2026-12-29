@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T13:14:18.265Z",
+  "id": "build-02",
+  "scopeId": "T09",
+  "runId": "run-01",
+  "cause": "review-revision",
+  "passId": "code-review",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "f15c97ed455f90891402d449124e8bef75a5bb9b",
+  "baseTreeSha": "a3b9f2d97e2b55ed7f0fd0a6b8fa58f3b5b29b76",
+  "startTreeSha": "51ff024170a81940742f3fd81978b7057667513f",
+  "treeSha": "e99f594b0bfb7c6fe61bec463d0ffb6082b8a943",
+  "codeTreeSha": "0e0f236b3daf0bd4d09adf7dc906464028f02ced",
+  "checkpointRef": "refs/smartflows/08-named-workflows/T09/build-02",
+  "subtaskSpecSha256": "e225f95a6563b3560496d4bf1ba3c54cd8e1984db2627091d85bfdd91d14b241",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "web/src/features/settings/AgentsTab.tsx",
+      "web/src/features/settings/GitHubTab.tsx",
+      "web/src/features/settings/ImplementationTab.tsx",
+      "web/src/features/settings/PassesTab.tsx",
+      "web/src/features/settings/PlanningTab.tsx",
+      "web/src/features/settings/SettingsView.tsx",
+      "web/src/features/settings/WorkflowsTab.tsx",
+      "web/src/features/settings/implementationSettings.test.ts",
+      "web/src/model/settingsModel.test.ts",
+      "web/src/model/settingsModel.ts",
+      "web/src/model/workflowSettings.test.ts",
+      "web/src/model/workflowSettings.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Resolved both MAJOR findings and all MODERATE/MINOR feedback from review-01: (1) stopped trimming workflow descriptions on every keystroke in updateWorkflowMeta and trimmed on blur in WorkflowsTab.tsx; (2) added computeProjectPreviewEffective in settingsModel.ts and used it in SettingsView.tsx so project tabs always view and edit project-level slots without default workflow overrides leaking in; (3) updated applyWorkflowEditorRaw in workflowSettings.ts to preserve unknown keys on a workflow's implementation object when editing other sections or resetting allowed slots; (4) added key={effectiveSelected} on the workflow slot editor wrapper in WorkflowsTab.tsx so local editor state resets on workflow switch; (5) extracted and exported setWorkflowIntegrationReviewWaves in ImplementationTab.tsx and tested its write path directly in implementationSettings.test.ts. Verified with pnpm typecheck and pnpm test web/ (28 files, 210 tests passing).",
+    "testsAdded": [
+      "web/src/model/workflowSettings.test.ts",
+      "web/src/model/settingsModel.test.ts",
+      "web/src/features/settings/implementationSettings.test.ts"
+    ],
+    "findingsLedgerEntries": [
+      {
+        "findingId": "T09-build-01-code-review-review-01-F01",
+        "sourceId": "review-01",
+        "kind": "code_finding",
+        "title": "The workflow description field swallows spaces while typing",
+        "resolution": "fixed",
+        "summaryOfChange": "Updated updateWorkflowMeta in web/src/model/workflowSettings.ts to store typed description text without trimming on every keystroke (deleting the key only when empty or blank), added onBlur trimming in web/src/features/settings/WorkflowsTab.tsx, and added unit tests in web/src/model/workflowSettings.test.ts verifying trailing and internal spaces survive updates.",
+        "citedFile": "web/src/model/workflowSettings.ts",
+        "citedTest": "web/src/model/workflowSettings.test.ts"
+      },
+      {
+        "findingId": "T09-build-01-code-review-review-01-F02",
+        "sourceId": "review-01",
+        "kind": "code_finding",
+        "title": "Project tabs edit the default workflow's values and write them over the project's own slots",
+        "resolution": "fixed",
+        "summaryOfChange": "Added pure helper computeProjectPreviewEffective in web/src/model/settingsModel.ts that strips defaultWorkflow/workflows and resolves against the default workflow's base preset, updated web/src/features/settings/SettingsView.tsx to pass it to project tabs so workflow overrides never mask or overwrite project slots, and added unit tests in web/src/model/settingsModel.test.ts covering overridden planning, passes, agents, and integration slots.",
+        "citedFile": "web/src/features/settings/SettingsView.tsx",
+        "citedTest": "web/src/model/settingsModel.test.ts"
+      }
+    ]
+  },
+  "unsandboxed": true
+}

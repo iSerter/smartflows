@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T11:23:06.727Z",
+  "id": "build-01",
+  "scopeId": "T05",
+  "runId": "run-01",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "afcd9230527d687e02ac07cba1fbaa24e954dc47",
+  "baseTreeSha": "bb20a12ab337097663ac92ccae362c58202adea4",
+  "startTreeSha": "bb20a12ab337097663ac92ccae362c58202adea4",
+  "treeSha": "56e9ae99b207b8c009d5fbb02a144bd6f38b58af",
+  "codeTreeSha": "28f83c6145c2ab21c8684871162bf87538863af1",
+  "checkpointRef": "refs/smartflows/08-named-workflows/T05/build-01",
+  "subtaskSpecSha256": "b89296bfdd96ae13c58a420e153c2f320dc5cd989a21965b64d5229fa61aa416",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/cli/bin.ts",
+      "src/cli/implementCommands.ts",
+      "src/cli/installer.ts",
+      "src/cli/serverClient.ts",
+      "src/cli/workflowCommands.test.ts",
+      "src/cli/workflowCommands.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented CLI workflow commands, --workflow options, preset validation, server delegation, and task-scoped config previews for T05:\n- Added src/cli/workflowCommands.ts implementing `workflows [--json]` (printing the describeWorkflows catalog) and `workflow <slug> [name] [--follow-project] [--yes] [--json]` (inspecting via getTaskConfig, previewing and applying workflow changes via server delegation or direct engine calls, requiring confirmation or --yes without a TTY, and re-previewing updated effects without writing on WORKFLOW_CHANGE_STALE_TOKEN).\n- Added delegateWorkflowPreviewToServer and delegateSetWorkflowToServer in src/cli/serverClient.ts for POST /api/tasks/:slug/workflow/preview and POST /api/tasks/:slug/actions/set-workflow with repoRoot/projectId target fields, mapping 400 UNKNOWN_WORKFLOW to UnknownWorkflowError and 409 to WorkflowChangeRefusedError.\n- Updated src/cli/bin.ts: added --workflow to `new` (keeping --preset as an alias via choiceFromLegacyPreset, rejecting conflicting values, and printing a hint when naming the current default differs from following the project); switched `plan`, `propose`, `review`, `master`, `approve`, and `split` to requireTaskConfig(slug) for previews and early refusals while keeping project config for server delegation; passed cached registry.detectAll() detections and isClarifyAnsweredForCurrentBrief skipClarify to previewBatchCost; updated `status` to display the task's workflow and any missing workflow issue with valid names; updated `init` and `install --init` help text to list all four presets.\n- Updated src/cli/implementCommands.ts so `check`, `ack-protected-paths`, and `ack-baseline` enforce requireTaskConfig(slug) early while keeping project config for server delegation and leaving `allow-local`, `stop`, and `dismiss-escalation` usable when a workflow is missing.\n- Updated src/cli/installer.ts to validate --preset against PresetNameSchema before writing any files in both runProjectInit and runGlobalInstall.\n- Added comprehensive tests in src/cli/workflowCommands.test.ts covering all deliverables and edge cases.",
+    "testsAdded": [
+      "src/cli/workflowCommands.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T09:32:15.169Z",
+  "id": "build-01",
+  "scopeId": "T02",
+  "runId": "run-01",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "e550f9c7fd25b955770d8596323f83cfc09b0001",
+  "baseTreeSha": "f1a62e47935a4736c52266b9de4c40e9b032182f",
+  "startTreeSha": "f1a62e47935a4736c52266b9de4c40e9b032182f",
+  "treeSha": "073c970b030800700d8be3abf211e6d2fec0d3ce",
+  "codeTreeSha": "168eff3cd66bb5453f2b7e08b28029548e693d9a",
+  "checkpointRef": "refs/smartflows/08-named-workflows/T02/build-01",
+  "subtaskSpecSha256": "738646b1e1fa8e21cd3d10a419fa5805e707e4836580feaacb326b772632f095",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/cli/bin.ts",
+      "src/cli/implementCommands.test.ts",
+      "src/cli/implementCommands.ts",
+      "src/cli/sandboxCommands.ts",
+      "src/engine/clarifyGate.ts",
+      "src/engine/implementation/service.ts",
+      "src/engine/locks.ts",
+      "src/engine/state.ts",
+      "src/engine/taskWorkflow.test.ts",
+      "src/engine/workflows.ts",
+      "src/engine/worktreeFacade.test.ts",
+      "src/github/intake.ts",
+      "src/github/manager.ts",
+      "src/github/sync.ts",
+      "src/index.ts",
+      "src/schemas/artifacts.ts",
+      "src/server/actionStart.test.ts",
+      "src/server/app.ts",
+      "src/server/implementationRoutes.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented subtask T02: replaced SmartFlowsEngine.getConfig() with getProjectConfig(), getTaskConfig(slug) and requireTaskConfig(slug), and updated all call sites across src/engine, src/cli, src/server, src/github and their tests. Updated TaskManifestSchema to add optional workflow and relax preset to an optional string while still writing preset: basePreset on creation and adoption, and updated createTask({ slug, workflow? }) to validate/resolve workflows and read brief files before mkdir (with bin.ts, app.ts and intake.ts converting legacy preset inputs via choiceFromLegacyPreset). Threaded resolved task configs through nested planning/review/split/snapshot steps so each command resolves once, added expectedWorkflow verification under task.lock in registerInFlightCommand, added the plan lease in runPlanBatch (ending before getTaskStatus and task-updated on both completion and Clarify pause), wired workflowIssue gating into evaluateTaskState and TaskWorkflowWire into getTaskStatus, extracted isClarifyAnsweredForCurrentBrief into src/engine/clarifyGate.ts, exported hasRecords from src/engine/implementation/service.ts, and added comprehensive tests in src/engine/taskWorkflow.test.ts.",
+    "testsAdded": [
+      "src/engine/taskWorkflow.test.ts",
+      "src/server/actionStart.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

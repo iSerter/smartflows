@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T13:24:51.058Z",
+  "id": "build-01",
+  "scopeId": "W5",
+  "runId": "run-01",
+  "cause": "integration-fix",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "4ff58d8c28eb51acadccbdeb2f477d709b833c56",
+  "baseTreeSha": "e99f594b0bfb7c6fe61bec463d0ffb6082b8a943",
+  "startTreeSha": "e99f594b0bfb7c6fe61bec463d0ffb6082b8a943",
+  "treeSha": "e99f594b0bfb7c6fe61bec463d0ffb6082b8a943",
+  "codeTreeSha": "0e0f236b3daf0bd4d09adf7dc906464028f02ced",
+  "checkpointRef": "refs/smartflows/08-named-workflows/W5/build-01",
+  "subtaskSpecSha256": null,
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Verified `pnpm typecheck` and all 51 settings unit tests pass (`web/src/features/settings/implementationSettings.test.ts`, `web/src/model/settingsModel.test.ts`, `web/src/model/workflowSettings.test.ts`). Reproduced the sole integration test failure in `src/engine/implementation/scheduler.test.ts` (`runSchedule > runs three waves to the end, and builds nothing twice on resume`, receiving `['T01', 'T03', 'T02', 'T04']` instead of `['T01', 'T02', 'T03', 'T04']`) and confirmed it is an unrelated concurrent-landing ordering issue outside the owned paths for wave 5. Made no file edits.",
+    "testsAdded": [],
+    "findingsLedgerEntries": [],
+    "noChangeReason": "The only failing check in the wave 5 integration run is a pre-existing concurrency timing failure in `src/engine/implementation/scheduler.test.ts` (`runSchedule > runs three waves to the end, and builds nothing twice on resume`), where parallel wave-1 subtasks `T02` and `T03` land in order `['T01', 'T03', 'T02', 'T04']` instead of `['T01', 'T02', 'T03', 'T04']`. That file is unrelated to wave 5 / T09 (Web Settings) and outside this subtask's owned paths (`web/src/features/settings/**`, `web/src/model/settingsModel.ts`, `web/src/model/settingsModel.test.ts`, `web/src/model/workflowSettings.ts`, `web/src/model/workflowSettings.test.ts`), so no owned file can or should be modified to fix it. `pnpm typecheck` and all 51 unit tests for the wave 5 owned files pass."
+  },
+  "unsandboxed": true
+}

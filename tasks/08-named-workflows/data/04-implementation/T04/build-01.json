@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T10:16:09.818Z",
+  "id": "build-01",
+  "scopeId": "T04",
+  "runId": "run-01",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "2407f90510773fd269c6df8e19d61bab4345f639",
+  "baseTreeSha": "073c970b030800700d8be3abf211e6d2fec0d3ce",
+  "startTreeSha": "073c970b030800700d8be3abf211e6d2fec0d3ce",
+  "treeSha": "69bbfd742a8582f664bfc759b2a8cc0dcf006836",
+  "codeTreeSha": "7cd129c3b7bc5069fa8bcb70d895ea164a767a00",
+  "checkpointRef": "refs/smartflows/08-named-workflows/T04/build-01",
+  "subtaskSpecSha256": "b32d406f93d6cde6134ac82694ca7471bf5750dc5a5be6a8fcf349846e3999a5",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/engine/alerts.test.ts",
+      "src/engine/alerts.ts",
+      "src/engine/configLoader.implementation.test.ts",
+      "src/engine/configLoader.ts",
+      "src/engine/pairing.ts",
+      "src/engine/previewBatchCost.test.ts",
+      "src/engine/sandboxCleanup.test.ts",
+      "src/engine/sandboxCleanup.ts",
+      "src/server/app.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented T04: replaced reviewer arithmetic in `previewBatchCost` (`src/engine/configLoader.ts`) with `resolveCallableAgentId`, `assignCrossReviewers`, and `selectMasterPassReviewers` from `src/engine/pairing.ts`, added optional `detections` (default `{}`) and `skipClarify`, and turned `AgentUnavailableError`/`NoReviewerAvailableError` and missing peer reviewers into notes without throwing. Extended `runDoctor`, `collectAlertsForProject`, and `collectAuthAlerts` (`src/engine/alerts.ts`) to warn on broken named workflows or named workflows with uncallable agents while keeping `overallHealthy` judged by the project default, and to check sandbox readiness whenever the default or any named workflow builds. Created `src/engine/sandboxCleanup.ts` (`needsSandboxCleanup`) checking the project default, named workflows, existing task workflows, and implementation records (`hasRecords`) while tolerating unreadable tasks, and wired it into `reapSandboxes` in `src/server/app.ts`. Verified with `pnpm typecheck` and all unit/integration tests.",
+    "testsAdded": [
+      "src/engine/previewBatchCost.test.ts",
+      "src/engine/sandboxCleanup.test.ts",
+      "src/engine/configLoader.implementation.test.ts",
+      "src/engine/alerts.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

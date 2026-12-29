@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T10:39:49.567Z",
+  "id": "build-01",
+  "scopeId": "T07",
+  "runId": "run-01",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "46581bcd1afb9b3fa93595b6c9bd60b42f0af69c",
+  "baseTreeSha": "69bbfd742a8582f664bfc759b2a8cc0dcf006836",
+  "startTreeSha": "69bbfd742a8582f664bfc759b2a8cc0dcf006836",
+  "treeSha": "3b6804a2084cf85426e1ae0c7fd1caec36fb9fc0",
+  "codeTreeSha": "bcb0a5731f4d832cefed698a760396b18037cf4c",
+  "checkpointRef": "refs/smartflows/08-named-workflows/T07/build-01",
+  "subtaskSpecSha256": "4e03d4339cf0d035b75079733b6d4fb88a854579615f64fd6cce39eaa6436dc6",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/github/ghTransport.test.ts",
+      "src/github/ghTransport.ts",
+      "src/github/intake.test.ts",
+      "src/github/intake.ts",
+      "src/github/manager.test.ts",
+      "src/github/manager.ts",
+      "src/github/poller.ts",
+      "src/github/state.test.ts",
+      "src/github/types.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented GitHub workflow selection, validation, alert lifecycle, and queue resilience for subtask T07:\n- Moved shared `normalizeNextLinkPath` and added `paginateGhApi` in `src/github/ghTransport.ts` (treating HTTP errors, invalid responses, and exceeding `maxPages` as incomplete reads), reusing them across `src/github/intake.ts`, `src/github/manager.ts`, and `src/github/poller.ts`. Extended `FakeGhTransport` to track issue `labels` on `addIssue` and `addLabelEvent`.\n- Added optional `workflow: z.string().min(1).nullable().optional()` to `IssueRecordSchema` in `src/github/types.ts`, keeping existing state files readable while distinguishing undecided (`undefined`), follow-project (`null`), and named workflows.\n- Updated `IntakeWorker` in `src/github/intake.ts` to select a workflow after the author check and before claiming (only reading `/issues/{n}/events` when the issue currently carries a mapped label via `Object.hasOwn`, attributing each active mapped label to its latest `labeled` event by an allowlisted `User`, picking the newest trusted label, and falling back to `github.workflow` -> `choiceFromLegacyPreset(raw, github.preset)` -> `null`), validate the chosen workflow against `configRoot` via `resolveWorkflow` both after selection and directly before `ensureTaskWorktree` while no task exists, store the choice only after passing the check so resumed intakes keep it, and pass it to `createTask({ workflow })`.\n- On invalid/unavailable workflows or incomplete event reads, `IntakeWorker` raises a warning alert with issue number, workflow name, reason, and valid names, leaves/returns the issue to `queued` without storing the refused choice (preserving `claimCommentId`), creates no worktree/branch/task, and returns `false` from `processOne` so later queued issues are not blocked. Added `onClearAlert` to `IntakeWorkerOptions` and wired it in `src/github/manager.ts`, and made `IntakeWorker.drain()` single-flight with `kick()` to avoid concurrent drain races.\n- Verified with `pnpm typecheck` and unit/integration tests across `src/github/ghTransport.test.ts`, `src/github/state.test.ts`, `src/github/intake.test.ts`, and `src/github/manager.test.ts` (note: pre-existing `ps`-dependent lock tests in `sync.test.ts` and one test in `manager.test.ts` cannot run `ps` inside the builder sandbox, while all T07 tests and `pnpm typecheck` pass).",
+    "testsAdded": [
+      "src/github/ghTransport.test.ts",
+      "src/github/state.test.ts",
+      "src/github/intake.test.ts",
+      "src/github/manager.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

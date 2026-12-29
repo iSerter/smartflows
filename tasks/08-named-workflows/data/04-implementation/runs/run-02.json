@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T03:51:46.024Z",
+  "id": "run-02",
+  "mode": "local",
+  "baseSha": "052bbee7828530505e0451ecb54318a456becb01",
+  "startTipSha": "b799a2cdfb6923f9dc4b3d6d679403336786168a",
+  "branch": "smartflows/08-named-workflows",
+  "backend": "local",
+  "imageDigest": null,
+  "graphSha256": "10e43206ceb27fd54b885393ff2807857b2934ac75976c9aa9193011797cff8c",
+  "masterSha256": "e38071952f4918dbc95a85408a057197e2a3ba1b551486f593ed9b685127c861",
+  "configHash": "948aca0398e3411cddc89f046b491a5b0cb7fda5aec7daf5551f1d6190831dd3",
+  "selection": {},
+  "unsandboxed": true
+}

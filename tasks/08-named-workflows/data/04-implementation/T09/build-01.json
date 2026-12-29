@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T13:03:13.389Z",
+  "id": "build-01",
+  "scopeId": "T09",
+  "runId": "run-01",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "f15c97ed455f90891402d449124e8bef75a5bb9b",
+  "baseTreeSha": "a3b9f2d97e2b55ed7f0fd0a6b8fa58f3b5b29b76",
+  "startTreeSha": "a3b9f2d97e2b55ed7f0fd0a6b8fa58f3b5b29b76",
+  "treeSha": "51ff024170a81940742f3fd81978b7057667513f",
+  "codeTreeSha": "c6c4f0d0016b61eccf2416e760a0753768d1b270",
+  "checkpointRef": "refs/smartflows/08-named-workflows/T09/build-01",
+  "subtaskSpecSha256": "e225f95a6563b3560496d4bf1ba3c54cd8e1984db2627091d85bfdd91d14b241",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "web/src/features/settings/AgentsTab.tsx",
+      "web/src/features/settings/GitHubTab.tsx",
+      "web/src/features/settings/ImplementationTab.tsx",
+      "web/src/features/settings/PassesTab.tsx",
+      "web/src/features/settings/PlanningTab.tsx",
+      "web/src/features/settings/SettingsView.tsx",
+      "web/src/features/settings/WorkflowsTab.tsx",
+      "web/src/features/settings/implementationSettings.test.ts",
+      "web/src/model/settingsModel.test.ts",
+      "web/src/model/settingsModel.ts",
+      "web/src/model/workflowSettings.test.ts",
+      "web/src/model/workflowSettings.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented Web Settings workflow management (T09): added pure workflow config operations in web/src/model/workflowSettings.ts (name validation, add, duplicate, rename updating defaultWorkflow/github.workflow/github.workflowLabels, blocked removal naming references, built-in vs named default switching without stale keys, slot source resolution, default-workflow override detection, GitHub workflow/label helpers, and open task impact queries), extended findAgentReferences in web/src/model/settingsModel.ts across workflows that inherit project agents, added WorkflowsTab.tsx and registered it in SettingsView.tsx (alongside the Default workflow header select and pre-save affected-task notice), updated ImplementationTab with workflow scope and issuePrefix (hiding project-only cards and writing only reviewWaves for integration), marked default-workflow-overridden slots on project tabs, and added workflow select and label mapping editor to GitHubTab.",
+    "testsAdded": [
+      "web/src/model/workflowSettings.test.ts",
+      "web/src/model/settingsModel.test.ts",
+      "web/src/features/settings/implementationSettings.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

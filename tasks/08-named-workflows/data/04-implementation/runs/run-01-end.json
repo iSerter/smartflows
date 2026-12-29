@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T13:34:33.960Z",
+  "id": "run-01-end",
+  "runId": "run-01",
+  "outcome": "paused",
+  "reasons": [
+    {
+      "reason": "checks-failed",
+      "scopeId": "W5",
+      "message": "1 of 2 check(s) failed: `pnpm test --maxWorkers=4 --minWorkers=1` (exit code 1)\n\nAll 2 repair round(s) are used.",
+      "evidencePaths": [
+        "W5/check-03.json",
+        "W5/build-02.json"
+      ]
+    }
+  ],
+  "tipSha": "4ff58d8c28eb51acadccbdeb2f477d709b833c56"
+}

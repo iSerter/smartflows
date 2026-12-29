@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T13:14:19.684Z",
+  "id": "findings-ledger-01",
+  "scopeId": "T09",
+  "buildId": "build-02",
+  "treeSha": "e99f594b0bfb7c6fe61bec463d0ffb6082b8a943",
+  "codeTreeSha": "0e0f236b3daf0bd4d09adf7dc906464028f02ced",
+  "entries": [
+    {
+      "findingId": "T09-build-01-code-review-review-01-F01",
+      "sourceId": "review-01",
+      "kind": "code_finding",
+      "title": "The workflow description field swallows spaces while typing",
+      "resolution": "fixed",
+      "summaryOfChange": "Updated updateWorkflowMeta in web/src/model/workflowSettings.ts to store typed description text without trimming on every keystroke (deleting the key only when empty or blank), added onBlur trimming in web/src/features/settings/WorkflowsTab.tsx, and added unit tests in web/src/model/workflowSettings.test.ts verifying trailing and internal spaces survive updates.",
+      "citedFile": "web/src/model/workflowSettings.ts",
+      "citedTest": "web/src/model/workflowSettings.test.ts"
+    },
+    {
+      "findingId": "T09-build-01-code-review-review-01-F02",
+      "sourceId": "review-01",
+      "kind": "code_finding",
+      "title": "Project tabs edit the default workflow's values and write them over the project's own slots",
+      "resolution": "fixed",
+      "summaryOfChange": "Added pure helper computeProjectPreviewEffective in web/src/model/settingsModel.ts that strips defaultWorkflow/workflows and resolves against the default workflow's base preset, updated web/src/features/settings/SettingsView.tsx to pass it to project tabs so workflow overrides never mask or overwrite project slots, and added unit tests in web/src/model/settingsModel.test.ts covering overridden planning, passes, agents, and integration slots.",
+      "citedFile": "web/src/features/settings/SettingsView.tsx",
+      "citedTest": "web/src/model/settingsModel.test.ts"
+    }
+  ]
+}

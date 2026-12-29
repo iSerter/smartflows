@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T10:05:55.754Z",
+  "id": "build-01",
+  "scopeId": "T03",
+  "runId": "run-01",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "2407f90510773fd269c6df8e19d61bab4345f639",
+  "baseTreeSha": "073c970b030800700d8be3abf211e6d2fec0d3ce",
+  "startTreeSha": "073c970b030800700d8be3abf211e6d2fec0d3ce",
+  "treeSha": "d46f18c3344a6ed0413245618892c9cab6fd87f1",
+  "codeTreeSha": "080fca4a37c5219b6e41b101f555c23ce9764e03",
+  "checkpointRef": "refs/smartflows/08-named-workflows/T03/build-01",
+  "subtaskSpecSha256": "5edfc5d4f17e938b3cd7bd75ea8fcf5cf91f50fa05774ed1cd2fe5b369ab9a1b",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/engine/state.rubric.test.ts",
+      "src/engine/state.ts",
+      "src/engine/workflowChange.test.ts",
+      "src/engine/workflowChange.ts",
+      "src/engine/workflows.ts",
+      "src/index.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented rubric-aware pass identity in `evaluatePassProvenance` (`src/engine/state.ts`) so exact SHA matching, provenance verification, latest unverified review reporting, and causing later-pass matching all require both `passId` and `rubric` to match (`findLastFullyVerifiedSha` follows from it). Added `src/engine/workflowChange.ts` with `WorkflowChangeRefusedError` (distinguishing `WORKFLOW_CHANGE_STALE_TOKEN` from `WORKFLOW_CHANGE_REFUSED`) and synchronous `computeWorkflowChange`, evaluating old and new configs to compute pass transitions by `(id, rubric)`, approval withdrawal (only when the new workflow introduces an unverified pass not already open under the old one, or any unverified pass when recovering from a missing workflow), before/after snapshots (badge, nextRunStep, canSplit, canImplement), human-readable notes, and a deterministic SHA-256 preview token covering choices, resolved configs, plan/ledger/review hashes, approval, and effects. Added `previewTaskWorkflow` and `setTaskWorkflow` on `SmartFlowsEngine` (`src/engine/workflows.ts`) with worktree delegation, `configRoot` resolution, atomic check-recompute-compare-write under `task.lock` (never taking the landing lock), `task-updated` emission, and exports from `src/index.ts`. Verified with `pnpm typecheck` and `pnpm test --maxWorkers=4 --minWorkers=1` (123 test files, 1585 tests passing).",
+    "testsAdded": [
+      "src/engine/state.rubric.test.ts",
+      "src/engine/workflowChange.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

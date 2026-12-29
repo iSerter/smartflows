@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T08:59:16.352Z",
+  "id": "review-01",
+  "scopeId": "W0",
+  "kind": "integration",
+  "runId": "run-01",
+  "passId": "integration-review",
+  "rubric": "builtin:integration-review",
+  "reviewerAgentId": "agy-gemini",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-high",
+  "authorAgentIds": [
+    "agy-gemini-medium"
+  ],
+  "sameFamilyWarning": true,
+  "treeSha": "f1a62e47935a4736c52266b9de4c40e9b032182f",
+  "codeTreeSha": "093151b360512144a82d9ecd4baeba2d9533e1a2",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved Wave 0 (T01). All shared contracts across Zod schemas, JSON Schema, the zero-import workflowLayers module, Node resolveWorkflow, browser computePreviewEffective, workflowCatalog, configLoader load/save validation, GitHub safety checks, and wireTypes are consistent, well-tested (pnpm typecheck and 120 test suites / 1561 tests passing), respect subtask boundaries and protected paths, and provide a clean foundation for Waves 1+ (T02–T10). Only one minor error-path attribution nuance was noted in saveProjectConfig.",
+  "findings": [
+    {
+      "id": "W0-integration-review-review-01-F01",
+      "category": "error-reporting",
+      "severity": "MINOR",
+      "title": "Default custom workflow save error prefixes top-level project override path with workflow name",
+      "evidence": "In `saveProjectConfig`, when `resolveEffectiveConfig(raw)` throws `WorkflowUnavailableError` and `raw.defaultWorkflow` points to an entry in `raw.workflows`, `issuePath` is unconditionally prefixed with `workflows.${raw.defaultWorkflow}.`. Because tasks following the project inherit top-level process overrides that the default workflow omits, a broken top-level slot (such as `planning.clarify.agent` referencing an unknown agent while `workflows.<default>` does not define `planning.clarify`) is reported at `workflows.<default>.planning.clarify.agent` instead of `planning.clarify.agent`.",
+      "suggestedFix": "Only prefix `err.path` with `workflows.${raw.defaultWorkflow}.` when the offending slot is defined on `raw.workflows[raw.defaultWorkflow]` (or inherited from its base preset because the project did not override it), and keep the top-level `err.path` when the slot came from top-level `raw`.",
+      "anchor": {
+        "kind": "code_location",
+        "file": "src/engine/configLoader.ts",
+        "startLine": 148,
+        "endLine": 158
+      }
+    }
+  ],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "Verified zero-import browser boundary for src/schemas/workflowLayers.ts, src/schemas/githubSafety.ts, and src/schemas/wireTypes.ts, as well as parity between Node resolveWorkflow and browser computePreviewEffective across follow-project and named-workflow choices.",
+    "Verified Zod / JSON Schema parity (36 object schemas in implementationConfig.test.ts), Object.hasOwn lookups for workflow names and workflowLabels, strict rejection of project-only keys and reserved names, and all four effectiveGithubEnabled call sites in src/github/manager.ts plus alerts.ts and GitHubTab/SettingsView.",
+    "Contracts exported by T01 (workflowLayers, resolveWorkflow/UnknownWorkflowError/WorkflowUnavailableError, describeWorkflows, wireTypes) align cleanly with downstream subtasks T02–T10; ApiErrorCodeWire intentionally awaits T06 for UNKNOWN_WORKFLOW."
+  ],
+  "unsandboxed": true
+}

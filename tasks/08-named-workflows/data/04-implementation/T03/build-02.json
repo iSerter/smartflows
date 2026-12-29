@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T10:34:54.714Z",
+  "id": "build-02",
+  "scopeId": "T03",
+  "runId": "run-01",
+  "cause": "review-revision",
+  "passId": "code-review",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "2407f90510773fd269c6df8e19d61bab4345f639",
+  "baseTreeSha": "073c970b030800700d8be3abf211e6d2fec0d3ce",
+  "startTreeSha": "d46f18c3344a6ed0413245618892c9cab6fd87f1",
+  "treeSha": "6437ced182bfc57cf9b794c40720b83680ba0a9d",
+  "codeTreeSha": "2144bddc7ba48a33576d78396d789c3fa2e0cc56",
+  "checkpointRef": "refs/smartflows/08-named-workflows/T03/build-02",
+  "subtaskSpecSha256": "5edfc5d4f17e938b3cd7bd75ea8fcf5cf91f50fa05774ed1cd2fe5b369ab9a1b",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/engine/state.rubric.test.ts",
+      "src/engine/state.ts",
+      "src/engine/workflowChange.test.ts",
+      "src/engine/workflowChange.ts",
+      "src/engine/workflows.ts",
+      "src/index.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Resolved both review findings: (1) computeWorkflowChange in src/engine/workflowChange.ts now withdraws any recorded manifest.approval whenever passesBecomingOpen is non-empty, even if the plan on disk currently differs from approvedSha256, preventing an earlier approval from becoming active again if the old plan text is later restored; (2) setTaskWorkflow in src/engine/workflows.ts now emits task-updated immediately after the locked manifest write and before autoCommitTask so SSE/UI listeners always observe the applied change even if a commit hook fails. Added tests in src/engine/workflowChange.test.ts covering both scenarios. Verified pnpm typecheck and all 123 test files pass.",
+    "testsAdded": [
+      "src/engine/workflowChange.test.ts"
+    ],
+    "findingsLedgerEntries": [
+      {
+        "findingId": "T03-build-01-code-review-review-01-F01",
+        "sourceId": "review-01",
+        "kind": "code_finding",
+        "title": "An approval that does not match the current plan text survives the change and becomes valid again later",
+        "resolution": "fixed",
+        "summaryOfChange": "Changed approval withdrawal in computeWorkflowChange to check Boolean(manifest.approval) && passesBecomingOpen.length > 0 instead of requiring manifest.approval.approvedSha256 to match diskMasterSha256, keeping hasActiveApproval only for note wording and the APPROVED_AUTO split note. Added a test verifying that editing an approved plan to B, switching to a workflow with an extra pass, and restoring A leaves no approval and causes requireApprovedGraph to refuse.",
+        "citedFile": "src/engine/workflowChange.ts",
+        "citedTest": "src/engine/workflowChange.test.ts"
+      }
+    ]
+  },
+  "unsandboxed": true
+}

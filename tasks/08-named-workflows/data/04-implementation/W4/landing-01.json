@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T12:49:06.758Z",
+  "id": "landing-01",
+  "scopeId": "W4",
+  "kind": "integration-fix",
+  "runId": "run-01",
+  "buildId": "build-01",
+  "parentSha": "f66f6f8741fde64a8b1879cb16bf837237a755da",
+  "commitSha": "f15c97ed455f90891402d449124e8bef75a5bb9b",
+  "treeSha": "a3b9f2d97e2b55ed7f0fd0a6b8fa58f3b5b29b76",
+  "codeTreeSha": "773682360d473db3ad0165c9a836a85e81d84a32",
+  "patchId": null,
+  "subtaskSpecSha256": null,
+  "rebased": false,
+  "reviewCarriedOver": false,
+  "hotFiles": [],
+  "recovered": false,
+  "unsandboxed": true
+}

@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T11:31:55.792Z",
+  "id": "build-01",
+  "scopeId": "T06",
+  "runId": "run-01",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "afcd9230527d687e02ac07cba1fbaa24e954dc47",
+  "baseTreeSha": "bb20a12ab337097663ac92ccae362c58202adea4",
+  "startTreeSha": "bb20a12ab337097663ac92ccae362c58202adea4",
+  "treeSha": "58f084c76f23d975a19225ac3f01f2deb2886c90",
+  "codeTreeSha": "b296f4a85c0780249d75095e4f13fa439d72ff26",
+  "checkpointRef": "refs/smartflows/08-named-workflows/T06/build-01",
+  "subtaskSpecSha256": "85ea2c2731f9c266d467274f26fdcdcfe6c5089a3aab35c0ffe586983d46677d",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/schemas/wireTypes.test.ts",
+      "src/schemas/wireTypes.ts",
+      "src/server/app.ts",
+      "src/server/errorRoutes.test.ts",
+      "src/server/errors.ts",
+      "src/server/implementationRoutes.ts",
+      "src/server/operations.test.ts",
+      "src/server/operations.ts",
+      "src/server/workflowRoutes.test.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented the T06 Server API deliverables: (1) added `workflows` catalog (`describeWorkflows`) to `GET` and `PUT /api/config`, returned `workflow: TaskWorkflowWire` on task list, detail, and creation, and added a strict `CreateTaskBodySchema` accepting `workflow` (name or `null`) and `preset` alias while refusing conflicting values; (2) updated `POST /api/tasks/:slug/preview` and `PreviewRequestSchema` to accept `workflow` and `preset` (refusing conflicting values), resolve overrides without touching the task, fall back to `requireTaskConfig(slug)` or project config for `_new`, and pass cached `detections` and `skipClarify` to `previewBatchCost`; (3) registered strict `POST /api/tasks/:slug/workflow/preview` and dedicated `POST /api/tasks/:slug/actions/set-workflow` before `/actions/:action`, enforcing `expectedActivity` and active-operation exclusion synchronously in `TaskOperations.start`; (4) added `manifest.workflow` to `TaskOperations.token`, added `UNKNOWN_WORKFLOW`, `WORKFLOW_CHANGE_STALE_TOKEN`, and `WORKFLOW_CHANGE_REFUSED` to `ApiErrorCodeWire`, and mapped `UnknownWorkflowError` (400 + `validNames`), `WorkflowUnavailableError` (400 + `reason`), and `WorkflowChangeRefusedError` (409) in `errorResponse`; (5) ensured `loadImplementationPreview` falls back to `requireTaskConfig` while stop, dismiss, details, and diff remain usable with a missing workflow. Verified with `pnpm typecheck` and unit/integration tests.",
+    "testsAdded": [
+      "src/server/workflowRoutes.test.ts",
+      "src/server/operations.test.ts",
+      "src/server/errorRoutes.test.ts",
+      "src/schemas/wireTypes.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

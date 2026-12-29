@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T12:45:23.121Z",
+  "id": "build-01",
+  "scopeId": "W4",
+  "runId": "run-01",
+  "cause": "integration-fix",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "f66f6f8741fde64a8b1879cb16bf837237a755da",
+  "baseTreeSha": "a3b9f2d97e2b55ed7f0fd0a6b8fa58f3b5b29b76",
+  "startTreeSha": "a3b9f2d97e2b55ed7f0fd0a6b8fa58f3b5b29b76",
+  "treeSha": "a3b9f2d97e2b55ed7f0fd0a6b8fa58f3b5b29b76",
+  "codeTreeSha": "773682360d473db3ad0165c9a836a85e81d84a32",
+  "checkpointRef": "refs/smartflows/08-named-workflows/W4/build-01",
+  "subtaskSpecSha256": null,
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Verified that no wave 4 code change is needed. The single failure in `src/engine/implementation/scheduler.test.ts` (`expected ['T01', 'T03', 'T02', 'T04'] to deeply equal ['T01', 'T02', 'T03', 'T04']`) is a pre-existing concurrency timing flake between parallel wave-1 subtasks T02 and T03 in an unowned engine test file, unrelated to wave 4 (`web/src/**`). Confirmed `pnpm typecheck`, all 27 `web/` test files (195 tests), and an isolated run of `scheduler.test.ts -t \"runs three waves\"` all pass.",
+    "testsAdded": [],
+    "findingsLedgerEntries": [],
+    "noChangeReason": "The only failing test in the wave 4 check (`src/engine/implementation/scheduler.test.ts > runSchedule > runs three waves to the end, and builds nothing twice on resume`) is a pre-existing timing race in the scheduler test itself: wave 1 runs T02 and T03 concurrently with `maxConcurrent: 2`, and `createLandingQueue` only sorts subtasks that are waiting simultaneously, so when T03 finishes its checks/review before T02 enters the queue, `landedOrder()` is `['T01', 'T03', 'T02', 'T04']` instead of `['T01', 'T02', 'T03', 'T04']`. Wave 4 (T08) only owns `web/src/**` files, which are not imported by `scheduler.test.ts`, and `src/engine/implementation/scheduler.test.ts` is outside the owned paths. Re-running the test in isolation passed (`1 passed`), `pnpm typecheck` passed, and all 27 web test files (195 tests) pass with no changes needed."
+  },
+  "unsandboxed": true
+}

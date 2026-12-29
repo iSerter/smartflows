@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T11:44:26.548Z",
+  "id": "landing-01",
+  "scopeId": "T05",
+  "kind": "subtask",
+  "runId": "run-01",
+  "buildId": "build-02",
+  "parentSha": "4385f3e624afeac2c909cf47c09b2566cf3861ce",
+  "commitSha": "31ca279622583d4aa04e5530598b320acf8f94b7",
+  "treeSha": "aba168ea407752c3f378b6e9d42ecea0eadcce8a",
+  "codeTreeSha": "5cf436073ff17107d5633ca16c9e68306d5ea315",
+  "patchId": "8236d384cacf4b5645ad147b68d93d901d5b468e",
+  "subtaskSpecSha256": "b89296bfdd96ae13c58a420e153c2f320dc5cd989a21965b64d5229fa61aa416",
+  "rebased": true,
+  "reviewCarriedOver": true,
+  "hotFiles": [],
+  "recovered": false,
+  "unsandboxed": true
+}

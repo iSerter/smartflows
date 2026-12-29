@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T10:42:22.779Z",
+  "id": "review-02",
+  "scopeId": "T03",
+  "kind": "code",
+  "runId": "run-01",
+  "buildId": "build-02",
+  "passId": "code-review",
+  "rubric": "builtin:code-review",
+  "reviewerAgentId": "claude-opus-medium",
+  "family": "anthropic",
+  "configuredModel": "opus",
+  "reportedModel": "claude-opus-5-6",
+  "authorAgentIds": [
+    "agy-gemini-medium"
+  ],
+  "sameFamilyWarning": false,
+  "treeSha": "6437ced182bfc57cf9b794c40720b83680ba0a9d",
+  "codeTreeSha": "2144bddc7ba48a33576d78396d789c3fa2e0cc56",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved with no findings, based on reading the code; I did not run the tests.\n\n- **Rubric identity:** `evaluatePassProvenance` filters reviews by `(passId, rubric)` for the exact SHA, for provenance and for the latest review. The causing review must match the configured pass's rubric. `findLastFullyVerifiedSha` follows from the same function, and the `runMaster` loop stays consistent with it.\n- **Preview and effects:** `computeWorkflowChange` is synchronous and compares passes by `(id, rubric)`. It handles a missing old workflow, and its token covers both choices, both configs, the plan, ledger, reviews, approval and effects.\n- **Applying the change:** `setTaskWorkflow` reloads config, manifest and live runs under one `task.lock`, compares the token before any write, and never takes the landing lock. It emits `task-updated` after the write.\n- **GitHub tasks:** both methods delegate to the worktree engine and resolve definitions through `configRoot`.\n- **Refusals:** live runs, closed tasks, unknown or unavailable targets, and existing or corrupt implementation records are all refused.\n- **Races:** `runApprove`, `runSplit` and `runMaster` pass `expectedWorkflow` to the lease, so a workflow change that lands first makes them refuse.\n- **Ledger:** the earlier MAJOR finding is fixed. Withdrawal now depends on whether any approval record exists, not on whether it matches the plan on disk. A regression test covers restoring the old plan text.\n- **Tests:** they cover the cases listed in the spec and would fail without the new behaviour.",
+  "findings": [],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "When the old workflow is missing, the note 'The existing split did not know the configured hot files' is shown for any split task whose new workflow builds. The deleted workflow may have built too, so the note can be wrong. It is only advisory.",
+    "If `git.autoCommit` is on and a commit hook fails, `setTaskWorkflow` rejects although the change is already saved and `task-updated` was emitted. A test asserts this. T05 and T06 should not present that error as 'nothing changed'.",
+    "The race test runs both orders one after the other instead of truly concurrently. That is acceptable, because both sides are serialized by `task.lock`."
+  ],
+  "unsandboxed": true
+}

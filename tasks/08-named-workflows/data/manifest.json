@@ -2,7 +2,7 @@
   "version": 1,
   "slug": "08-named-workflows",
   "createdAt": "2026-12-27T13:54:00.268Z",
-  "updatedAt": "2026-12-28T08:06:26.173Z",
+  "updatedAt": "2026-12-29T04:34:16.336Z",
   "preset": "plan-standard",
   "brief": {
     "path": "00-task-brief.md",
@@ -178,5 +178,9 @@
       "subtasks/T09-web-workflow-settings.md",
       "subtasks/T10-final-integration.md"
     ]
+  },
+  "implementation": {
+    "indexPath": "data/04-implementation/index.json",
+    "sha256": "c1f3473ebbc43904d29763838fce7557ff3b7494568b14e2a24d8d75419e2523"
   }
 }

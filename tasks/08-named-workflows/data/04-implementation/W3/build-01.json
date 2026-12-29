@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T12:15:22.717Z",
+  "id": "build-01",
+  "scopeId": "W3",
+  "runId": "run-01",
+  "cause": "integration-fix",
+  "status": "completed",
+  "requestedAgentId": "agy-gemini-medium",
+  "agentId": "agy-gemini-medium",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-medium",
+  "baseCommitSha": "31ca279622583d4aa04e5530598b320acf8f94b7",
+  "baseTreeSha": "aba168ea407752c3f378b6e9d42ecea0eadcce8a",
+  "startTreeSha": "aba168ea407752c3f378b6e9d42ecea0eadcce8a",
+  "treeSha": "aba168ea407752c3f378b6e9d42ecea0eadcce8a",
+  "codeTreeSha": "5cf436073ff17107d5633ca16c9e68306d5ea315",
+  "checkpointRef": "refs/smartflows/08-named-workflows/W3/build-01",
+  "subtaskSpecSha256": null,
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Verified that pnpm typecheck passes and investigated the wave 3 integration test failure in src/engine/implementation/scheduler.test.ts:31. Confirmed it is a pre-existing parallel-landing order flake between T02 and T03 in wave 1, unrelated to T05/T06 and outside the allowed owned paths, so no files were modified.",
+    "testsAdded": [],
+    "findingsLedgerEntries": [],
+    "noChangeReason": "No changes are needed in wave 3's owned paths (src/cli/**, src/server/**, src/schemas/wireTypes.ts, src/schemas/wireTypes.test.ts). The sole failure in the wave 3 integration check is an unrelated pre-existing concurrency timing flake in src/engine/implementation/scheduler.test.ts:31 (\"runs three waves to the end, and builds nothing twice on resume\"), where wave 1 runs T02 and T03 concurrently and T03 can enter createLandingQueue and land before T02, yielding ['T01', 'T03', 'T02', 'T04'] instead of ['T01', 'T02', 'T03', 'T04']. That file is outside wave 3's owned paths and unaffected by T05/T06. pnpm typecheck passes cleanly."
+  },
+  "unsandboxed": true
+}

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T12:53:43.321Z",
+  "id": "gate-01",
+  "scopeId": "W4",
+  "wave": 4,
+  "runId": "run-01",
+  "tipSha": "f15c97ed455f90891402d449124e8bef75a5bb9b",
+  "treeSha": "a3b9f2d97e2b55ed7f0fd0a6b8fa58f3b5b29b76",
+  "codeTreeSha": "773682360d473db3ad0165c9a836a85e81d84a32",
+  "graphSha256": "10e43206ceb27fd54b885393ff2807857b2934ac75976c9aa9193011797cff8c",
+  "configHash": "948aca0398e3411cddc89f046b491a5b0cb7fda5aec7daf5551f1d6190831dd3",
+  "subtaskIds": [
+    "T08"
+  ],
+  "checkId": "check-02",
+  "reviewIds": [
+    "review-01"
+  ],
+  "approvedPassIds": [
+    "integration-review"
+  ],
+  "final": false,
+  "passed": true,
+  "unsandboxed": true
+}

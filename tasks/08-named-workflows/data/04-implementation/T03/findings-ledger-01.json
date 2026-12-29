@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T10:34:56.835Z",
+  "id": "findings-ledger-01",
+  "scopeId": "T03",
+  "buildId": "build-02",
+  "treeSha": "6437ced182bfc57cf9b794c40720b83680ba0a9d",
+  "codeTreeSha": "2144bddc7ba48a33576d78396d789c3fa2e0cc56",
+  "entries": [
+    {
+      "findingId": "T03-build-01-code-review-review-01-F01",
+      "sourceId": "review-01",
+      "kind": "code_finding",
+      "title": "An approval that does not match the current plan text survives the change and becomes valid again later",
+      "resolution": "fixed",
+      "summaryOfChange": "Changed approval withdrawal in computeWorkflowChange to check Boolean(manifest.approval) && passesBecomingOpen.length > 0 instead of requiring manifest.approval.approvedSha256 to match diskMasterSha256, keeping hasActiveApproval only for note wording and the APPROVED_AUTO split note. Added a test verifying that editing an approved plan to B, switching to a workflow with an extra pass, and restoring A leaves no approval and causes requireApprovedGraph to refuse.",
+      "citedFile": "src/engine/workflowChange.ts",
+      "citedTest": "src/engine/workflowChange.test.ts"
+    }
+  ]
+}

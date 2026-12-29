@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-28T10:23:50.932Z",
+  "id": "review-01",
+  "scopeId": "T04",
+  "kind": "code",
+  "runId": "run-01",
+  "buildId": "build-01",
+  "passId": "code-review",
+  "rubric": "builtin:code-review",
+  "reviewerAgentId": "claude-opus-medium",
+  "family": "anthropic",
+  "configuredModel": "opus",
+  "reportedModel": "claude-opus-5-6",
+  "authorAgentIds": [
+    "agy-gemini-medium"
+  ],
+  "sameFamilyWarning": false,
+  "treeSha": "69bbfd742a8582f664bfc759b2a8cc0dcf006836",
+  "codeTreeSha": "7cd129c3b7bc5069fa8bcb70d895ea164a767a00",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved: no BLOCKER or MAJOR findings. This was a read-only review and I ran no tests. I compared previewBatchCost with runPlanBatch, runPropose, runCrossReviewsForProposals and runMaster. It uses the same resolvers and arguments, so fallbacks count for the agent that really runs. No separate reviewer arithmetic is left for plan, propose and master, and skipInitialSynthesis still removes exactly two turns. AgentUnavailableError and NoReviewerAvailableError become notes. Startup cleanup covers all four reasons, resolves worktree tasks through getTaskDir, and tolerates unreadable tasks. Overall health still depends only on the project's default, and the GitHub alert names the setting and the valid names. The new tests compare previews with real fake-agent starts per agent for all four presets. The remaining findings concern the accuracy of sandbox alerts when several building configs are combined, plus one misplaced doc comment.",
+  "findings": [
+    {
+      "id": "T04-build-01-code-review-review-01-F01",
+      "category": "correctness",
+      "severity": "MODERATE",
+      "title": "Sandbox login alerts mix up agents when a workflow redefines an agent ID",
+      "evidence": "A named workflow may replace `agents` as a whole (`flattenWorkflow` uses `wf.agents`), so one agent ID can mean different providers in two building configs. `probeBuilderLogins` merges all configs into groups that keep only agent IDs, so the same ID can end up in two groups. In `collectSandboxAlerts`, `loginOf(agentId)` returns the first group containing the ID, and `seenBuilderIds` skips the ID for every later config. Example: the default builds with `builder` on claude-code (login ready) and workflow `ship` defines `builder` on codex (no login). The codex login is probed, but no alert is raised for `ship`. In the opposite case the wrong provider is blamed.",
+      "suggestedFix": "Look up the login by the agent's provider (and model for opencode) from the config being checked, not by ID alone. Deduplicate on agent ID plus provider/model, and keep alert IDs unique when an ID maps to two providers. Add a test with a workflow that overrides `agents`.",
+      "anchor": {
+        "kind": "code_location",
+        "file": "src/engine/alerts.ts",
+        "startLine": 161,
+        "endLine": 181
+      }
+    },
+    {
+      "id": "T04-build-01-code-review-review-01-F02",
+      "category": "correctness",
+      "severity": "MODERATE",
+      "title": "One workflow's missing local builder is reported as a machine-wide critical problem",
+      "evidence": "With backend `local`, the loop runs `findMissingAgent` for each building config and keeps the first problem as `agentProblem`, without recording which config it came from. `collectSandboxAlerts` then raises the critical alert 'No agent can build or review on this machine'. If the default builds fine and only one named workflow has no callable builder or reviewer, that title is false and the user cannot see which workflow is affected. Problems in later workflows are dropped because of the `break`. The plan asks for a warning per named workflow.",
+      "suggestedFix": "Keep `agentProblem` for the project's default. Report problems of named workflows as warnings that name the workflow, for example through `workflowWarnings`, and collect all of them instead of stopping at the first.",
+      "anchor": {
+        "kind": "code_location",
+        "file": "src/engine/configLoader.ts",
+        "startLine": 629,
+        "endLine": 644
+      }
+    },
+    {
+      "id": "T04-build-01-code-review-review-01-F03",
+      "category": "documentation",
+      "severity": "MINOR",
+      "title": "The doc comment of assignCrossReviewers is now attached to the new type",
+      "evidence": "`ProposalForCrossReview` was inserted between the JSDoc block with the cross-review pairing rules and `assignCrossReviewers`. Editors now show those rules for the type, and the function has no documentation.",
+      "suggestedFix": "Move the `ProposalForCrossReview` type above the JSDoc block, so that the comment directly precedes `assignCrossReviewers` again.",
+      "anchor": {
+        "kind": "code_location",
+        "file": "src/engine/pairing.ts",
+        "startLine": 130,
+        "endLine": 146
+      }
+    }
+  ],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "For plan, propose, review and master, an agent ID that does not exist in the config now makes previewBatchCost throw 'Unknown agent ...' instead of counting it. This matches what the engine does and is outside the two error types that must become notes. T05 and T06 should make sure that the CLI and POST /preview show it as a user error.",
+    "The startup test in implementationRoutes.test.ts still covers only the project-default reason through the server. The other three reasons are covered by unit tests of needsSandboxCleanup.",
+    "The preview cannot know `reportedModel`, which assignCrossReviewers also uses to exclude reviewers. The count can therefore differ in the rare case where a provider reports another model than the configured one."
+  ],
+  "unsandboxed": true
+}
