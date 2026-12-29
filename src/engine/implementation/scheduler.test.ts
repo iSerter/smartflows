@@ -28,7 +28,9 @@ describe('runSchedule', () => {
       }
     })
     expect(await t.schedule()).toMatchObject({ outcome: 'ready-to-merge', reasons: [], warnings: [] })
-    expect(landedOrder()).toEqual(['T01', 'T02', 'T03', 'T04'])
+    const order = landedOrder()
+    // T02 and T03 are built in parallel, so either of them may land first.
+    expect([order[0], ...order.slice(1, 3).sort(), ...order.slice(3)]).toEqual(['T01', 'T02', 'T03', 'T04'])
     // A wave always starts from everything the waves before it landed.
     expect(seen.T02).toContain('src/T01.ts')
     expect(seen.T04).toEqual(expect.arrayContaining(['src/T02.ts', 'src/T03.ts']))
