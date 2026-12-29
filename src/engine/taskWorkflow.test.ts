@@ -592,6 +592,36 @@ describe('Engine task workflows, leases, races and missing-workflow state', () =
     }
   })
 
+  it('finishes a running batch with its first configuration while smartflows.json is broken', async () => {
+    saveProjectConfig(repoDir, { version: 1, preset: 'plan-standard' })
+    const configPath = path.join(repoDir, 'smartflows.json')
+    const valid = fs.readFileSync(configPath, 'utf-8')
+    let broken = false
+    const { registry } = createFakeRegistry({
+      onRun: (_provider, req) => {
+        if (!broken && req.prompt.includes('Determine ONLY whether')) {
+          broken = true
+          fs.writeFileSync(configPath, '{ "version": 1, ')
+        }
+      }
+    })
+    const engine = new SmartFlowsEngine({
+      repoRoot: repoDir,
+      homeDir,
+      registry,
+      onEvent: (ev) => {
+        if (ev.type === 'task-activity' && ev.reason === 'plan completed') {
+          fs.writeFileSync(configPath, valid)
+        }
+      }
+    })
+    await engine.createTask({ slug: 'broken-config', briefContent: '# B\n' })
+    const result = await engine.runPlanBatch({ slug: 'broken-config', notes: 'Keep it small' })
+    expect(broken).toBe(true)
+    expect(result.proposalsCreated).toHaveLength(2)
+    expect(result.reviewsCreated).toHaveLength(2)
+  })
+
   it('handles missing workflow with masterReviewPasses: [] (not verified, cannot approve/split)', async () => {
     saveProjectConfig(repoDir, {
       version: 1,
@@ -647,6 +677,9 @@ describe('Engine task workflows, leases, races and missing-workflow state', () =
     const closedStatus = await engine.getTaskStatus('empty-passes')
     expect(closedStatus.state.badge).toBe('COMPLETED')
     expect(closedStatus.state.nextRunStep.action).toBe('done')
+    expect(closedStatus.state.workflowIssue).toBeUndefined()
+    await engine.setTaskResolution({ slug: 'empty-passes', status: 'OPEN' })
+    expect((await engine.getTaskStatus('empty-passes')).state.workflowIssue).toBeDefined()
   })
 })
 

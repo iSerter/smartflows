@@ -1046,12 +1046,11 @@ export class SmartFlowsEngine {
     author?: string
     scope?: 'global' | 'scoped'
     targetIds?: string[]
-  }): Promise<HumanNote> {
-    const config = this.getProjectConfig()
+  }, config = this.getProjectConfig()): Promise<HumanNote> {
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
       const loc = this.resolveTaskLocation(slug, config)
-      if (loc.kind === 'worktree') return loc.engine.addHumanNote(params)
+      if (loc.kind === 'worktree') return loc.engine.addHumanNote(params, config)
     }
     const taskDir = await this.requireTask(slug, config)
 
@@ -1240,7 +1239,7 @@ export class SmartFlowsEngine {
           slug,
           text: params.notes,
           scope: 'scoped'
-        })
+        }, config)
         scopedNoteId = note.id
       }
 
@@ -1497,7 +1496,7 @@ export class SmartFlowsEngine {
   ): Promise<{ createdProposalIds: string[]; createdReviewIds: string[] }> {
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
-      const loc = this.resolveTaskLocation(slug)
+      const loc = this.resolveTaskLocation(slug, preResolved?.config)
       if (loc.kind === 'worktree') {
         return loc.engine.runPropose({ ...params, includeWorkingTree: false }, preResolved)
       }
@@ -1538,7 +1537,7 @@ export class SmartFlowsEngine {
         slug,
         text: params.notes,
         scope: blind ? 'scoped' : 'global'
-      })
+      }, config)
       inputNoteIds.push(note.id)
     }
 
@@ -1894,7 +1893,7 @@ export class SmartFlowsEngine {
   }> {
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
-      const loc = this.resolveTaskLocation(slug)
+      const loc = this.resolveTaskLocation(slug, preResolved?.config)
       if (loc.kind === 'worktree') {
         return loc.engine.runReview({ ...params, includeWorkingTree: false }, preResolved)
       }
@@ -1914,7 +1913,7 @@ export class SmartFlowsEngine {
         text: params.notes,
         scope: 'scoped',
         targetIds: [params.target]
-      })
+      }, config)
       inputNoteIds.push(note.id)
     }
 
@@ -3067,7 +3066,7 @@ export class SmartFlowsEngine {
   }> {
     const slug = sanitizeSlug(params.slug)
     if (!this.isWorktreeDelegate) {
-      const loc = this.resolveTaskLocation(slug)
+      const loc = this.resolveTaskLocation(slug, preResolved?.config)
       if (loc.kind === 'worktree') {
         return loc.engine.runSplit({ ...params, includeWorkingTree: false }, preResolved)
       }

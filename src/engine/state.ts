@@ -399,7 +399,7 @@ export function evaluateTaskState(params: {
     inFlightRuns,
     conflict: manifest.conflict ?? null,
     resolution: manifest.resolution ?? null,
-    ...(workflowIssue ? { workflowIssue } : {}),
+    ...(activeWorkflowIssue ? { workflowIssue: activeWorkflowIssue } : {}),
     masterPlanState: {
       exists: Boolean(diskMasterSha256),
       diskSha256: diskMasterSha256,
