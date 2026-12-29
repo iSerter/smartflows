@@ -304,7 +304,8 @@ export function createCheckRunner(opts: CreateCheckRunnerOptions): CheckRunner {
     const files = failed.map((r) => findFailingTestFiles(r.output, done.workspacePaths, tree))
     const all = files.flat()
     const changed = new Set(changedPaths)
-    if (all.length === 0 || all.some((file) => changed.has(file))) return null
+    // A command without a named test file failed for an unknown reason, so it stands.
+    if (files.some((list) => list.length === 0) || all.some((file) => changed.has(file))) return null
 
     const repeat = await attempt(
       treeSha,

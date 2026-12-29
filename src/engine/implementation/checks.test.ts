@@ -401,6 +401,12 @@ describe('flaky repeat', () => {
     expect(commands).toEqual(['lint', 'test'])
   })
 
+  it('does not repeat when one failed command names no test file', async () => {
+    script((command) => (command === 'test' ? failingTest : { exitCode: 1, output: 'lint error\n' }))
+    await run()
+    expect(commands).toEqual(['lint', 'test'])
+  })
+
   it('does not repeat without time for the first duration plus 30 seconds', async () => {
     flakyOnce()
     const short = runner({ sandbox: { checkTimeoutMinutes: 0.4 } })

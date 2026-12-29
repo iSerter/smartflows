@@ -548,6 +548,18 @@ describe('evaluateImplementationState', () => {
       expect(open(f)).toEqual(['AGENTS.md'])
     })
 
+    it('names the builder of the asked subtask, and of a wave with nothing left to build', () => {
+      const perWave = { ...config.builder.perWave, '0': 'codex' }
+      const perSubtask = { ...config.builder.perSubtask, T02: 'agy-gemini' }
+      const builder = { ...config.builder, perWave, perSubtask }
+      const active = (f: Fixture) => f.eval({ ...running, config: { ...config, builder } }).activeBuilder
+      const f = new Fixture().run()
+      expect(active(f)).toBe('codex')
+      f.records.run[0]!.selection = { subtaskId: 'T02' }
+      expect(active(f)).toBe('agy-gemini')
+      expect(active(new Fixture().run().land(T01, 11).land(T02, 12))).toBe('codex')
+    })
+
     it('names the builder at work, the last verified commit and the manual work', () => {
       const f = new Fixture().run()
       expect(f.eval()).not.toHaveProperty('activeBuilder')

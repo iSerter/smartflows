@@ -115,7 +115,8 @@ export function assignReviewers(params: {
       config,
       detections,
       context: { subject: params.subject, authorRole: 'builder' },
-      avoidAgentIds: [...authors, ...avoid]
+      authorAgentIds: authors,
+      avoidAgentIds: avoid
     }).map((r) => r.agentId)
   /** First result among ever weaker rules. */
   const selectFirst = (

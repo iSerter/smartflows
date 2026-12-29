@@ -56,6 +56,20 @@ describe('assignReviewers', () => {
     expect(['claude-opus', 'codex']).not.toContain(chosen[0])
   })
 
+  it('tells a listed author that is not the primary one why it cannot review', () => {
+    expect(() =>
+      assignReviewers({
+        config: { ...config, fallbacks: { ...config.fallbacks, codex: [] } },
+        detections: {},
+        pass: { ...pass, reviewers: ['codex'], count: undefined },
+        rules: authorRules(config, { build: [] }, ['claude-opus', 'codex']),
+        authorAgentIds: ['claude-opus', 'codex'],
+        standing: [],
+        subject: 'W0'
+      })
+    ).toThrow("'codex' wrote this work, and an agent cannot review its own work.")
+  })
+
   it('refuses when only authors are left', () => {
     expect(() => assign(Object.keys(config.agents))).toThrow(NoReviewerAvailableError)
   })

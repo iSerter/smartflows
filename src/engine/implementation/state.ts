@@ -558,14 +558,16 @@ export function evaluateImplementationState(
   }
 
   const branch = latestRun?.branch ?? gitFacts?.branch
-  const next = nodes.find((n) => n.wave === openWave?.wave && !landings.has(n.id))
+  // A run of one subtask builds that one. A wave fix or a clean-up has none left to build.
+  const next =
+    nodes.find((n) => n.id === latestRun?.selection.subtaskId) ??
+    nodes.find((n) => n.wave === openWave?.wave && !landings.has(n.id))
   const activeBuilder =
     running && latestRun
       ? (latestRun.selection.builder ??
-        (next &&
-          (config.builder.perSubtask[next.id] ??
-            config.builder.perWave[String(next.wave)] ??
-            config.builder.agent)))
+        (next && config.builder.perSubtask[next.id]) ??
+        config.builder.perWave[String(next?.wave ?? openWave?.wave ?? finalWave)] ??
+        config.builder.agent)
       : undefined
   const verified = records.gate
     .filter((g) => g.final && g.passed)
