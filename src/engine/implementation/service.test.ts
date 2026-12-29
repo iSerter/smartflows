@@ -37,7 +37,9 @@ describe('runImplement', () => {
       unsandboxed: false,
       state: { badge: 'READY_TO_MERGE', nextRunStep: { action: 'done' } }
     })
-    expect(t.builds()).toEqual(['T01', 'T02', 'T03', 'T04'])
+    const builds = t.builds()
+    // T02 and T03 are built in parallel, so either of them may start first.
+    expect([builds[0], ...builds.slice(1, 3).sort(), ...builds.slice(3)]).toEqual(['T01', 'T02', 'T03', 'T04'])
     // autoCommit is on, but the user's branch must not move.
     expect(hashPrimaryCheckout()).toBe(before)
     expect(t.driver.live.size).toBe(0)
