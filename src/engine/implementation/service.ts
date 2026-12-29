@@ -33,7 +33,12 @@ import type { SmartFlowsLiveEvent } from '../workflows'
 import { hasLandedCode } from './artifactCommit'
 import { createBuilderInvoker } from './builder'
 import { auditTree } from './candidates'
-import { combineCheckCommands, createCheckRunner, resolveCheckTarget } from './checks'
+import {
+  combineCheckCommands,
+  createCheckRunner,
+  requiredCheckCommands,
+  resolveCheckTarget
+} from './checks'
 import { createReviewInvoker, isRestoredPath, listOpenCodeFindings } from './codeReview'
 import type {
   CheckOptions,
@@ -54,9 +59,16 @@ import {
   resolveIntegrationTarget,
   type IntegrationTarget
 } from './integrationBranch'
+import { computeFinalGateConfigHash } from './hashing'
 import { createLander, recoverLandings } from './landing'
 import { LocalConsentRequiredError, findMissingLocalConsent } from './localConsent'
-import { ImplementRefusedError, findRedBaseline, requireApprovedGraph, runPreflight } from './preflight'
+import {
+  ImplementRefusedError,
+  findReachableWaves,
+  findRedBaseline,
+  requireApprovedGraph,
+  runPreflight
+} from './preflight'
 import {
   clearStopRequest,
   loadImplementationRecords,
@@ -390,6 +402,8 @@ export async function implementTask(
     config,
     graph: approved.graph,
     subtasks,
+    reachableWaves: findReachableWaves(approved.graph, state, { wave, subtaskId }),
+    landed: { subtaskIds: state.landedSubtaskIds, records },
     sandbox: env.sandbox,
     sandboxOverride,
     builderOverride: options.builder,
@@ -424,7 +438,8 @@ export async function implementTask(
     configHash: approved.configHash,
     selection: {
       ...(wave === undefined ? {} : { wave }),
-      ...(subtaskId === undefined ? {} : { subtaskId })
+      ...(subtaskId === undefined ? {} : { subtaskId }),
+      ...(options.builder === undefined ? {} : { builder: options.builder })
     },
     ...(selection.unsandboxed ? { unsandboxed: true as const } : {})
   })
@@ -593,7 +608,11 @@ export async function checkTask(
   if (!checked.ok) throw new ImplementRefusedError(checked.message)
 
   const { checks, sandbox } = config.implementation
-  const commands = combineCheckCommands(checks, node?.verifyCommands ?? [])
+  // The last wave is checked as its gate checks it.
+  const final = !node && scopeId === `W${Math.max(...subtasks.map((t) => t.wave))}`
+  const commands = final
+    ? requiredCheckCommands(config.implementation, true)
+    : combineCheckCommands(checks, node?.verifyCommands ?? [])
   const { build, source, treeSha, codeTreeSha } = checked
   const done = (
     rest: Pick<CheckResult, 'passed' | 'recordPath' | 'message' | 'pause'>
@@ -650,6 +669,9 @@ export async function checkTask(
     codeTreeSha,
     commands,
     audit,
+    ...(final && config.implementation.finalChecks.length > 0
+      ? { configHash: computeFinalGateConfigHash(config.implementation), final: true }
+      : {}),
     signal
   })
   await writeSummary(env, [])

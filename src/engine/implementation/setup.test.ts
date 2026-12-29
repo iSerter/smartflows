@@ -18,9 +18,11 @@ import {
   DependencySetupError,
   evictDependencyCaches,
   listDependencyCaches,
+  fingerprintFailures,
   normalizeFailureOutput,
   type CreateDependencySetupOptions
 } from './setup'
+import { W5_FAILURES } from './testing/w5Failures'
 
 let root: string
 let tmp: string
@@ -369,5 +371,86 @@ describe('normalizeFailureOutput', () => {
     const norm = (n: number, lines: string[]) => normalizeFailureOutput(lines.join('\n'), [`/work/T01-${n}`])
     expect(norm(1, run(1, '3'))).toBe(norm(2, run(2, '3').reverse()))
     expect(norm(1, run(1, '3'))).not.toBe(norm(1, run(1, '4')))
+  })
+})
+
+describe('fingerprints of the task 08 wave 5 failures', () => {
+  const print = (output: string, command = 'pnpm test') =>
+    fingerprintFailures([{ command, status: 'failed', exitCode: 1, output }])
+
+  it('gives the same failure the same value, whatever passed or how long it took', () => {
+    const [first, second, third] = W5_FAILURES as [string, string, string]
+    expect(new Set([first, second, third]).size).toBe(3)
+    expect(print(second)).toBe(print(first))
+    expect(print(third)).toBe(print(first))
+    expect(normalizeFailureOutput(first)).not.toMatch(/✓|Duration|Start at|Test Files/)
+  })
+
+  it('gives another assertion, or the same one on another line, another value', () => {
+    const [first] = W5_FAILURES as [string]
+    const value = print(first)
+    expect(print(first.replace('+   "T02",', '+   "T04",'))).not.toBe(value)
+    expect(print(first.replaceAll('scheduler.test.ts:31:27', 'scheduler.test.ts:44:27'))).not.toBe(value)
+    expect(print(first.replace('expected [', 'wanted ['))).not.toBe(value)
+  })
+
+  it('ignores totals, epoch times, work folders, sizes and temporary names', () => {
+    const run = (n: number) =>
+      [
+        `Tests  1 failed | ${n} passed (${n + 1})`,
+        `ok ${n} - adds`,
+        `at /home/u/.smartflows/work/repo-${n}/checks-0000000${n}/tree/src/a.ts:3:1`,
+        `copy of checks-0000000${n} at 179844000000${n}`,
+        `bundle 1${n}.5 kB, vite.config.ts.timestamp-17984${n}-ab${n}`,
+        `   × adds  ${n}00ms`,
+        `TypeError: broken`
+      ].join('\n')
+    expect(normalizeFailureOutput(run(2))).toBe(normalizeFailureOutput(run(3)))
+    expect(normalizeFailureOutput(run(2))).toContain('src/a.ts:3:1')
+  })
+
+  it('keeps the value when only the number of tests in the failing file changes', () => {
+    const [first] = W5_FAILURES as [string]
+    const run = (header: string) => print(`${header}\n${first}`)
+    const value = run(' ❯ src/x.test.ts (13 tests | 1 failed) 640ms')
+    expect(run(' ❯ src/x.test.ts (14 tests | 1 failed) 12ms')).toBe(value)
+    expect(run(' ❯ src/x.test.ts (15 tests | 1 failed | 1 skipped)')).toBe(value)
+    expect(run(' ❯ src/x.test.ts (14 tests | 2 failed) 640ms')).not.toBe(value)
+    expect(run(' ❯ src/y.test.ts (13 tests | 1 failed) 640ms')).not.toBe(value)
+  })
+
+  it.each([
+    [
+      'pytest',
+      (n: number) => [
+        `collected ${n + 1} items`,
+        `tests/test_a.py F${'.'.repeat(n)} [100%]`,
+        `=================== 1 failed, ${n} passed, 2 warnings in ${n}.41s ===================`
+      ]
+    ],
+    [
+      'cargo',
+      (n: number) => [
+        `running ${n + 1} tests`,
+        `test adds_${n} ... ok`,
+        `test result: FAILED. ${n} passed; 1 failed; 0 ignored; 0 measured; finished in 0.0${n % 10}s`
+      ]
+    ],
+    ['mocha', (n: number) => [`${n} passing (${n}ms)`, `${n} pending`, '1 failing']],
+    ['unittest', (n: number) => [`F${'.'.repeat(n)}`, `Ran ${n + 1} tests in 0.0${n % 10}s`]],
+    ['TAP', (n: number) => [`not ok ${n} - subtracts`, `1..${n}`]]
+  ])('ignores the totals of %s', (_, totals) => {
+    const run = (n: number) => print(['FAILED tests/test_a.py::test_x - assert 1 == 2', ...totals(n)].join('\n'))
+    expect(run(127)).toBe(run(128))
+    expect(print('FAILED tests/test_a.py::test_x - assert 1 == 3')).not.toBe(
+      print('FAILED tests/test_a.py::test_x - assert 1 == 2')
+    )
+  })
+
+  it('drops repeated and passing lines before the limit of 2,000 lines', () => {
+    const noise = Array.from({ length: 3000 }, (_, i) => `✓ test ${i}`)
+    const repeated = Array.from({ length: 3000 }, () => 'the same warning')
+    const output = ['AssertionError: first', ...noise, ...repeated].join('\n')
+    expect(normalizeFailureOutput(output)).toBe('AssertionError: first\nthe same warning')
   })
 })

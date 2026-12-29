@@ -14,11 +14,7 @@ import { GuestFrameParser } from '../../sandbox/protocol'
 import { SandboxedProvider, type SandboxedProviderOptions } from '../../sandbox/sandboxedProvider'
 import type { SandboxMount, SandboxSession } from '../../sandbox/types'
 import { NotesArtifactSchema } from '../../schemas/artifacts'
-import type {
-  AgentConfig,
-  EffectiveSmartFlowsConfig,
-  ReviewPassConfig
-} from '../../schemas/config'
+import type { EffectiveSmartFlowsConfig, ReviewPassConfig } from '../../schemas/config'
 import {
   CodeReviewPayloadSchema,
   type BuilderEscalation,
@@ -37,10 +33,7 @@ import {
 } from '../findingsLedgerVerifier'
 import {
   AgentUnavailableError,
-  NoReviewerAvailableError,
-  isAgentCallable,
-  resolveCallableAgentId,
-  selectPassReviewers
+  resolveCallableAgentId
 } from '../pairing'
 import { renderNotesMarkdown } from '../renderers'
 import { loadRubricText } from '../rubrics'
@@ -73,6 +66,12 @@ import {
   writeImplementationRecordWithId,
   type ImplementationRecords
 } from './records'
+import {
+  assignReviewers,
+  authorRules,
+  type Assignment,
+  type AuthorRules
+} from './reviewerAssignment'
 
 const CONTEXT_MOUNT = 'context'
 const MAX_DIFF_BYTES = 64 * 1024 * 1024
@@ -386,149 +385,6 @@ export function renderCodeReviewMarkdown(record: CodeReviewRecord): string {
     lines.push('## Notes', '', ...record.nonBlockingNotes.map((n) => `- ${text(n)}`), '')
   }
   return lines.join('\n')
-}
-
-// ── Choosing reviewers ─────────────────────────────────────────────────
-
-interface Assignment {
-  agentId: string
-  /** Configured reviewers this agent stands for. More than one after shared fallbacks. */
-  slots: number
-  /** Only this agent can withdraw its earlier rejection of the same tree. */
-  fixed: boolean
-}
-
-interface AuthorRules {
-  primaryId: string
-  primaryFamily: AgentConfig['family']
-  families: Set<AgentConfig['family']>
-  /** Authors, and agents of an author's family that use the same CLI. */
-  forbidden: Set<string>
-  /** Every agent of any author's family. */
-  relatives: Set<string>
-}
-
-function authorRules(
-  config: EffectiveSmartFlowsConfig,
-  records: ImplementationRecords,
-  authorAgentIds: string[]
-): AuthorRules {
-  const authors = authorAgentIds.map((id) => {
-    // The build says what really ran, even if the configuration changed since.
-    const family =
-      records.build.findLast((b) => b.agentId === id)?.family ?? config.agents[id]?.family
-    if (!family) throw new Error(`The model family of author '${id}' is unknown`)
-    return { id, family, provider: config.agents[id]?.provider }
-  })
-  const primary = authors[0]
-  if (!primary) throw new Error('A review needs at least one author')
-  const agents = Object.entries(config.agents)
-  const idsWhere = (test: (agent: AgentConfig, author: (typeof authors)[number]) => boolean) =>
-    agents.filter(([, agent]) => authors.some((a) => test(agent, a))).map(([id]) => id)
-  return {
-    primaryId: primary.id,
-    primaryFamily: primary.family,
-    families: new Set(authors.map((a) => a.family)),
-    forbidden: new Set([
-      ...authorAgentIds,
-      ...idsWhere(
-        (agent, a) => agent.family === a.family && (!a.provider || agent.provider === a.provider)
-      )
-    ]),
-    relatives: new Set(idsWhere((agent, a) => agent.family === a.family))
-  }
-}
-
-/** Throws `NoReviewerAvailableError` when the round cannot be filled as configured. */
-function assignReviewers(params: {
-  config: EffectiveSmartFlowsConfig
-  detections: Detections
-  pass: ReviewPassConfig
-  rules: AuthorRules
-  authorAgentIds: string[]
-  /** Reviewers whose rejection of this exact tree still stands. */
-  standing: string[]
-  subject: string
-}): Assignment[] {
-  const { config, detections, pass, rules, standing } = params
-  const authors = new Set(params.authorAgentIds)
-  const select = (
-    reviewers: ReviewPassConfig['reviewers'],
-    count: number | undefined,
-    avoid: Iterable<string>
-  ): string[] =>
-    selectPassReviewers({
-      pass: { ...pass, reviewers, count },
-      authorAgentId: rules.primaryId,
-      authorFamily: rules.primaryFamily,
-      config,
-      detections,
-      context: { subject: params.subject, authorRole: 'builder' },
-      avoidAgentIds: [...authors, ...avoid]
-    }).map((r) => r.agentId)
-  /** First result among ever weaker rules. */
-  const selectFirst = (
-    reviewers: ReviewPassConfig['reviewers'],
-    count: number | undefined,
-    tiers: Array<Iterable<string>>
-  ): string[] => {
-    for (const [i, avoid] of tiers.entries()) {
-      try {
-        return select(reviewers, count, avoid)
-      } catch (err) {
-        if (!(err instanceof NoReviewerAvailableError) || i === tiers.length - 1) throw err
-      }
-    }
-    return []
-  }
-
-  for (const id of standing) {
-    const agent = config.agents[id]
-    if (!agent || authors.has(id) || !isAgentCallable(agent, detections).ok) {
-      throw new NoReviewerAvailableError(
-        pass.id,
-        `Reviewer '${id}' rejected this exact tree in pass '${pass.id}' and cannot be asked again.`
-      )
-    }
-  }
-
-  const chosen: string[] = []
-  if (Array.isArray(pass.reviewers)) {
-    const listed = pass.reviewers
-    for (const id of listed) {
-      // The person's own choice wins over the family rule. Its fallback has to follow it.
-      const except = (ids: Iterable<string>): string[] => [...ids].filter((x) => x !== id)
-      const taken = except([...chosen, ...listed])
-      chosen.push(
-        ...selectFirst([id], undefined, [
-          [...except(rules.relatives), ...except(rules.forbidden), ...taken],
-          [...except(rules.forbidden), ...taken],
-          except(rules.forbidden)
-        ])
-      )
-    }
-  } else if (pass.reviewers === 'all-peers') {
-    chosen.push(...select('all-peers', undefined, rules.forbidden))
-  } else {
-    const count = pass.count ?? 1
-    chosen.push(...standing)
-    while (chosen.length < count) {
-      chosen.push(
-        ...selectFirst('different-family', count - chosen.length, [
-          [...rules.relatives, ...chosen],
-          [...rules.forbidden, ...chosen]
-        ])
-      )
-    }
-  }
-
-  const extra = standing.filter((id) => !chosen.includes(id))
-  return [...new Set([...chosen, ...extra])].map((agentId) => ({
-    agentId,
-    // One shared fallback reviews once, but the round needs a record per listed reviewer.
-    slots: Math.max(1, chosen.filter((id) => id === agentId).length),
-    fixed: standing.includes(agentId)
-  }))
 }
 
 // ── Running reviewers ──────────────────────────────────────────────────

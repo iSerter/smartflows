@@ -176,6 +176,39 @@ describe('runCheck', () => {
   })
 })
 
+describe('final checks', () => {
+  const implementation = { checks: ['lint'], finalChecks: ['slow'] }
+
+  it('records the chosen builder, and runs none for wave 0 or a single subtask', async () => {
+    const t = await setupEngine({ implementation })
+    await t.engine.runImplement({ slug, wave: 0, builder: 'codex' })
+    await t.engine.runImplement({ slug, subtaskId: 'T02' })
+    expect(t.records().run.map((r) => r.selection)).toEqual([
+      { wave: 0, builder: 'codex' },
+      { subtaskId: 'T02' }
+    ])
+    expect(t.log).not.toContain('checks:slow')
+    expect(t.records().check.some((c) => c.final)).toBe(false)
+  })
+
+  it('checks the last wave with both lists and the final hash, and no other scope', async () => {
+    const t = await setupEngine({ implementation, subtasks: [node('T01', 0), node('T02', 1, ['T01'])] })
+    await t.engine.runImplement({ slug, wave: 0 })
+    t.log.length = 0
+    expect(await t.engine.runCheck({ slug, wave: 1 })).toMatchObject({ commands: ['lint', 'slow'] })
+    expect(await t.engine.runCheck({ slug, wave: 0 })).toMatchObject({ commands: ['lint'] })
+    expect(await t.engine.runCheck({ slug, subtaskId: 'T01' })).toMatchObject({
+      commands: ['lint', 'verify T01']
+    })
+    const manual = (scopeId: string) =>
+      t.records().check.find((c) => c.kind === 'manual' && c.scopeId === scopeId)!
+    const [last, first] = [manual('W1'), manual('W0')]
+    expect(last).toMatchObject({ scopeId: 'W1', final: true })
+    expect(first!.final).toBeUndefined()
+    expect(last!.configHash).not.toBe(first!.configHash)
+  })
+})
+
 describe('human decisions', () => {
   it('continues after protected paths were accepted', async () => {
     const t = await setupEngine({

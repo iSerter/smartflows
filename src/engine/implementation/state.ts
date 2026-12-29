@@ -8,6 +8,7 @@ import type {
   LandingRecord
 } from '../../schemas/implementation'
 import type {
+  FlakyCheckWire,
   GateStatusWire,
   ImplementationEscalationWire,
   ImplementationPauseWire,
@@ -19,7 +20,13 @@ import type {
   ImplementationSubtaskState,
   ImplementationWaveState
 } from './contracts'
-import { computeGateConfigHash, computeSubtaskSpecSha256 } from './hashing'
+import { shouldReviewWave } from '../../schemas/waves'
+import { requiredCheckCommands } from './checks'
+import {
+  computeFinalGateConfigHash,
+  computeGateConfigHash,
+  computeSubtaskSpecSha256
+} from './hashing'
 import { recordNumber, recordRelPath, type ImplementationRecords } from './records'
 
 export interface EvaluateImplementationStateInput {
@@ -70,6 +77,8 @@ interface CheckBinding {
   configHash: string
   /** Results of this machine and results of a sandbox do not stand in for each other. */
   unsandboxed?: boolean
+  /** For waves: a passed record counts only when it holds every one of these. */
+  requiredCommands?: string[]
 }
 
 export const sameEnvironment = (
@@ -92,9 +101,18 @@ export function evaluateChecks(
   binding: CheckBinding
 ): { status: GateStatusWire; record?: CheckRecord } {
   const checks = inScope(records.check, scopeId)
-  const record = checks.findLast((c) =>
-    // Without commands nothing ran, so there is no environment to tell apart.
-    matchesBinding(c.results.length > 0 ? c : { ...c, unsandboxed: binding.unsandboxed }, binding)
+  const record = checks.findLast(
+    (c) =>
+      // Without commands nothing ran, so there is no environment to tell apart.
+      matchesBinding(
+        c.results.length > 0 ? c : { ...c, unsandboxed: binding.unsandboxed },
+        binding
+      ) &&
+      // A failure counts whatever it covers. A pass of only a part says nothing about the rest.
+      (!c.passed ||
+        (binding.requiredCommands ?? []).every((command) =>
+          c.results.some((r) => r.command === command)
+        ))
   )
   const corruptSince = hasCorruptSince(
     records,
@@ -253,6 +271,38 @@ function auditStatus(
     : 'failed'
 }
 
+/** Commands of this check that passed only when they ran again. */
+function flakyOf(record: CheckRecord | undefined): FlakyCheckWire[] {
+  return (record?.flaky ?? []).map((f) => ({
+    scopeId: record!.scopeId,
+    command: f.command,
+    files: f.files,
+    recordPath: recordRelPath('check', record!)
+  }))
+}
+
+/**
+ * Protected paths of a wave fix that wait for a human. A landed fix had them accepted, and an
+ * acceptance from before the latest landing was not given for what came after it.
+ */
+function unacknowledgedWavePaths(scopeId: string, records: ImplementationRecords): string[] {
+  const builds = inScope(records.build, scopeId)
+  const latest = builds.at(-1)
+  const landings = inScope(records.landing, scopeId)
+  if (!latest || landings.some((l) => l.buildId === latest.id)) return []
+  const audit = latest.audit ?? currentBuild(builds)?.audit
+  if (!audit) return []
+  const since = Date.parse(landings.at(-1)?.createdAt ?? '') || 0
+  const acknowledged = new Set(
+    records.decision.flatMap((d) =>
+      d.kind === 'ack-protected-paths' && d.subtaskId === scopeId && Date.parse(d.createdAt) >= since
+        ? d.paths
+        : []
+    )
+  )
+  return audit.unacknowledgedProtected.filter((p) => !acknowledged.has(p))
+}
+
 // ── Pause ──────────────────────────────────────────────────────────────
 
 function runPauses(
@@ -302,6 +352,7 @@ export function evaluateImplementationState(
   const latestRun = records.run.at(-1)
   const nodes = input.graph?.subtasks ?? []
   const configHash = computeGateConfigHash(config)
+  const finalConfigHash = computeFinalGateConfigHash(config)
   const unsandboxed = input.unsandboxed ?? latestRun?.unsandboxed ?? false
   const warnings = records.corrupt.map((c) => `Ignored unreadable record ${c.path}: ${c.error}`)
 
@@ -342,15 +393,20 @@ export function evaluateImplementationState(
     const scopeId = `W${wave}`
     const subtaskIds = nodes.filter((n) => n.wave === wave).map((n) => n.id)
     const isFinal = wave === finalWave
-    const requiredPasses =
-      isFinal || config.integration.reviewWaves === 'every' ? config.integrationReviewPasses : []
+    const requiredPasses = shouldReviewWave(config, input.graph!, wave)
+      ? config.integrationReviewPasses
+      : []
     const tip: CheckBinding = {
       codeTreeSha: gitFacts?.tipCodeTreeSha ?? null,
       graphSha256,
-      configHash,
+      configHash: isFinal ? finalConfigHash : configHash,
       unsandboxed
     }
-    const checks = evaluateChecks(records, scopeId, tip).status
+    const checked = evaluateChecks(records, scopeId, {
+      ...tip,
+      requiredCommands: requiredCheckCommands(config, isFinal)
+    })
+    const checks = checked.status
     const gate = inScope(records.gate, scopeId).at(-1)
     const allLanded = subtaskIds.every((id) => landings.has(id))
     const passed =
@@ -362,7 +418,11 @@ export function evaluateImplementationState(
       new Set(gate.subtaskIds).size === subtaskIds.length &&
       subtaskIds.every((id) => gate.subtaskIds.includes(id)) &&
       requiredPasses.every((p) => gate.approvedPassIds.includes(p.id)) &&
-      (!isFinal || (gate.final && matchesBinding(gate, tip) && checks !== 'failed'))
+      (!isFinal ||
+        (gate.final &&
+          matchesBinding(gate, tip) &&
+          // Without `finalChecks`, gates of older records stay green without a covering check.
+          (config.finalChecks.length > 0 ? checks === 'passed' : checks !== 'failed')))
 
     const lastBuild = inScope(records.build, scopeId).findLast((b) => b.status === 'completed')
     const lastFix = inScope(records.landing, scopeId).at(-1)
@@ -392,10 +452,16 @@ export function evaluateImplementationState(
           ? 'gate-pending'
           : 'open'
     earlierPassed &&= passed
+    const flaky = flakyOf(
+      passed ? inScope(records.check, scopeId).find((c) => c.id === gate.checkId) : checked.record
+    )
+    const unacknowledged = unacknowledgedWavePaths(scopeId, records)
     return {
       wave,
       status,
       subtaskIds,
+      ...(flaky.length > 0 ? { flakyChecks: flaky } : {}),
+      ...(unacknowledged.length > 0 ? { unacknowledgedProtectedPaths: unacknowledged } : {}),
       // A passed gate stays valid after later waves move the tip.
       checks: passed ? (gate.checkId ? 'passed' : checks === 'stale' ? 'none' : checks) : checks,
       passes
@@ -450,6 +516,13 @@ export function evaluateImplementationState(
       ...inScope(records.review, node.id),
       ...(landing ? [landing] : [])
     ]
+    const checked = evaluateChecks(records, node.id, {
+      codeTreeSha: landing?.codeTreeSha ?? candidate?.codeTreeSha ?? null,
+      graphSha256,
+      configHash,
+      unsandboxed
+    })
+    const flaky = flakyOf(checked.record)
     return {
       subtaskId: node.id,
       title: node.title,
@@ -463,12 +536,8 @@ export function evaluateImplementationState(
           }
         : {}),
       audit: auditStatus(candidate, specIsCurrent, unacknowledged),
-      checks: evaluateChecks(records, node.id, {
-        codeTreeSha: landing?.codeTreeSha ?? candidate?.codeTreeSha ?? null,
-        graphSha256,
-        configHash,
-        unsandboxed
-      }).status,
+      checks: checked.status,
+      ...(flaky.length > 0 ? { flakyChecks: flaky } : {}),
       passes: evaluatePasses({
         records,
         scopeId: node.id,
@@ -489,6 +558,20 @@ export function evaluateImplementationState(
   }
 
   const branch = latestRun?.branch ?? gitFacts?.branch
+  const next = nodes.find((n) => n.wave === openWave?.wave && !landings.has(n.id))
+  const activeBuilder =
+    running && latestRun
+      ? (latestRun.selection.builder ??
+        (next &&
+          (config.builder.perSubtask[next.id] ??
+            config.builder.perWave[String(next.wave)] ??
+            config.builder.agent)))
+      : undefined
+  const verified = records.gate
+    .filter((g) => g.final && g.passed)
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    .at(-1)
+  const manualWork = input.graph?.manualWork
   return {
     started: latestRun !== undefined,
     running,
@@ -506,6 +589,9 @@ export function evaluateImplementationState(
     landedSubtaskIds,
     pause: pauses[0] ?? null,
     openEscalations,
-    warnings
+    warnings,
+    ...(activeBuilder ? { activeBuilder } : {}),
+    ...(verified ? { lastVerifiedCommitSha: verified.tipSha } : {}),
+    ...(manualWork && manualWork.length > 0 ? { manualWork } : {})
   }
 }

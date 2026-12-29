@@ -199,6 +199,52 @@ describe('runSchedule', () => {
   })
 })
 
+describe('final baseline', () => {
+  const finalChecks = ['slow']
+  const baselines = (t: Awaited<ReturnType<typeof setupSchedule>>) =>
+    t.records().check.filter((c) => c.scopeId === 'baseline')
+
+  it('is left out when the run cannot reach the last wave', async () => {
+    const t = await setupSchedule({ implementation: { finalChecks } })
+    await t.schedule({ selection: { subtaskId: 'T01' } })
+    expect(baselines(t).map((c) => c.final ?? false)).toEqual([false])
+  })
+
+  it('runs after the normal one, under the final hash, and pauses when red', async () => {
+    const t = await setupSchedule({
+      implementation: { finalChecks },
+      checkFor: (input) => (input.final ? gateFailure() : true)
+    })
+    expect(await t.schedule()).toMatchObject({ reasons: [{ reason: 'baseline-red', scopeId: 'baseline' }] })
+    expect(baselines(t).map((c) => [c.final ?? false, c.results.map((r) => r.command)])).toEqual([
+      [false, ['true']],
+      [true, ['slow']]
+    ])
+    expect(baselines(t)[1]!.configHash).not.toBe(t.ctx.configHash)
+    expect(t.built()).toEqual([])
+  })
+
+  it('uses the tree of the base once work has landed, and is not repeated', async () => {
+    const t = await setupSchedule({
+      implementation: { finalChecks },
+      checkFor: (input) => (input.final ? gateFailure() : true)
+    })
+    await t.schedule({ selection: { wave: 0 } })
+    expect(landedOrder()).toEqual(['T01'])
+    expect(await t.schedule()).toMatchObject({ reasons: [{ reason: 'baseline-red' }] })
+    const [normal, final] = baselines(t)
+    expect(final).toMatchObject({ final: true, treeSha: normal!.treeSha })
+
+    await writeImplementationRecord(taskDir, 'decision', {
+      kind: 'ack-baseline', by: 'h', codeTreeSha: final!.codeTreeSha, checkPath: `baseline/${final!.id}.json`
+    })
+    // Stops at the first builder, before the gate of the last wave.
+    await t.schedule({ selection: { subtaskId: 'T02' } })
+    await t.schedule({ selection: { wave: 1 } })
+    expect(baselines(t)).toHaveLength(2)
+  })
+})
+
 describe('createLandingQueue', () => {
   it('lands one at a time, lowest waiting ID first', async () => {
     const order: string[] = []

@@ -20,7 +20,7 @@ import type { HardenedGit } from './gitPlumbing'
 import { computeSubtaskSpecSha256 } from './hashing'
 import type { IntegrationTarget } from './integrationBranch'
 import { checkRunIsCurrent } from './landing'
-import { ImplementRefusedError, checkBaseline } from './preflight'
+import { ImplementRefusedError, checkBaseline, findReachableWaves } from './preflight'
 import {
   readStopRequest,
   recordRelPath,
@@ -352,23 +352,40 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
   const lastWave =
     selection.wave ?? ctx.graph.subtasks.find((n) => n.id === selection.subtaskId)?.wave ?? Infinity
 
+  /** The normal baseline first, then the one of `finalChecks`. */
   const runBaseline = async (): Promise<void> => {
-    const { state, records, gitFacts } = await evaluate()
-    if (state.landedSubtaskIds.length > 0 || !gitFacts.tipTreeSha || !gitFacts.tipCodeTreeSha) return
-    const outcome = await checkBaseline({
-      ctx,
-      config,
-      records,
-      checks: opts.checks,
-      treeSha: gitFacts.tipTreeSha,
-      codeTreeSha: gitFacts.tipCodeTreeSha
-    })
-    if (outcome.ok) return
-    const { reason, message, evidencePaths } = outcome
-    settle('baseline', {
-      status: 'paused',
-      reason: { reason, scopeId: 'baseline', message, evidencePaths }
-    })
+    for (const final of [false, true]) {
+      const { state, records, gitFacts } = await evaluate()
+      const landed = state.landedSubtaskIds.length > 0
+      if (final) {
+        if (config.implementation.finalChecks.length === 0) return
+        const finalWave = Math.max(...ctx.graph.subtasks.map((n) => n.wave))
+        if (!findReachableWaves(ctx.graph, state, selection).includes(finalWave)) return
+        // Only now: a failed normal baseline ends the run before.
+        if (!(await mayContinue())) return
+      } else if (landed) continue
+      // Once work has landed, the tip no longer shows the repository without it.
+      const treeSha = landed ? await opts.git.treeOf(ctx.baseSha) : gitFacts.tipTreeSha
+      const codeTreeSha = landed
+        ? await opts.git.computeCodeTreeSha(treeSha!, config.tasksDir)
+        : gitFacts.tipCodeTreeSha
+      if (!treeSha || !codeTreeSha) return
+      const outcome = await checkBaseline({
+        ctx,
+        config,
+        records,
+        checks: opts.checks,
+        treeSha,
+        codeTreeSha,
+        final
+      })
+      if (outcome.ok) continue
+      const { reason, message, evidencePaths } = outcome
+      return settle('baseline', {
+        status: 'paused',
+        reason: { reason, scopeId: 'baseline', message, evidencePaths }
+      })
+    }
   }
 
   /** Undefined when nothing is left, or an open escalation forbids new work. */

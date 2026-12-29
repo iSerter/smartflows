@@ -42,14 +42,50 @@ const VOLATILE: Array<[RegExp, string]> = [
   [/\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?/g, '<time>'],
   [/\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?(?:\s?[AP]M)?/gi, '<time>'],
   [/\b0x[0-9a-f]+\b/gi, '<addr>'],
+  // The header of a test file, as in `(13 tests | 1 failed)`. A repair often adds a test.
+  [/\(\d+ tests?(?= \||\))/g, '(<n> tests'],
+  [/(?<=\(<n> tests(?: \| \d+ [a-z]+)*) \| \d+ (?:passed|skipped|todo)/g, ''],
+  // TAP numbers its failures by their position among all tests.
+  [/^(\s*not ok) \d+\b/gm, '$1'],
   [/==\d+==/g, '<pid>'],
   [/\((node|bun|deno):\d+\)/g, '($1:<pid>)'],
+  // Folders of a work tree, so that the path below them stays readable.
+  [/(\.smartflows\/work\/)[^/\s'"`:]+\/[^/\s'"`:]+/g, '$1<repo>/<id>'],
+  [/\b(checks|hooks|build|review|setup|lockfile)-[0-9a-f]{8}\b/g, '$1-<id>'],
+  [/\btimestamp-\d+-[0-9a-f]+/g, 'timestamp-<id>'],
+  [/\b1[5-9]\d{11}\b/g, '<epoch>'],
+  [/(?<![\w.])\d+(?:\.\d+)?\s?(?:bytes|[KMG]i?B|kB)(?!\w)/g, '<size>'],
   [/\b(pid|process|worker)(\s*[:=#]?\s*)\d+/gi, '$1$2<pid>'],
   [/((?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):)\d+/g, '$1<port>'],
   [
     /(?<![\w.])\d+(?:\.\d+)?\s?(?:ns|[µu]s|ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h)(?:\s?\d+(?:\.\d+)?\s?(?:ms|s|m))*(?!\w)/g,
     '<duration>'
   ]
+]
+
+/** Lines that say what passed, how much ran or how long it took. None of them is a failure. */
+const NOISE_LINES: RegExp[] = [
+  /^[✓✔√] /,
+  /^ok \d+\b/,
+  /^--- PASS:/,
+  /^PASS /,
+  /^(?:Test Files|Tests|Test Suites:|Tests:|Snapshots:) +\d/,
+  /^(?:Start at|Duration|Time:) +[<\d]/,
+  /^(?:ℹ|#) (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) /,
+  /^↓ /,
+  /^1\.\.\d+$/,
+  // pytest and unittest: the summary, the collection count and the progress dots.
+  /^(?:=+ )?\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed|warnings?|errors?)\b.* in <duration>(?: \([^)]*\))?(?: =+)?$/,
+  /^collect(?:ed|ing \.\.\. collected) \d+ items?\b/,
+  /^(?:\S+\.py )?[.FEsxX]+(?: \[ ?\d+%\])?$/,
+  /^Ran \d+ tests? /,
+  // cargo
+  /^running \d+ tests?$/,
+  /^test .+ \.\.\. (?:ok|ignored\b.*)$/,
+  /^test result: /,
+  // mocha and bun
+  /^\d+ (?:passing|pending|pass|skip|todo|expect\(\) calls)(?: \(<duration>\))?$/,
+  /^(?:<(?:duration|time|size|epoch)> ?)+$/
 ]
 
 /**
@@ -63,11 +99,15 @@ export function normalizeFailureOutput(output: string, workspacePaths: string[] 
   }
   for (const [pattern, replacement] of VOLATILE) text = text.replace(pattern, replacement)
   const lines = text
+    // Stored output starts in the middle of a line, which differs from run to run.
+    .replace(/\[… truncated\]\r?\n[^\r\n]*/g, '')
     .split(/[\r\n]+/)
     .map((line) => line.replace(/\s+/g, ' ').trim())
-    .filter(Boolean)
-    .slice(-FINGERPRINT_LINES)
-  return [...new Set(lines)].sort().join('\n')
+    .filter((line) => line !== '' && !NOISE_LINES.some((noise) => noise.test(line)))
+    // Only slow tests print how long they took.
+    .map((line) => line.replace(/ <duration>$/, ''))
+  // The limit comes last, so that repeated and passing lines do not push a failure out.
+  return [...new Set(lines)].sort().slice(-FINGERPRINT_LINES).join('\n')
 }
 
 export function fingerprintFailures(

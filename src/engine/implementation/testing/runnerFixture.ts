@@ -207,10 +207,17 @@ export async function setupRunner(
         treeSha: input.treeSha,
         codeTreeSha: input.codeTreeSha,
         graphSha256: ctx.graphSha256,
-        configHash: ctx.configHash,
+        configHash: input.configHash ?? ctx.configHash,
         imageDigest: null,
         audit: input.audit ?? null,
-        results: [],
+        ...(input.final ? { final: true } : {}),
+        results: input.commands.map((command) => ({
+          command,
+          status: 'passed' as const,
+          exitCode: 0,
+          durationMs: 1,
+          outputTail: ''
+        })),
         passed: next === true,
         failureFingerprint: null
       })

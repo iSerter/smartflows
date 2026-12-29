@@ -8,7 +8,11 @@ import {
   type ImplementationRecordKind
 } from '../../schemas/implementation'
 import { resolveEffectiveConfig } from '../../schemas/presets'
-import { computeGateConfigHash, computeSubtaskSpecSha256 } from './hashing'
+import {
+  computeFinalGateConfigHash,
+  computeGateConfigHash,
+  computeSubtaskSpecSha256
+} from './hashing'
 import { createEmptyRecords, type ImplementationRecords, type RecordDraft } from './records'
 import { renderImplementationMarkdown } from './render'
 import { evaluateImplementationState, type EvaluateImplementationStateInput } from './state'
@@ -436,6 +440,125 @@ describe('evaluateImplementationState', () => {
       const f = new Fixture().run().land(T01, 11).review('W0', 'integration', TIP_TREE)
       expect(f.eval().waves[0]!.passes[0]!.status).toBe('approved')
       expect(f.eval({ gitFacts: facts(f, git(201)) }).waves[0]!.passes[0]!.status).toBe('stale')
+    })
+  })
+
+  describe('final checks', () => {
+    const withFinal: ImplementationConfig = { ...config, checks: ['test'], finalChecks: ['slow'] }
+    const FINAL_HASH = computeFinalGateConfigHash(withFinal)
+    const GATE_HASH = computeGateConfigHash(withFinal)
+    const results = (...commands: string[]) =>
+      commands.map((command) => ({
+        command,
+        status: 'passed' as const,
+        exitCode: 0,
+        durationMs: 1,
+        outputTail: ''
+      }))
+    const landed = () =>
+      new Fixture()
+        .run()
+        .land(T01, 11)
+        .check('W0', TIP_TREE, true, { kind: 'wave', configHash: GATE_HASH, results: results('test') })
+        .gate(0, ['T01'])
+        .land(T02, 12)
+    const gated = (hash: string, commands: string[]) =>
+      landed()
+        .check('W1', TIP_TREE, true, { kind: 'wave', configHash: hash, results: results(...commands) })
+        .gate(1, ['T02'], { final: true, configHash: hash, checkId: 'check-01' })
+        .eval({ config: withFinal })
+
+    it('need both lists under the final hash for the last wave only', () => {
+      const state = gated(FINAL_HASH, ['test', 'slow'])
+      expect(state.waves.map((w) => w.status)).toEqual(['passed', 'passed'])
+      expect(state.readyToMerge).toBe(true)
+    })
+
+    it('are not satisfied by the checks of a wave fix', () => {
+      expect(gated(GATE_HASH, ['test']).readyToMerge).toBe(false)
+      expect(gated(FINAL_HASH, ['test']).readyToMerge).toBe(false)
+    })
+
+    it('are not satisfied by a partial record when both hashes are equal', () => {
+      const f = landed().check('W1', TIP_TREE, true, { results: results('lint') })
+      const state = f.gate(1, ['T02'], { final: true }).eval({ config: { ...config, checks: [] } })
+      expect(state.waves[1]!.checks).toBe('passed')
+      expect(f.eval({ config: { ...config, checks: ['test'] } }).waves[1]!.checks).toBe('stale')
+    })
+
+    it('leave old gates green while the list is empty', () => {
+      const checks = { ...config, checks: ['test'] }
+      const old = landed().gate(1, ['T02'], { final: true, configHash: computeGateConfigHash(checks) })
+      expect(old.eval({ config: checks }).readyToMerge).toBe(true)
+    })
+  })
+
+  it('reviews a wave with several subtasks, and always the last, in multi-and-final mode', () => {
+    const graph = graphOf(node('T01', 0), node('T02', 1), node('T03', 1), node('T04', 2))
+    const mode: ImplementationConfig = {
+      ...config,
+      integration: { ...config.integration, reviewWaves: 'multi-and-final' }
+    }
+    const state = new Fixture().run().eval({ graph, config: mode })
+    expect(state.waves.map((w) => w.passes.length)).toEqual([0, 1, 1])
+  })
+
+  describe('derived fields', () => {
+    const flaky = {
+      flaky: [
+        {
+          command: 'test',
+          files: ['a.test.ts'],
+          firstResult: {
+            command: 'test',
+            status: 'failed' as const,
+            exitCode: 1,
+            durationMs: 1,
+            outputTail: ''
+          }
+        }
+      ]
+    }
+
+    it('lists flaky checks of subtasks and waves', () => {
+      const f = new Fixture().run().build('T01', 20).check('T01', git(20), true, flaky)
+      f.check('W0', TIP_TREE, true, flaky)
+      const state = f.eval()
+      expect(state.subtasks[0]!.flakyChecks).toEqual([
+        { scopeId: 'T01', command: 'test', files: ['a.test.ts'], recordPath: 'T01/check-01.json' }
+      ])
+      expect(state.waves[0]!.flakyChecks).toMatchObject([{ recordPath: 'W0/check-01.json' }])
+      expect(state.subtasks[1]).not.toHaveProperty('flakyChecks')
+    })
+
+    it('lists protected paths of a wave fix until accepted, ignoring acceptances before a landing', () => {
+      const audit = { ...cleanAudit, unacknowledgedProtected: ['AGENTS.md'] }
+      const accept = (f: Fixture) =>
+        f.add('decision', {
+          kind: 'ack-protected-paths',
+          by: 'h',
+          subtaskId: 'W0',
+          paths: ['AGENTS.md']
+        })
+      const open = (f: Fixture) => f.eval().waves[0]!.unacknowledgedProtectedPaths
+      const f = new Fixture().run().build('W0', 20, { audit })
+      expect(open(f)).toEqual(['AGENTS.md'])
+      expect(open(accept(f))).toBeUndefined()
+      f.land(T01, 11, { scopeId: 'W0', kind: 'integration-fix' }).build('W0', 21, { audit })
+      expect(open(f)).toEqual(['AGENTS.md'])
+    })
+
+    it('names the builder at work, the last verified commit and the manual work', () => {
+      const f = new Fixture().run()
+      expect(f.eval()).not.toHaveProperty('activeBuilder')
+      expect(f.eval(running).activeBuilder).toBe(config.builder.agent)
+      f.records.run[0]!.selection = { builder: 'codex' }
+      expect(f.eval(running).activeBuilder).toBe('codex')
+      expect(f.eval()).not.toHaveProperty('lastVerifiedCommitSha')
+      expect(finished().eval().lastVerifiedCommitSha).toBe(TIP)
+      const manualWork = [{ path: '.agents/x.md', instructions: 'do it' }]
+      expect(f.eval({ graph: { ...GRAPH2, manualWork } }).manualWork).toEqual(manualWork)
+      expect(f.eval()).not.toHaveProperty('manualWork')
     })
   })
 
