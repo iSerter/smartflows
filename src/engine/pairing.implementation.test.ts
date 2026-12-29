@@ -153,7 +153,7 @@ describe('selectMasterPassReviewers', () => {
       "No callable peer reviewer available for Master Plan pass 'p1' (synthesizer: 'claude-a')."
     )
     expect(() => master(config, ['claude-a'])).toThrow(
-      "Agent 'claude-a' is unavailable (excluded) and no configured fallback agent is authenticated."
+      "'claude-a' wrote this work, and an agent cannot review its own work."
     )
   })
 })
@@ -166,4 +166,41 @@ it('resolveCallableAgentId throws the typed error for builders too', () => {
       detections: missing('claude-code')
     })
   ).toThrow(AgentUnavailableError)
+})
+
+describe('the reason an agent is excluded', () => {
+  const config = configWith(['claude-a', 'gemini'])
+  const resolve = (extra: Partial<Parameters<typeof resolveCallableAgentId>[0]>) => () =>
+    resolveCallableAgentId({
+      requestedAgentId: 'gemini',
+      config,
+      detections: missing('claude-code'),
+      ...extra
+    })
+
+  it('says that an author cannot review its own work', () => {
+    expect(resolve({ authorAgentIds: ['gemini'] })).toThrow(
+      "'gemini' wrote this work, and an agent cannot review its own work."
+    )
+  })
+
+  it('keeps another message for an agent that failed earlier', () => {
+    expect(resolve({ avoidAgentIds: new Set(['gemini']) })).toThrow(
+      "Agent 'gemini' is unavailable (excluded) and no configured fallback agent is authenticated."
+    )
+  })
+
+  it('treats every listed author of a pass like the author', () => {
+    const three = configWith(['claude-a', 'gemini', 'gpt'])
+    const ids = (extra: Partial<Parameters<typeof selectPassReviewers>[0]>) =>
+      select(three, 'claude-a', extra).map((r) => r.agentId)
+    expect(ids({ authorAgentIds: ['gemini'] })).toEqual(['gpt'])
+    const explicit = pass({ reviewers: ['gemini'] })
+    expect(() =>
+      ids({ pass: explicit, authorAgentIds: ['gemini', 'gpt'] })
+    ).toThrow("'gemini' wrote this work")
+    expect(() =>
+      ids({ pass: explicit, avoidAgentIds: ['gemini', 'gpt'] })
+    ).toThrow("Agent 'gemini' is unavailable (excluded)")
+  })
 })

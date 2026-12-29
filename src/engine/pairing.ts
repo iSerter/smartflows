@@ -91,21 +91,25 @@ export function resolveCallableAgentId(params: {
   detections: Partial<Record<CliProviderId, DetectionResult>>
   avoidAgentIds?: Set<string>
   avoidFamily?: CliModelFamily
+  /** Agents that wrote the work under review. Never selected. */
+  authorAgentIds?: Iterable<string>
 }): { agentId: string; agent: AgentConfig; usedFallback: boolean; fallbackReason?: string } {
-  const { requestedAgentId, config, detections, avoidAgentIds, avoidFamily } = params
+  const { requestedAgentId, config, detections, avoidFamily } = params
+  const authorIds = new Set(params.authorAgentIds)
+  const avoidAgentIds = new Set([...(params.avoidAgentIds ?? []), ...authorIds])
   const primary = config.agents[requestedAgentId]
   if (!primary) {
     throw new Error(`Unknown agent '${requestedAgentId}' in smartflows.json`)
   }
 
   const primaryCheck = isAgentCallable(primary, detections)
-  if (primaryCheck.ok && !avoidAgentIds?.has(requestedAgentId)) {
+  if (primaryCheck.ok && !avoidAgentIds.has(requestedAgentId)) {
     return { agentId: requestedAgentId, agent: primary, usedFallback: false }
   }
 
   const chain = config.fallbacks[requestedAgentId] ?? Object.keys(config.agents)
   const callableCandidates = chain
-    .filter((id) => id !== requestedAgentId && !avoidAgentIds?.has(id) && Boolean(config.agents[id]))
+    .filter((id) => id !== requestedAgentId && !avoidAgentIds.has(id) && Boolean(config.agents[id]))
     .filter((id) => isAgentCallable(config.agents[id]!, detections).ok)
 
   const crossFamily = avoidFamily
@@ -115,7 +119,9 @@ export function resolveCallableAgentId(params: {
 
   if (!pickedId) {
     throw new AgentUnavailableError(
-      `Agent '${requestedAgentId}' is unavailable (${primaryCheck.reason ?? 'excluded'}) and no configured fallback agent is authenticated.`
+      authorIds.has(requestedAgentId)
+        ? `'${requestedAgentId}' wrote this work, and an agent cannot review its own work. No configured fallback agent is authenticated.`
+        : `Agent '${requestedAgentId}' is unavailable (${primaryCheck.reason ?? 'excluded'}) and no configured fallback agent is authenticated.`
     )
   }
 
@@ -267,8 +273,10 @@ export interface PassReviewerParams {
   detections: Partial<Record<CliProviderId, DetectionResult>>
   /** Wording for error messages only. */
   context: { subject: string; authorRole: string }
-  /** Earlier authors of the same work. Never selected, like the author. */
+  /** Agents that are not selected for another reason, such as an earlier failure. */
   avoidAgentIds?: Iterable<string>
+  /** Further authors of the same work. Never selected, like `authorAgentId`. */
+  authorAgentIds?: Iterable<string>
 }
 
 /**
@@ -305,7 +313,8 @@ export function selectMasterPassReviewers(params: {
 
 function pickPassReviewerIds(params: PassReviewerParams): string[] {
   const { pass, authorAgentId, authorFamily, config, detections, context } = params
-  const authorIds = new Set([authorAgentId, ...(params.avoidAgentIds ?? [])])
+  const authorIds = new Set([authorAgentId, ...(params.authorAgentIds ?? [])])
+  const excludedIds = new Set([...authorIds, ...(params.avoidAgentIds ?? [])])
 
   if (Array.isArray(pass.reviewers)) {
     return pass.reviewers.map((id) => {
@@ -314,7 +323,8 @@ function pickPassReviewerIds(params: PassReviewerParams): string[] {
           requestedAgentId: id,
           config,
           detections,
-          avoidAgentIds: authorIds,
+          avoidAgentIds: excludedIds,
+          authorAgentIds: authorIds,
           avoidFamily: authorFamily
         }).agentId
       } catch (err) {
@@ -331,7 +341,7 @@ function pickPassReviewerIds(params: PassReviewerParams): string[] {
     ...new Set([...config.planning.proposals.agents, ...Object.keys(config.agents)])
   ]
   const allCallable = orderedIds.filter(
-    (id) => !authorIds.has(id) && config.agents[id] && isAgentCallable(config.agents[id]!, detections).ok
+    (id) => !excludedIds.has(id) && config.agents[id] && isAgentCallable(config.agents[id]!, detections).ok
   )
   const crossFamily = allCallable.filter((id) => config.agents[id]!.family !== authorFamily)
   const sameFamilyOtherCli = allCallable.filter(

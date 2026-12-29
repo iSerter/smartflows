@@ -394,6 +394,168 @@ export class HardenedGit {
     return found
   }
 
+  // ── Detached worktrees ───────────────────────────────────────────────
+
+  /**
+   * The git directory of the linked worktree at `dir`, or null when `dir` is not one of
+   * this repository's. Both pointers must agree, because a `.git` file is easy to edit.
+   */
+  worktreeGitDir(dir: string): string | null {
+    try {
+      const pointer = path.join(dir, '.git')
+      if (!fs.lstatSync(pointer).isFile()) return null
+      const target = /^gitdir: (.+)$/m.exec(fs.readFileSync(pointer, 'utf-8'))?.[1]
+      if (!target) return null
+      const gitDir = fs.realpathSync(path.resolve(dir, target))
+      if (path.dirname(gitDir) !== path.join(fs.realpathSync(this.gitDir), 'worktrees')) return null
+      const back = fs.readFileSync(path.join(gitDir, 'gitdir'), 'utf-8').replace(/\n$/, '')
+      return fs.realpathSync(path.resolve(gitDir, back)) === fs.realpathSync(pointer) ? gitDir : null
+    } catch {
+      return null
+    }
+  }
+
+  private worktreeOptions(dir: string): { gitDir: string; workTree: string; indexFile: string } {
+    const gitDir = this.worktreeGitDir(dir)
+    if (!gitDir) throw new Error(`${dir} is not a worktree of this repository`)
+    return { gitDir, workTree: dir, indexFile: path.join(gitDir, 'index') }
+  }
+
+  /**
+   * Creates a detached worktree at the missing path `dir`. git itself checks nothing
+   * out, so no `post-checkout` hook can run and the files go through the hardened path.
+   */
+  async addDetachedWorktree(dir: string, commitSha: string): Promise<void> {
+    await this.run(['worktree', 'add', '--quiet', '--detach', '--no-checkout', '--', dir, commitSha])
+    const opts = this.worktreeOptions(dir)
+    await this.run(['read-tree', commitSha], opts)
+    await this.run(['checkout-index', '--all', '--force'], opts)
+    await this.run(['update-index', '-q', '--refresh'], { ...opts, okCodes: [1] })
+  }
+
+  /** Moves a clean detached worktree from one commit to another. */
+  async moveDetachedWorktree(dir: string, fromSha: string, toSha: string): Promise<void> {
+    const opts = this.worktreeOptions(dir)
+    await this.run(['read-tree', '-m', '-u', await this.treeOf(fromSha), await this.treeOf(toSha)], opts)
+    await this.run(['update-index', '-q', '--refresh'], { ...opts, okCodes: [1] })
+    await this.run(['update-ref', '--no-deref', 'HEAD', toSha, fromSha], opts)
+  }
+
+  /** The commit of a worktree with a detached HEAD, or null when it is on a branch. */
+  async detachedHead(dir: string): Promise<string | null> {
+    const opts = this.worktreeOptions(dir)
+    const branch = await this.run(['symbolic-ref', '--quiet', 'HEAD'], { ...opts, okCodes: [1] })
+    if (branch.exitCode === 0) return null
+    return (await this.text(['rev-parse', '--verify', 'HEAD^{commit}'], opts)).trim()
+  }
+
+  /** Staged, unstaged or untracked changes. Never starts git inside a nested repository. */
+  async worktreeHasChanges(dir: string): Promise<boolean> {
+    const opts = this.worktreeOptions(dir)
+    await this.run(['update-index', '-q', '--refresh'], { ...opts, okCodes: [1] })
+    for (const args of [
+      ['diff-index', '-z', '--cached', '--name-only', 'HEAD'],
+      ['diff-files', '-z', '--name-only', '--ignore-submodules=all'],
+      ['ls-files', '-z', '--others', '--exclude-standard']
+    ]) {
+      if ((await this.run(args, opts)).stdout.length > 0) return true
+    }
+    const staged = splitNul((await this.run(['ls-files', '-z', '--stage'], opts)).stdout)
+    const gitlinks = staged
+      .filter((line) => line.startsWith('160000 '))
+      .map((line) => line.slice(line.indexOf('\t') + 1))
+    return !areEmptyDirectories(dir, gitlinks)
+  }
+
+  /**
+   * Removes a worktree without `--force`. Also forgets one whose directory is gone.
+   * git checks for changes itself, which needs the worktree's own index.
+   */
+  async removeWorktree(dir: string): Promise<void> {
+    const gitDir = this.worktreeGitDir(dir)
+    await this.run(['worktree', 'remove', '--', dir], {
+      ...(gitDir ? { indexFile: path.join(gitDir, 'index') } : {})
+    })
+  }
+
+  // ── Standalone copies ────────────────────────────────────────────────
+
+  /** A new repository without templates, hooks or any link to another one. */
+  static async initStandalone(dir: string, objectFormat: 'sha1' | 'sha256'): Promise<HardenedGit> {
+    const { empty } = scratch()
+    await spawnGit(
+      [
+        '-c', `core.hooksPath=${empty}`,
+        'init', '--quiet', '--template=', `--object-format=${objectFormat}`,
+        '--initial-branch=main', '--', dir
+      ],
+      { cwd: empty }
+    )
+    const git = await HardenedGit.open(dir)
+    // Keeps the files equal to the objects for the user's own git commands as well.
+    await git.run(['config', 'core.autocrlf', 'false'])
+    await git.run(['config', 'core.eol', 'lf'])
+    return git
+  }
+
+  /** Copies the objects of one tree, without history, from another repository. */
+  async importTree(from: HardenedGit, treeSha: string): Promise<void> {
+    const pack = path.join(scratch().root, `pack-${randomUUID()}`)
+    try {
+      await from.writeTreePack(treeSha, pack)
+      await this.run(['unpack-objects', '-q'], { input: fs.readFileSync(pack) })
+    } finally {
+      fs.rmSync(pack, { force: true })
+    }
+  }
+
+  /**
+   * Makes `baseTreeSha` the first commit and `treeSha` the uncommitted content of the
+   * empty standalone repository at `repoRoot`. New files are marked with intent-to-add,
+   * so that `git diff` shows them.
+   */
+  async checkoutAsEdits(baseTreeSha: string, treeSha: string): Promise<string> {
+    const identity = { NAME: 'SmartFlows', EMAIL: 'smartflows@localhost' }
+    const commit = (
+      await this.text(['commit-tree', baseTreeSha, '-m', 'smartflows: base of the build'], {
+        env: {
+          GIT_AUTHOR_NAME: identity.NAME,
+          GIT_AUTHOR_EMAIL: identity.EMAIL,
+          GIT_COMMITTER_NAME: identity.NAME,
+          GIT_COMMITTER_EMAIL: identity.EMAIL
+        }
+      })
+    ).trim()
+    await this.run(['update-ref', 'HEAD', commit])
+    // Keeps the build's objects through a `git gc`, so that changes can still be detected.
+    await this.run(['update-ref', STANDALONE_RESULT_REF, treeSha])
+
+    const opts = { workTree: this.repoRoot, indexFile: path.join(this.gitDir, 'index') }
+    await this.withIndex(async (indexFile) => {
+      await this.run(['read-tree', treeSha], { indexFile })
+      await this.run(['checkout-index', '--all', '--force'], { indexFile, workTree: this.repoRoot })
+    })
+    await this.run(['read-tree', baseTreeSha], opts)
+    await this.run(['update-index', '-q', '--refresh'], { ...opts, okCodes: [1] })
+
+    const base = await this.listTree(baseTreeSha)
+    const added = [...(await this.listTree(treeSha))]
+      .filter(([p, entry]) => entry.type === 'blob' && !base.has(p))
+      .map(([p]) => p)
+    if (added.length > 0) {
+      await this.run(
+        ['add', '--intent-to-add', '--force', '--pathspec-from-file=-', '--pathspec-file-nul'],
+        { ...opts, input: `${added.join('\0')}\0` }
+      )
+    }
+    return commit
+  }
+
+  /** All refs of a repository, sorted by name. */
+  async listRefs(): Promise<string[]> {
+    return (await this.text(['for-each-ref', '--format=%(refname)'])).split('\n').filter(Boolean)
+  }
+
   // ── Trees and diffs ──────────────────────────────────────────────────
 
   async listTree(treeSha: string): Promise<Map<string, TreeEntry>> {
@@ -639,6 +801,20 @@ export class HardenedGit {
     if (!ref.startsWith('refs/smartflows/')) throw new Error(`Not a private ref: ${ref}`)
     await this.run(['update-ref', '--no-deref', '-d', ref])
   }
+}
+
+export const STANDALONE_RESULT_REF = 'refs/smartflows/result'
+
+/**
+ * True when every path below `root` is an empty directory. git does not look into the
+ * directory of a gitlink, so files a person put there would otherwise go unnoticed.
+ */
+export function areEmptyDirectories(root: string, relPaths: string[]): boolean {
+  return relPaths.every((rel) => {
+    const abs = path.join(root, rel)
+    const stat = fs.lstatSync(abs, { throwIfNoEntry: false })
+    return Boolean(stat?.isDirectory()) && fs.readdirSync(abs).length === 0
+  })
 }
 
 export interface GitVersionCheck {
