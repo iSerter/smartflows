@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { buildId } from '../buildInfo'
 import type { EvaluatedTaskState } from '../engine/state'
 import { getSmartFlowsHomeDir } from '../engine/utils'
 import { WorkflowChangeRefusedError } from '../engine/workflowChange'
@@ -21,18 +22,29 @@ export function readLocalServerToken(homeDir = getSmartFlowsHomeDir()): string |
   }
 }
 
-export async function isLocalServerOnline(config: EffectiveSmartFlowsConfig): Promise<boolean> {
+export const OUTDATED_SERVER_MESSAGE =
+  'The running server is from another build. Restart it, or use `--direct`.'
+
+/** `outdated`: its build ID differs from this one, or it reports none. */
+export type ServerProbe = 'offline' | 'current' | 'outdated'
+
+export async function probeLocalServer(config: EffectiveSmartFlowsConfig): Promise<ServerProbe> {
   const url = `http://${config.server.host}:${config.server.port}/api/health`
   try {
     const ac = new AbortController()
     const timer = setTimeout(() => ac.abort(), 500)
     const res = await fetch(url, { signal: ac.signal }).finally(() => clearTimeout(timer))
-    if (!res.ok) return false
-    const body = (await res.json()) as { ok?: boolean; service?: string }
-    return body?.ok === true && body?.service === 'smartflows'
+    if (!res.ok) return 'offline'
+    const body = (await res.json()) as { ok?: boolean; service?: string; buildId?: unknown }
+    if (body?.ok !== true || body.service !== 'smartflows') return 'offline'
+    return body.buildId === buildId ? 'current' : 'outdated'
   } catch {
-    return false
+    return 'offline'
   }
+}
+
+export async function isLocalServerOnline(config: EffectiveSmartFlowsConfig): Promise<boolean> {
+  return (await probeLocalServer(config)) !== 'offline'
 }
 
 export type PostToServerResult<T = unknown> =
@@ -117,8 +129,22 @@ export async function delegateActionToServer<T = any>(params: {
 }): Promise<{ delegated: true; data: T } | { delegated: false }> {
   const token = readLocalServerToken(params.homeDir)
   if (!token) return { delegated: false }
-  const online = await isLocalServerOnline(params.config)
-  if (!online) return { delegated: false }
+  const probe = await probeLocalServer(params.config)
+  if (probe === 'offline') return { delegated: false }
+  const outdated = probe === 'outdated'
+  if (outdated) {
+    // The caller then writes the stop request itself, which the runner reads.
+    if (params.action === 'stop-implementation') return { delegated: false }
+    // Only the server process can abort its own agents, so `cancel` still goes there.
+    if (params.action !== 'cancel') throw new Error(OUTDATED_SERVER_MESSAGE)
+    console.error('⚠ The running server is from another build. Sending the cancel request to it anyway.')
+  }
+  const failed = (reason: string): Error =>
+    new Error(
+      outdated
+        ? `${reason}. The running server is from another build. Restart it, then try again.`
+        : reason
+    )
 
   const serverUrl = `http://${params.config.server.host}:${params.config.server.port}`
 
@@ -142,14 +168,15 @@ export async function delegateActionToServer<T = any>(params: {
   })
 
   if (res.kind === 'no-token' || res.kind === 'offline') {
+    if (outdated) throw failed('The cancel request did not reach the server')
     return { delegated: false }
   }
   if (res.kind === 'http-error') {
     const errBody = res.json as { error?: string } | null
-    throw new Error(errBody?.error ?? `Server returned HTTP ${res.status}`)
+    throw failed(errBody?.error ?? `Server returned HTTP ${res.status}`)
   }
   if (!res.json || res.json.ok === false) {
-    throw new Error(res.json?.error ?? `Server returned HTTP ${res.status}`)
+    throw failed(res.json?.error ?? `Server returned HTTP ${res.status}`)
   }
 
   return { delegated: true, data: res.json.result as T }
@@ -208,8 +235,9 @@ export async function delegateWorkflowPreviewToServer(params: {
 }): Promise<{ delegated: true; preview: WorkflowChangePreviewWire } | { delegated: false }> {
   const token = readLocalServerToken(params.homeDir)
   if (!token) return { delegated: false }
-  const online = await isLocalServerOnline(params.config)
-  if (!online) return { delegated: false }
+  const probe = await probeLocalServer(params.config)
+  if (probe === 'offline') return { delegated: false }
+  if (probe === 'outdated') throw new Error(OUTDATED_SERVER_MESSAGE)
 
   const serverUrl = `http://${params.config.server.host}:${params.config.server.port}`
   const projectId = await registerRepoOnServer(params.repoRoot, serverUrl, params.homeDir)
@@ -253,8 +281,9 @@ export async function delegateSetWorkflowToServer(params: {
 > {
   const token = readLocalServerToken(params.homeDir)
   if (!token) return { delegated: false }
-  const online = await isLocalServerOnline(params.config)
-  if (!online) return { delegated: false }
+  const probe = await probeLocalServer(params.config)
+  if (probe === 'offline') return { delegated: false }
+  if (probe === 'outdated') throw new Error(OUTDATED_SERVER_MESSAGE)
 
   const serverUrl = `http://${params.config.server.host}:${params.config.server.port}`
   const projectId = await registerRepoOnServer(params.repoRoot, serverUrl, params.homeDir)

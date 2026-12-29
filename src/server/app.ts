@@ -7,6 +7,7 @@ import type { CliAgentRegistry } from '@iserter/cli-agents'
 import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
+import { buildId, version } from '../buildInfo'
 import { isClarifyAnsweredForCurrentBrief } from '../engine/clarifyGate'
 import {
   loadProjectConfig,
@@ -416,7 +417,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
 
   // ── Public Health & Session Bootstrap ───────────────────────────────
   app.get('/api/health', (c) => {
-    return c.json({ ok: true, service: 'smartflows', version: '0.3.0' })
+    return c.json({ ok: true, service: 'smartflows', version, buildId })
   })
 
   app.post('/api/session', async (c) => {

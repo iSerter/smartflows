@@ -1,4 +1,8 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'tsup'
+import { computeBuildId } from './src/buildInfo'
+
+const buildId = computeBuildId(fileURLToPath(new URL('./src', import.meta.url)))
 
 export default defineConfig([
   {
@@ -8,6 +12,7 @@ export default defineConfig([
     },
     format: ['esm'],
     target: 'node22',
+    define: { __SMARTFLOWS_BUILD_ID__: JSON.stringify(buildId) },
     dts: true,
     sourcemap: true,
     clean: false,

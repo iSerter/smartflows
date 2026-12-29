@@ -5,6 +5,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { Command } from 'commander'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildId } from '../buildInfo'
 import type { BatchCostPreview } from '../engine/configLoader'
 import { node, setupEngine, writeConfig } from '../engine/implementation/testing/fixtures'
 import { SLUG, installLandingFixture, put, repo, sh, tmp } from '../engine/implementation/testing/landingFixture'
@@ -67,7 +68,8 @@ function harness(t: Pick<Fixture, 'engine'>, over: Partial<CliContext> = {}) {
 
 /** A server that records requests. `reply` decides on the answer. */
 async function startServer(
-  reply: (action: string, body: any, res: http.ServerResponse) => unknown
+  reply: (action: string, body: any, res: http.ServerResponse) => unknown,
+  serverBuildId: string = buildId
 ): Promise<{ requests: Array<{ action: string; body: any }>; close: () => void }> {
   const requests: Array<{ action: string; body: any }> = []
   const server = http.createServer((req, res) => {
@@ -75,7 +77,7 @@ async function startServer(
     req.on('data', (c) => chunks.push(c))
     req.on('end', () => {
       const action = /\/actions\/([^/]+)$/.exec(req.url ?? '')?.[1]
-      if (!action) return void res.end(JSON.stringify({ ok: true, service: 'smartflows' }))
+      if (!action) return void res.end(JSON.stringify({ ok: true, service: 'smartflows', buildId: serverBuildId }))
       const body = JSON.parse(Buffer.concat(chunks).toString('utf-8'))
       requests.push({ action, body })
       const result = reply(action, body, res)
@@ -479,6 +481,16 @@ describe('check, stop and run', () => {
     expect(h.text()).toContain('No implementation')
     await expect(h.run('--direct', 'stop', 'unknown')).rejects.toThrow(/does not exist/)
     expect(fs.existsSync(path.join(repo, 'tasks', 'unknown'))).toBe(false)
+  })
+
+  it('stops directly when the server is from another build', async () => {
+    const t = await setupEngine()
+    const server = await startServer(() => ({ ok: true, result: { stopping: true } }), 'other')
+    const stop = vi.spyOn(t.engine, 'stopImplementation')
+    const h = harness(t)
+    expect(await h.run('stop', SLUG)).toBe(0)
+    expect(stop).toHaveBeenCalledWith(SLUG)
+    expect(server.requests).toEqual([])
   })
 
   it('confirms before `run` builds, and builds only then', async () => {

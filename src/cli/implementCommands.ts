@@ -746,10 +746,12 @@ export async function runAction(
   ctx: CliContext,
   slug: string,
   opts: { detach?: boolean; yes?: boolean },
-  detachPlanning: (slug: string) => void
+  detachPlanning: (slug: string) => void | Promise<void>
 ): Promise<void> {
   const repoRoot = ctx.repoRoot()
   const engine = ctx.createEngine(repoRoot)
+  // Reading the status of an unknown task would create its folder.
+  await engine.requireTask(slug)
   const { state } = await engine.getTaskStatus(slug)
   const report = async (res: Awaited<ReturnType<SmartFlowsEngine['runUntilPause']>>): Promise<void> => {
     ctx.out(`[${res.state.badge}] ${indent(res.reason)}`)

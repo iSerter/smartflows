@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { CliAgentRegistry, FakeProvider } from '@iserter/cli-agents'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildId, version } from '../buildInfo'
 import { runGlobalInstall, runProjectInit } from '../cli/installer'
 import { createSmartFlowsApp, startSmartFlowsServer } from './app'
 import { ProjectsRegistry } from './projectsRegistry'
@@ -543,6 +544,7 @@ describe('smartflows serve Security (DNS Rebinding, CSRF, HttpOnly Cookie Auth) 
     const healthRes = await app.request('http://127.0.0.1:4317/api/health', { headers: hostHdr })
     expect(healthRes.status).toBe(200)
     expect(healthRes.headers.get('content-security-policy')).toBeNull()
+    expect(await healthRes.json()).toEqual({ ok: true, service: 'smartflows', version, buildId })
   })
 
   it('supports synchronous complete, cancel, and reopen task actions over /api/tasks/:slug/actions/:action', async () => {
