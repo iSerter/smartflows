@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-30T01:02:32.472Z",
+  "id": "findings-ledger-01",
+  "scopeId": "W3",
+  "buildId": "build-01",
+  "treeSha": "721c52d801bf7fae7fc483cdbb75a9d27bdde873",
+  "codeTreeSha": "23c079312f076b832c539d9595c8b76028af0bf2",
+  "entries": [
+    {
+      "findingId": "W3-integration-review-review-01-F01",
+      "sourceId": "review-01",
+      "kind": "integration_finding",
+      "title": "`requireCleanupSandbox` bypasses environment check when an explicit `sandbox` override is passed",
+      "resolution": "fixed",
+      "summaryOfChange": "requireCleanupSandbox compares the last build's environment with the effective backend (explicit sandbox or configured one) and refuses a mismatch, telling the caller to use --sandbox <lastBackend>. requireCleanupPossible runs it first, so preview, HTTP, CLI and implementTask refuse alike, before consent or a run is recorded. Added tests for preview, the engine, HTTP and the CLI.",
+      "citedFile": "src/engine/implementation/service.ts",
+      "citedTest": "src/server/implementationRoutes.test.ts"
+    }
+  ]
+}

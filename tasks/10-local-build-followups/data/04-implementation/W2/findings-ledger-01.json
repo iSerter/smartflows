@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T23:17:05.755Z",
+  "id": "findings-ledger-01",
+  "scopeId": "W2",
+  "buildId": "build-01",
+  "treeSha": "4f47b0031d10e054598ec28e76c4a39a6a61a3c0",
+  "codeTreeSha": "07c9544a5f7ca2d37744c22764a3b7f02cf166fa",
+  "entries": [
+    {
+      "findingId": "W2-integration-review-review-01-F01",
+      "sourceId": "review-01",
+      "kind": "integration_finding",
+      "title": "`withActivity` computes `workDir` from `this.repoRoot` instead of `this.configRoot`, contradicting preview and actual builds for GitHub worktree tasks",
+      "resolution": "fixed",
+      "summaryOfChange": "`withActivity` now uses `computeRepoId(this.configRoot)`. The preview-place test also checks that `getTaskStatus` returns the same `workDir` as the preview, including for a worktree task.",
+      "citedFile": "src/engine/workflows.ts",
+      "citedTest": "src/server/implementationRoutes.test.ts"
+    }
+  ]
+}

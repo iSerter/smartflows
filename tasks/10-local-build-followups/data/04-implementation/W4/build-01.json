@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-30T01:53:17.924Z",
+  "id": "build-01",
+  "scopeId": "W4",
+  "runId": "run-03",
+  "cause": "integration-fix",
+  "passId": "integration-review",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "3a91420d92a9ed01fd4a6e2a7c41e877658de18b",
+  "baseTreeSha": "a749fbef5eb455fe45b6caa9afeb047bc9d55a92",
+  "startTreeSha": "a749fbef5eb455fe45b6caa9afeb047bc9d55a92",
+  "treeSha": "be79d07f88f4ec683194fbf995f61a414dbc66e2",
+  "codeTreeSha": "54c549231fd04e0fd93271dcdc4fd0e5e761a87d",
+  "checkpointRef": "refs/smartflows/10-local-build-followups/W4/build-01",
+  "subtaskSpecSha256": null,
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "docs/dev-guide/implementation-factory.md",
+      "web/src/features/workbench/TaskWorkspace.tsx",
+      "web/src/model/buildActivity.test.ts",
+      "web/src/model/buildActivity.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Fixed both integration findings.\n\nThe \"Review protected files\" action now opens the acknowledge sheet for a paused wave fix (`W<N>`) as well as for a subtask. A new `protectedPathsScope` helper picks the paused scope first, then any other subtask or wave with unacknowledged protected paths.\n\n`implementation-factory.md` now says that `smartflows status` and the Web UI show the flaky check warning. It no longer claims that `04-implementation.md` does.\n\nDifference from the Master Plan: `src/engine/implementation/render.ts` still does not render `flakyChecks` into `04-implementation.md`. That file is outside the owned paths.\n\n`pnpm typecheck`, `pnpm test web/src` (234 tests), `pnpm test:browser` (52 tests) and the doc grep checks passed. I did not run the full `pnpm test`.",
+    "testsAdded": [
+      "web/src/model/buildActivity.test.ts"
+    ],
+    "findingsLedgerEntries": [
+      {
+        "findingId": "W4-integration-review-review-01-F01",
+        "sourceId": "review-01",
+        "kind": "integration_finding",
+        "title": "Primary \"Review protected files\" action ignores wave scopes (`W<N>`) and cannot open the acknowledge sheet for a paused wave fix",
+        "resolution": "fixed",
+        "summaryOfChange": "The `ack-protected-paths` next action now uses `protectedPathsScope`, which checks both subtasks and waves and prefers the paused scope, so `AcknowledgeSheet` opens for `W<N>`. A model test covers the paused wave fix.",
+        "citedFile": "web/src/features/workbench/TaskWorkspace.tsx",
+        "citedTest": "web/src/model/buildActivity.test.ts"
+      }
+    ]
+  },
+  "unsandboxed": true
+}

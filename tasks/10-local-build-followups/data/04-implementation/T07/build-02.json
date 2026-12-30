@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T22:27:05.702Z",
+  "id": "build-02",
+  "scopeId": "T07",
+  "runId": "run-03",
+  "cause": "review-revision",
+  "passId": "code-review",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "2d65f8d918ba34134b35303968876c393f296ab7",
+  "baseTreeSha": "fa3cf1bccf4209a59c52e6ebfbace4d636dd6055",
+  "startTreeSha": "258f167616c735b1d6b2639e65bbf603775a161a",
+  "treeSha": "776eca7a5f247d60868f41556dad4183adca4642",
+  "codeTreeSha": "457ab15cc7cef20748f0b9d4c5bfa20b269c48f0",
+  "checkpointRef": "refs/smartflows/10-local-build-followups/T07/build-02",
+  "subtaskSpecSha256": "e15ee63c810c0c54e9154e7cc67e05609f46fa0f7f4d17f44525665f3042d512",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/cli/bin.ts",
+      "src/cli/implementCommands.test.ts",
+      "src/cli/implementCommands.ts",
+      "src/cli/serverClient.ts",
+      "src/engine/configLoader.ts",
+      "src/engine/previewBatchCost.test.ts",
+      "src/server/implementationRoutes.test.ts",
+      "src/server/implementationRoutes.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Fixed all three review findings. The preview now files the build copies under the main repository, as the engine does, so the start text and API name the right folder for GitHub tasks. The worst-case run count uses the engine's `requiredCheckCommands` rule, so repairs caused by `finalChecks` are counted on the last wave. `open` now works on a GitHub task before its first build by using the worktree's branch. `pnpm typecheck`, the required test command (175 tests) and `pnpm test:browser` (46 tests) all pass. I did not run the full `pnpm test`.",
+    "testsAdded": [
+      "src/server/implementationRoutes.test.ts",
+      "src/engine/previewBatchCost.test.ts",
+      "src/cli/implementCommands.test.ts"
+    ],
+    "findingsLedgerEntries": [
+      {
+        "findingId": "T07-build-01-code-review-review-01-F01",
+        "sourceId": "review-01",
+        "kind": "code_finding",
+        "title": "`place.workDir` names the wrong folder for GitHub tasks",
+        "resolution": "fixed",
+        "summaryOfChange": "Removed `buildRepoRoot`. `place.workDir` is now based on `computeRepoId(engine.configRoot)`, the main repository. A new test, with and without a task worktree, checks the previewed folder against the one a build really creates.",
+        "citedFile": "src/server/implementationRoutes.ts",
+        "citedTest": "src/server/implementationRoutes.test.ts"
+      },
+      {
+        "findingId": "review-01-minor-final-checks",
+        "sourceId": "review-01",
+        "kind": "code_finding",
+        "title": "Worst-case run count ignores repairs caused by `finalChecks`",
+        "resolution": "fixed",
+        "summaryOfChange": "The wave repair count now uses `requiredCheckCommands(impl, w === waves.at(-1))`. Added a preview case with only `finalChecks` configured.",
+        "citedFile": "src/engine/configLoader.ts",
+        "citedTest": "src/engine/previewBatchCost.test.ts"
+      },
+      {
+        "findingId": "review-01-minor-open-before-build",
+        "sourceId": "review-01",
+        "kind": "code_finding",
+        "title": "`open` refuses a GitHub task that has a worktree but no build run yet",
+        "resolution": "fixed",
+        "summaryOfChange": "`open` falls back to the GitHub task's `origin.branch` and its commit when no run is recorded, so it prints the existing worktree. The test now calls `open` before `implement`.",
+        "citedFile": "src/cli/implementCommands.ts",
+        "citedTest": "src/cli/implementCommands.test.ts"
+      }
+    ]
+  },
+  "unsandboxed": true
+}

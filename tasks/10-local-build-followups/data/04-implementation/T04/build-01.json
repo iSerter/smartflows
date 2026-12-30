@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T20:49:22.451Z",
+  "id": "build-01",
+  "scopeId": "T04",
+  "runId": "run-03",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "c30aff36a45a48deffe090e9d184442d771af394",
+  "baseTreeSha": "1af913ea294ee65c2684b372ede7790bd7f06f9d",
+  "startTreeSha": "1af913ea294ee65c2684b372ede7790bd7f06f9d",
+  "treeSha": "2ed89807c0af7f9fb3b7a3b9ee786d4dcd3d2943",
+  "codeTreeSha": "b1670357309bef1a10ab4cba9457b9a2fa19fb14",
+  "checkpointRef": "refs/smartflows/10-local-build-followups/T04/build-01",
+  "subtaskSpecSha256": "e16321d229ed865484aa67f76223621e92e9bb5ff9ffc32669077b09cb4e84f7",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/buildInfo.test.ts",
+      "src/buildInfo.ts",
+      "src/cli/bin.ts",
+      "src/cli/detach.test.ts",
+      "src/cli/detach.ts",
+      "src/cli/implementCommands.test.ts",
+      "src/cli/implementCommands.ts",
+      "src/cli/serverClient.test.ts",
+      "src/cli/serverClient.ts",
+      "src/cli/waitForTask.test.ts",
+      "src/cli/waitForTask.ts",
+      "src/cli/workflowCommands.test.ts",
+      "src/server/app.ts",
+      "src/server/server.test.ts",
+      "tsup.config.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented T04: build ID, outdated-server probe, shared detach helper and a testable `wait` loop.\n\n- **Build ID:** `src/buildInfo.ts` takes the version from `package.json` and hashes the non-test files in `src/`. It skips dot files and `testing/` folders and normalizes line endings. `tsup.config.ts` injects the ID into both bundles of the first config. `/api/health` returns `version` and `buildId`, and both hard-coded `0.3.0` strings are gone.\n- **Probe:** `probeLocalServer` now drives the three helpers in `serverClient.ts`. With a different or missing ID, `stop-implementation` is not delegated, `cancel` is sent with a warning, and everything else is refused. `isLocalServerOnline` is still exported.\n- **Detach:** `src/cli/detach.ts` handles `plan`, `propose`, `review`, `master` and planning `run`, after task validation and batch confirmation. The log has mode `0600` and its printed end is redacted. An unknown task now creates no folder, including with `run` without `--detach`.\n- **Wait:** the loop moved to `src/cli/waitForTask.ts` and needs two idle polls in a row.\n- **Tests:** `runCli` takes an optional second argument so tests can replace the background process. Fake servers now report the current `buildId`, and no existing assertion changed.\n\n**Checks:** `pnpm typecheck`, the full `pnpm test` (1775 tests), `pnpm build:node` and `pnpm test:browser` passed. Both bundles carry the same ID.\n\n**Until T07:**\n- `delegateLongAction` does not check the build ID, so `implement` and `check` can still be sent to an outdated server. If `implement` is, Ctrl-C will not stop that run, because the stop request is no longer delegated; `smartflows stop` still works.\n- `implement --detach` still prints its log end without redaction.\n\nThe docs are not among this subtask's owned paths, so they are unchanged.",
+    "testsAdded": [
+      "src/buildInfo.test.ts",
+      "src/cli/detach.test.ts",
+      "src/cli/waitForTask.test.ts",
+      "src/cli/serverClient.test.ts",
+      "src/cli/implementCommands.test.ts",
+      "src/cli/workflowCommands.test.ts",
+      "src/server/server.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

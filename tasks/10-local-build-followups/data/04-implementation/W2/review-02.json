@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T23:30:42.526Z",
+  "id": "review-02",
+  "scopeId": "W2",
+  "kind": "integration",
+  "runId": "run-03",
+  "buildId": "build-01",
+  "passId": "integration-review",
+  "rubric": "builtin:integration-review",
+  "reviewerAgentId": "agy-gemini",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-high",
+  "authorAgentIds": [
+    "claude-sonnet"
+  ],
+  "sameFamilyWarning": false,
+  "treeSha": "4f47b0031d10e054598ec28e76c4a39a6a61a3c0",
+  "codeTreeSha": "07c9544a5f7ca2d37744c22764a3b7f02cf166fa",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Wave 2 integration review (T06 + T07) approved with zero remaining findings.\n\nVerified across both subtasks:\n- **Re-verification of `W2-integration-review-review-01-F01`:** Confirmed fixed. `SmartFlowsEngine.withActivity` (`src/engine/workflows.ts:3892-3898`) now computes `workDir` with `computeRepoId(this.configRoot)`, matching `loadImplementationPreview` (`src/server/implementationRoutes.ts:183`), `implementationEnv` (`src/engine/workflows.ts:3633`), and actual build copy directories for both local and GitHub worktree tasks, covered by `src/server/implementationRoutes.test.ts:248-259`.\n- **Shared contracts & parity:** `coveredWaves`, `shouldReviewWave`, `assignReviewers`, `authorRules`, `collectLandedAuthors`, `requiredCheckCommands`, and `computeFinalGateConfigHash` are used consistently across `waveGate.ts`, `codeReview.ts`, `preflight.ts`, `state.ts`, and `configLoader.ts`. CLI (`prepareImplement`) and HTTP API (`app.ts`) both build previews through `loadImplementationPreview` + `previewBatchCost`, returning identical `BatchCostPreview` payloads.\n- **Activity, silence & summary purity:** `ActivityReporter` writes atomic snapshots of `.smartflows/implement-activity.json` on phase transitions only and removes it on close; `projectWatcher.ts` allowlists `ACTIVITY_FILE` and ignores `.smartflows/logs/*.jsonl`; `overlayActivity` is applied only in `getTaskStatus` and `getImplementation` (never in `writeSummary`/`renderImplementationMarkdown`), and `describeImplementation` renders activity, 5-minute silence warnings, `activeBuilder`, `workDir`, `flakyChecks`, and `lastVerifiedCommitSha`. `LiveRuns` updates `lastActivityAt` on CLI events.\n- **Early stop, no-op landing, keep-awake, CLI commands & server probe:** Per-command `fingerprints` and `repeatsFailure` are wired end-to-end across `checks.ts`, `waveGate.ts`, and `subtaskRunner.ts`; integration-fix no-op landings and recovery match `(commitSha, scopeId, buildId)`; `withKeepAwake` wraps `runSchedule` with `keepAwake` propagated through worktree delegates and `app.ts` and mocked in tests; `open` integrates `openResult.ts` with pause and merge output; `startDetached` uses `detachAndWait`; `delegateLongAction` uses `probeLocalServer` with `isLocalServerOnline` removed, `runDelegated` falls back to direct stop on mid-run server rebuild, and `doctor` adds an outdated-server warning without affecting `overallHealthy`.\n- **Readiness for later waves:** Optional contract fields (`cleanupFindingCount`, `cleanupFindingIds`, `minorFindings`, `manualWork`, `cleanup`) are aligned for T08 and T09.",
+  "findings": [],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "In `src/engine/implementation/codeReview.ts`, when a review pass runs multiple reviewers concurrently, each calls `opts.activity?.set(req.item.scopeId, 'reviewing', { agentId, agentRunId })`, so the single per-scope entry in `ActivityReporter` tracks whichever reviewer started last (inherent to the single-entry-per-scope activity schema)."
+  ],
+  "unsandboxed": true
+}

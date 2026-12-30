@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T21:54:29.783Z",
+  "id": "review-02",
+  "scopeId": "W1",
+  "kind": "integration",
+  "runId": "run-03",
+  "buildId": "build-01",
+  "passId": "integration-review",
+  "rubric": "builtin:integration-review",
+  "reviewerAgentId": "agy-gemini",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-high",
+  "authorAgentIds": [
+    "claude-sonnet"
+  ],
+  "sameFamilyWarning": false,
+  "treeSha": "fa3cf1bccf4209a59c52e6ebfbace4d636dd6055",
+  "codeTreeSha": "ad3e485986ff4c060a6053f169000e421535bfeb",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved Wave 1 integration (T02, T03, T04, T05) with zero BLOCKER or MAJOR findings and one MODERATE finding. Verified cross-subtask integration across checks/baselines/preflight/state (T02), prompts/split/manualWork (T03), buildId/server probe/detach/wait (T04), and openResult/keepAwake/pairing (T05), confirmed W1-integration-review-review-01-F01 is fixed and tested, and verified that all exported contracts align with Wave 2+ (Packages E, F, G) and the Master Plan.",
+  "findings": [
+    {
+      "id": "W1-build-01-integration-review-review-02-F01",
+      "category": "state-derivation",
+      "severity": "MODERATE",
+      "title": "unacknowledgedWavePaths falls back to an already-landed build when a later wave build fails without an audit",
+      "evidence": "In `unacknowledgedWavePaths` (`src/engine/implementation/state.ts:288-304`), when a wave's latest build failed or timed out before auditing (`latest.audit === null`), line 293 falls back to `currentBuild(builds)?.audit` over all builds in the wave scope rather than only builds after the latest landing. If an earlier wave fix (`build-01`) had `audit.unacknowledgedProtected` populated, was accepted, and landed (`landing-01`), and a later wave fix or clean-up build (`build-02`) fails with `audit: null`, `currentBuild(builds)` returns the already-landed `build-01`, while `since` filters out acceptances older than `landing-01.createdAt`. The state then falsely reports `build-01`'s already-accepted protected paths in `wave.unacknowledgedProtectedPaths`, which Package G (T08) will use for `ack-protected-paths --subtask W<N>` and `nextCommand`.",
+      "suggestedFix": "Filter `builds` to builds strictly after the latest landed build in `scopeId` (e.g. `const lastLanded = landings.length > 0 ? Math.max(...landings.map((l) => recordNumber(l.buildId))) : 0; const unlanded = builds.filter((b) => recordNumber(b.id) > lastLanded)`) and compute `const audit = unlanded.at(-1)?.audit ?? currentBuild(unlanded)?.audit` so an already-landed build's audit cannot leak into a later failed attempt.",
+      "anchor": {
+        "kind": "code_location",
+        "file": "src/engine/implementation/state.ts",
+        "startLine": 288,
+        "endLine": 304
+      }
+    }
+  ],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "Verified finding W1-integration-review-review-01-F01 is fixed: assignReviewers in src/engine/implementation/reviewerAssignment.ts:111-120 now passes authorAgentIds: authors and avoidAgentIds: avoid to selectPassReviewers, with a regression test in src/engine/implementation/reviewerAssignment.test.ts:59-71.",
+    "Outside Wave 1 scope, src/engine/workflows.ts:1963-1970 (ad-hoc proposal review with explicit --agents) still passes avoidAgentIds: new Set([targetRec.agentId]) instead of authorAgentIds: [targetRec.agentId]; aligning it later would make the author exclusion message uniform there too."
+  ],
+  "unsandboxed": true
+}

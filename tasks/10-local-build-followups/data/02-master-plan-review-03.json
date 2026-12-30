@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "id": "M-R03",
+  "createdAt": "2026-12-29T10:50:12.415Z",
+  "passId": "sufficiency",
+  "rubric": "builtin:plan-sufficiency",
+  "reviewerAgentId": "agy-gemini",
+  "configuredModel": "gemini-4-neon-high",
+  "modelSource": "configured",
+  "family": "google",
+  "briefSha256": "18746b931c182024ee1b7574139e0eb950a66584d1ba0083889cad8d1e566590",
+  "targetSha256": "e4292a7fdd2098461303899106987c9d9a9ecacad1f472b50921161a9cd97542",
+  "inputNoteIds": [
+    "NOTE-01"
+  ],
+  "approved": true,
+  "summary": "Master Plan `02-master-plan.md` is approved (`M-R03`, pass `sufficiency`). It is concrete, internally consistent, and ready for deterministic subtask decomposition with zero `BLOCKER` or `MAJOR` issues. Escalation E01 (`NOTE-01`) and the parallel package-D fake-server health gap were verified directly against the codebase and resolved cleanly without weakening any assertions, and all 12 spot-checked `adopted` entries in `data/02-findings-ledger.json` appear in full substance under their cited headings. Four minor non-blocking notes are included for the split and implementation stages.",
+  "rubricChecks": [
+    {
+      "criterion": "Data contracts, configuration schemas, wire types, and file paths are concrete enough for deterministic subtask decomposition",
+      "passed": true,
+      "notes": "All config keys (`finalChecks`, `reviewWaves: 'multi-and-final'`), record fields, wire types, HTTP schemas (`ImplementBodySchema`, `PreviewRequestSchema`), `BatchCostPreview` extensions, `RunHistoryEntrySchema.pid`, and `manualWork` split output schemas are specified with exact field names, types, optionality/strictness rules, and package ownership. Verified against `src/schemas/config.ts`, `src/schemas/implementation.ts`, `src/schemas/wireTypes.test.ts`, `web/src/model/settingsModel.ts`, `web/src/model/workflowSettings.ts`, and `src/server/implementationRoutes.ts`."
+    },
+    {
+      "criterion": "Escalation E01 (NOTE-01) and cross-package test ownership gaps are completely resolved without weakening assertions",
+      "passed": true,
+      "notes": "Codebase grep confirms that `src/engine/engine.test.ts`, `src/engine/implementation/isolation.e2e.test.ts`, `src/engine/implementation/scenarios.e2e.test.ts`, and `src/engine/implementation/service.replan.test.ts` are the exact four test files containing scripted split/amend-split answers lacking `manualWork`, and `src/schemas/implementation.test.ts` asserts exact empty `AmendSplitPayloadSchema.parse({})`. Grep also confirms the exact three CLI test files (`serverClient.test.ts`, `workflowCommands.test.ts`, `implementCommands.test.ts`) whose fake `/api/health` servers omit `buildId` and are assigned to Package D, while `isLocalServerOnline` remains exported until Package F. Shared test files are ordered sequentially across packages (A -> C; D -> F -> G) with zero parallel write conflicts."
+    },
+    {
+      "criterion": "Error handling, failure modes, crash recovery, and clean-up semantics are unambiguous",
+      "passed": true,
+      "notes": "Covers separate final-baseline evaluation and known-red final gate behavior, per-command-group check reuse rules, flaky repeat preconditions and budget guard, per-command failure fingerprints initialized in the fix runner, no-op landing recovery and author attribution, clean-up cut-off semantics (including no-op clean-ups), pre-landing `READY_TO_MERGE` + `paused` run outcome without `EscalationRecord`, and crash points (`commit-created`, `branch-updated`, pre-landing-record)."
+    },
+    {
+      "criterion": "Concurrency, locking, purity, and security guardrails preserve all repository invariants",
+      "passed": true,
+      "notes": "Preserves landing-lock-then-`task.lock` ordering, pure `evaluateImplementationState` with read-path-only `ActivityReporter` overlay (keeping `04-implementation.md` byte-deterministic), zero imports in `src/schemas/waves.ts` and `wireTypes.ts`, `HardenedGit` for `smartflows open`, shell-free `caffeinate`/`systemd-inhibit`, strict author exclusion across covered waves/fallbacks/ledger rationales, and no implicit local consent or protected-path carryover."
+    },
+    {
+      "criterion": "Verification strategy is concrete and every work package can pass `pnpm typecheck && pnpm test` independently",
+      "passed": true,
+      "notes": "Each package's boundaries and parity dependencies (Package A's web config copies, E01 split fixtures, and `implementation.test.ts`; Package D's fake health servers and temporary `isLocalServerOnline` export; Package G's deferred `cleanup` route schema flag) are aligned so every package passes typecheck and tests on its own, backed by an explicit automated and manual test matrix."
+    },
+    {
+      "criterion": "Findings Ledger Adoption Spot-Check: sampled `adopted` entries appear in substance under their cited `targetHeading`",
+      "passed": true,
+      "notes": "All 12 sampled `adopted` entries (including all 4 `master_blocking` findings `M-R01-B01` through `M-R01-B04`, 5 `finding` entries, and 3 `must_adopt` entries) were verified in substance under their exact `targetHeading` in `02-master-plan.md`."
+    }
+  ],
+  "spotChecks": [
+    {
+      "findingId": "M-R01-B01",
+      "targetHeading": "### Reusing passed checks",
+      "verifiedInSubstance": true,
+      "notes": "Verified in substance: defines per-command-group hash matching (`checks` against `computeGateConfigHash` or a current final record; `finalChecks` only against `computeFinalGateConfigHash`), copies reused results into `results`, and always stamps the last-wave record with the final hash."
+    },
+    {
+      "findingId": "M-R01-B02",
+      "targetHeading": "### Open findings and optional clean-up",
+      "verifiedInSubstance": true,
+      "notes": "Verified in substance: specifies that every clean-up landing (including no-op) voids earlier `W<last>` gates and reviews, cross-scope finding context lookup in `prepareRound`/`judge`, no `EscalationRecord` on clean-up, pre-landing failure keeping `READY_TO_MERGE` while recording run outcome `paused` with `--cleanup` as `nextCommand`, and `W<N>` protected-path acceptance rules."
+    },
+    {
+      "findingId": "M-R01-B03",
+      "targetHeading": "### Contracts and configuration",
+      "verifiedInSubstance": true,
+      "notes": "Verified in substance: specifies all new wire interfaces and optional fields, record fields including `RunHistoryEntrySchema.pid` written in both `locks.ts` sites, `ack-baseline` via `checkPath`, strict HTTP route schemas for `cleanup`, `BatchCostPreview`/`BatchCostPreviewDto` fields, and per-package `manualWork` schema & E01 test-fixture rules."
+    },
+    {
+      "findingId": "M-R01-B04",
+      "targetHeading": "### Work packages",
+      "verifiedInSubstance": true,
+      "notes": "Verified in substance: enforces independent `pnpm typecheck && pnpm test` per package, assigns presets, workflow layers, output schemas, browser config copies/parity tests, `implementation.test.ts`, and the four E01 test files to Package A, and assigns the three fake-health CLI test files to Package D."
+    },
+    {
+      "findingId": "P02-R01-F01",
+      "targetHeading": "### Covered waves: one source for diff, authors and ownership",
+      "verifiedInSubstance": true,
+      "notes": "Verified in substance: `coveredWaves(config, graph, wave)` governs diff base, authors, reviewer specs, fix ownership, state, preview, and preflight, and counts all agents in landed build chains (including fallbacks, earlier repairs, and wave fixes)."
+    },
+    {
+      "findingId": "P02-R01-F03",
+      "targetHeading": "### Early stop for repeated failures",
+      "verifiedInSubstance": true,
+      "notes": "Verified in substance: passes per-command fingerprints of the red round into the fix request to initialize `lastFingerprint` inside the fix runner, retains line numbers, deduplicates/sorts before the 2,000-line cap, and keeps a second check in `runWaveGate`."
+    },
+    {
+      "findingId": "P02-R01-F04",
+      "targetHeading": "### Separate baseline for final checks",
+      "verifiedInSubstance": true,
+      "notes": "Verified in substance: runs `finalChecks` in a separate `final: true` baseline bound to the final hash whenever the run can reach the last wave, evaluates/accepts both baselines independently via `checkPath`, and pauses without repair when only already-accepted final checks fail with the same fingerprint."
+    },
+    {
+      "findingId": "P01-R01-F03",
+      "targetHeading": "### Detecting an outdated server",
+      "verifiedInSubstance": true,
+      "notes": "Verified in substance: `src/buildInfo.ts` hashes all non-test files under `src/`, injects `__SMARTFLOWS_BUILD_ID__` into both tsup entry points and computes it once at startup in source mode, exposes it via `/api/health`, and unifies all four delegation helpers behind `probeLocalServer`."
+    },
+    {
+      "findingId": "P01-R01-F04",
+      "targetHeading": "### Landing without an empty commit",
+      "verifiedInSubstance": true,
+      "notes": "Verified in substance: limits no-op landings to integration fixes/clean-ups, checks landing records + ancestry before trailers in `findLandedBuild`, keys `recoverLandings` on commit + scope + build, and counts agents submitting findings-ledger entries as authors."
+    },
+    {
+      "findingId": "P02-R01-A06",
+      "targetHeading": "### Reliable detach and wait",
+      "verifiedInSubstance": true,
+      "notes": "Verified in substance: shared detach helper runs after validation and batch confirmation, matches lease or `startedAt`-bounded run history entry by child PID (180s timeout, early exit log tail + exit code), and `wait` requires two consecutive idle polls."
+    },
+    {
+      "findingId": "P02-R01-A09",
+      "targetHeading": "### Keeping the machine awake",
+      "verifiedInSubstance": true,
+      "notes": "Verified in substance: wraps schedule in `keepAwake.ts` using `/usr/bin/caffeinate -i -s -w <pid>` on macOS and `systemd-inhibit ... cat` with a stdin pipe on Linux (no shell, warning-only on missing binary)."
+    },
+    {
+      "findingId": "P01-R01-A05",
+      "targetHeading": "### Opening the result",
+      "verifiedInSubstance": true,
+      "notes": "Verified in substance: `smartflows open` creates detached-HEAD worktrees via `HardenedGit` (as mandated in the Security section), refuses dirty or non-`open` target directories using an external index file, restores paused subtasks into standalone git copies, executes no project code, and prints a host-execution warning."
+    }
+  ],
+  "blockingIssues": [],
+  "nonBlockingNotes": [
+    "In Package G, share the post-latest-landing filter for `W<N>` `ack-protected-paths` decisions across `src/engine/implementation/candidates.ts`, `src/engine/implementation/builder.ts` (`restoreAgentSettings`, line 529), and `src/engine/implementation/state.ts` (`unacknowledgedProtectedPaths`), not only `candidates.ts`. Both `builder.ts` and `state.ts` are already owned by Package G.",
+    "`SubtaskRunRequest` is defined in `src/engine/implementation/subtaskRunner.ts` (owned by Package E) rather than `src/engine/implementation/contracts.ts` (owned by Package A). Since `waveGate.ts` and `runnerFixture.ts` are also in Package E, adding `fingerprints` (and `cleanupFindingIds`) to `SubtaskRunRequest.fix` belongs in Package E rather than Package A.",
+    "Ensure Package A's `ownedPaths` explicitly includes `src/schemas/implementationConfig.test.ts` (adjacent to `config.ts`), as its exact default assertion on `resolveEffectiveConfig().implementation` must include `finalChecks: []` alongside the other parity tests.",
+    "In Package H, remember to wire `implementation.finalChecks` into `SettingsView.tsx` (`overriddenByDefaultWorkflow`) and `WorkflowsTab.tsx` (`slotSources`) when adding the `finalChecks` editor to `ImplementationTab.tsx`; Package A stays typecheck-clean without touching them because both props are typed `Partial<Record<ImplementationSlot, ...>>`."
+  ]
+}

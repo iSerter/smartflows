@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-30T01:53:19.779Z",
+  "id": "findings-ledger-01",
+  "scopeId": "W4",
+  "buildId": "build-01",
+  "treeSha": "be79d07f88f4ec683194fbf995f61a414dbc66e2",
+  "codeTreeSha": "54c549231fd04e0fd93271dcdc4fd0e5e761a87d",
+  "entries": [
+    {
+      "findingId": "W4-integration-review-review-01-F01",
+      "sourceId": "review-01",
+      "kind": "integration_finding",
+      "title": "Primary \"Review protected files\" action ignores wave scopes (`W<N>`) and cannot open the acknowledge sheet for a paused wave fix",
+      "resolution": "fixed",
+      "summaryOfChange": "The `ack-protected-paths` next action now uses `protectedPathsScope`, which checks both subtasks and waves and prefers the paused scope, so `AcknowledgeSheet` opens for `W<N>`. A model test covers the paused wave fix.",
+      "citedFile": "web/src/features/workbench/TaskWorkspace.tsx",
+      "citedTest": "web/src/model/buildActivity.test.ts"
+    }
+  ]
+}

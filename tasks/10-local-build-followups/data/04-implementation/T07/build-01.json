@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T22:10:32.149Z",
+  "id": "build-01",
+  "scopeId": "T07",
+  "runId": "run-03",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "2d65f8d918ba34134b35303968876c393f296ab7",
+  "baseTreeSha": "fa3cf1bccf4209a59c52e6ebfbace4d636dd6055",
+  "startTreeSha": "fa3cf1bccf4209a59c52e6ebfbace4d636dd6055",
+  "treeSha": "258f167616c735b1d6b2639e65bbf603775a161a",
+  "codeTreeSha": "c4bad7922f97e3b5eab4cb037b19a76abbcc58e5",
+  "checkpointRef": "refs/smartflows/10-local-build-followups/T07/build-01",
+  "subtaskSpecSha256": "e15ee63c810c0c54e9154e7cc67e05609f46fa0f7f4d17f44525665f3042d512",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/cli/bin.ts",
+      "src/cli/implementCommands.test.ts",
+      "src/cli/implementCommands.ts",
+      "src/cli/serverClient.ts",
+      "src/engine/configLoader.ts",
+      "src/engine/previewBatchCost.test.ts",
+      "src/server/implementationRoutes.test.ts",
+      "src/server/implementationRoutes.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented T07. `pnpm typecheck`, the listed `pnpm test` command (172 tests) and `pnpm test:browser` (46 tests) passed.\n\n- **Preview:** added `builders` with source and fallback, `longestChain`, `place` and `checkDuration` to `BatchCostPreview`. Passes and authors now use `shouldReviewWave`, `coveredWaves`, landed authors and the shared reviewer selection. The CLI loads the preview through `loadImplementationPreview`, as the API does, so both show the same one.\n- **Start text:** place, run counts, builders, chain and measured check time are printed before the consent text.\n- **Status and split:** `status` shows activity, a warning after 5 minutes of silence, the builder, the folder of the copies, flaky checks and the last verified commit. `split` prints the longest chain and the manual work, which also appears with the merge message.\n- **`open`:** new `smartflows open` command. Subtask and wave pause messages and the merge message mention it.\n- **Detach and probe:** `implement --detach` uses `detachAndWait`. `delegateLongAction` refuses a server from another build, and `isLocalServerOnline` is removed. If the server is rebuilt during a run, an interrupt writes the stop request directly.\n- **Doctor:** warns about an outdated server without changing `overallHealthy`.\n\nThings to know:\n- The activity lines and the folder of the copies appear only once the parallel engine work (T06) fills `activity` and `workDir`. Until then they are left out, and I tested them only with a hand-written state.\n- The preview's builder fallbacks follow the same static rule as before (what a sandbox can never run), not which CLIs are signed in on this machine.\n- `open` without `--subtask` also opens a branch that is not ready to merge, with a warning.\n- I did not edit `app.ts`, because its preview route already passes the new fields through. README and docs are outside my owned paths.",
+    "testsAdded": [
+      "src/engine/previewBatchCost.test.ts",
+      "src/cli/implementCommands.test.ts",
+      "src/server/implementationRoutes.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

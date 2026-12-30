@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T09:06:29.110Z",
+  "id": "E01",
+  "scopeId": "T01",
+  "findingIds": [],
+  "evidence": "Package A must make both split output JSON schemas require `manualWork`, and must pass `pnpm typecheck && pnpm test` on its own. Scripted fake-provider split answers in src/engine/engine.test.ts, src/engine/implementation/isolation.e2e.test.ts, src/engine/implementation/scenarios.e2e.test.ts and src/engine/implementation/service.replan.test.ts omit the field. None of these files is owned by T01. The fake provider validates against the schema, consumes further steps on repair and fails with 'fake provider has no scripted step left for model opus' (17 failures across the four files). With only `manualWork: []` added to those answers, the full suite passed (1725/1725). The four files were then restored.",
+  "affectedHeadings": [
+    {
+      "heading": "### Work packages",
+      "resolved": true
+    },
+    {
+      "heading": "### Split output",
+      "resolved": true
+    }
+  ],
+  "proposedPlanDelta": "Add these files to the owned paths of package A (T01): src/engine/engine.test.ts, src/engine/implementation/isolation.e2e.test.ts, src/engine/implementation/scenarios.e2e.test.ts and src/engine/implementation/service.replan.test.ts. T01 then adds `manualWork: []` to their scripted split and amend-split answers, with no change to any assertion. The design of the split output stays as it is.",
+  "masterSha256": "6111a6f2760d70f21d8c6efbad32bba4ba044c7d2b95da618d8ee473ef3f12f6",
+  "source": {
+    "kind": "build",
+    "recordPath": "T01/build-02.json"
+  }
+}

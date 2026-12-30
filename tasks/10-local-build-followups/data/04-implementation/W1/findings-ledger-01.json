@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T21:41:57.123Z",
+  "id": "findings-ledger-01",
+  "scopeId": "W1",
+  "buildId": "build-01",
+  "treeSha": "fa3cf1bccf4209a59c52e6ebfbace4d636dd6055",
+  "codeTreeSha": "ad3e485986ff4c060a6053f169000e421535bfeb",
+  "entries": [
+    {
+      "findingId": "W1-integration-review-review-01-F01",
+      "sourceId": "review-01",
+      "kind": "integration_finding",
+      "title": "assignReviewers passes multi-author IDs via avoidAgentIds instead of authorAgentIds",
+      "resolution": "fixed",
+      "summaryOfChange": "assignReviewers passes authorAgentIds: authors and avoidAgentIds: avoid to selectPassReviewers. Added a test for a listed non-primary author with no callable fallback.",
+      "citedFile": "src/engine/implementation/reviewerAssignment.ts",
+      "citedTest": "src/engine/implementation/reviewerAssignment.test.ts"
+    }
+  ]
+}

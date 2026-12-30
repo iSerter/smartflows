@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T20:51:48.359Z",
+  "id": "findings-ledger-01",
+  "scopeId": "T02",
+  "buildId": "build-02",
+  "treeSha": "3f54f19e6522a1a11063100438228fb095f33ea4",
+  "codeTreeSha": "4280bcb36ad930a5564af6064a1fefb572ccf6b8",
+  "entries": [
+    {
+      "findingId": "T02-build-01-code-review-review-01-F01",
+      "sourceId": "review-01",
+      "kind": "code_finding",
+      "title": "Fingerprints still contain test totals, so the same failure gets a new value when a test is added",
+      "resolution": "fixed",
+      "summaryOfChange": "Added rules in setup.ts that remove test totals from per-file headers and drop the total, progress and summary lines of pytest, unittest, cargo, mocha, bun and TAP output. File names, assertions, line numbers and the failed count in file headers stay. Added tests for a header going from 13 to 14 tests and for pytest, cargo, mocha, unittest and TAP totals.",
+      "citedFile": "src/engine/implementation/setup.ts",
+      "citedTest": "src/engine/implementation/setup.test.ts"
+    }
+  ]
+}

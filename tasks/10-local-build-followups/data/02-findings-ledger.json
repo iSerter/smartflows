@@ -1,0 +1,295 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-29T10:46:42.487Z",
+  "targetMasterSha256": "e4292a7fdd2098461303899106987c9d9a9ecacad1f472b50921161a9cd97542",
+  "entries": [
+    {
+      "findingId": "P02-R01-A01",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "One `coveredWaves` helper for diff base, authors, state and preview",
+      "resolution": "adopted",
+      "targetHeading": "### Covered waves: one source for diff, authors and ownership",
+      "summaryOfChange": "`coveredWaves(config, graph, wave)` in the import-free `src/schemas/waves.ts` decides the diff base, excluded authors, reviewer specs, fix ownership, wave state, preview and preflight."
+    },
+    {
+      "findingId": "P02-R01-A02",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Run the clean-up in scope `W<last>` and store its finding IDs on the build",
+      "resolution": "adopted",
+      "targetHeading": "### Open findings and optional clean-up",
+      "summaryOfChange": "The clean-up runs as an integration fix in `W<last>`. `cleanupFindingIds` on the build is kept through repairs, hook and lockfile builds and refills the open findings each round."
+    },
+    {
+      "findingId": "P02-R01-A03",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Hand the wave's failure fingerprint to the fix runner",
+      "resolution": "adopted",
+      "targetHeading": "### Early stop for repeated failures",
+      "summaryOfChange": "The per-command fingerprints of the red round are passed into the fix request and initialise `lastFingerprint` in the fix runner."
+    },
+    {
+      "findingId": "P02-R01-A04",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Separate activity file, written only on phase changes, with silence taken from the agent log",
+      "resolution": "adopted",
+      "targetHeading": "### Live activity and silence",
+      "summaryOfChange": "`ActivityReporter` writes `.smartflows/implement-activity.json` only on phase changes. Silence comes from the agent log's modification time, plus `lastActivityAt` in `LiveRuns` for server runs."
+    },
+    {
+      "findingId": "P02-R01-A05",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "`stop` works directly when the server runs another build",
+      "resolution": "adopted",
+      "targetHeading": "### Detecting an outdated server",
+      "summaryOfChange": "On a different or missing build ID, `delegateActionToServer` reports `stop-implementation` as not delegated, so the CLI writes the stop request directly. Actions that start or change work are refused."
+    },
+    {
+      "findingId": "P02-R01-A06",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Match the detached lease by the child's PID, and let `wait` need two idle polls",
+      "resolution": "adopted",
+      "targetHeading": "### Reliable detach and wait",
+      "summaryOfChange": "The parent waits for a lease with the child's PID, or a new history entry with that `pid` and a fitting start time. `wait` needs two idle polls in a row."
+    },
+    {
+      "findingId": "P02-R01-A07",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Separate gate hash for the final wave",
+      "resolution": "adopted",
+      "targetHeading": "### Final checks and their own gate hash",
+      "summaryOfChange": "`computeFinalGateConfigHash` binds the last wave's gate checks, final gate and final baseline. It equals the unchanged normal hash when `finalChecks` is empty."
+    },
+    {
+      "findingId": "P02-R01-A08",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Strict conditions for reusing a passed check, with a link to its source",
+      "resolution": "adopted",
+      "targetHeading": "### Reusing passed checks",
+      "summaryOfChange": "Reuse needs the same tree, graph, environment, group-specific hash, image digest or same local run, command order and no corrupt later record. The new record links its sources in `reused` and copies their results."
+    },
+    {
+      "findingId": "P02-R01-A09",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Sleep inhibitor on Linux that ends when its stdin closes",
+      "resolution": "adopted",
+      "targetHeading": "### Keeping the machine awake",
+      "summaryOfChange": "On Linux, `systemd-inhibit … cat` runs with a stdin pipe that closes even after `SIGKILL`, which releases the lock. No shell is used."
+    },
+    {
+      "findingId": "P02-R01-A10",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Standalone inspection copy of a paused subtask with its own small git repository",
+      "resolution": "adopted",
+      "targetHeading": "### Opening the result",
+      "summaryOfChange": "`open --subtask` restores the checkpoint into a standalone repository whose first commit is the build's base tree, so `git diff` shows exactly the failing edits."
+    },
+    {
+      "findingId": "P02-R01-A11",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Start dialog that names builder, effort, overrides, longest chain, check time and place",
+      "resolution": "adopted",
+      "targetHeading": "### Start dialog and consent",
+      "summaryOfChange": "CLI and UI show place, run counts, builders with model, effort and source, the longest chain and the measured check time before the consent text, all from `BatchCostPreview`."
+    },
+    {
+      "findingId": "P02-R01-A12",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Ask the split for short, targeted `verifyCommands`",
+      "resolution": "adopted",
+      "targetHeading": "### Prompts and split",
+      "summaryOfChange": "The split prompt asks for short, targeted `verifyCommands` rather than the full suite, which the engine runs anyway."
+    },
+    {
+      "findingId": "P02-R01-F01",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "`multi-and-final` widens the review diff but not the author list, so agents can review their own code",
+      "resolution": "adopted",
+      "targetHeading": "### Covered waves: one source for diff, authors and ownership",
+      "summaryOfChange": "Authors are collected from all covered waves, including fallbacks, earlier repairs and wave fixes, so the author list always matches the reviewed diff."
+    },
+    {
+      "findingId": "P02-R01-F02",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "The new `cleanup` record scope breaks landing recovery, ledger checks, repairs and acknowledgements",
+      "resolution": "adopted",
+      "targetHeading": "### Open findings and optional clean-up",
+      "summaryOfChange": "The separate `cleanup` scope is dropped for `W<last>`. A table defines ownership, finding IDs, ledger checks, reviewer context, protected paths, resume and escalation."
+    },
+    {
+      "findingId": "P02-R01-F03",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "The wave early stop is added in the outer loop, but the repeats of task 08 happened inside the fix runner",
+      "resolution": "adopted",
+      "targetHeading": "### Early stop for repeated failures",
+      "summaryOfChange": "The early stop works inside the fix runner with the fingerprints of the red round. A second comparison in `runWaveGate` covers fixes that did land."
+    },
+    {
+      "findingId": "P02-R01-F04",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "`finalChecks` never run in the baseline, so an already broken check fails only at the very end",
+      "resolution": "adopted",
+      "targetHeading": "### Separate baseline for final checks",
+      "summaryOfChange": "`finalChecks` run in a separate `final: true` baseline before any builder starts, if the run can reach the last wave. A known failure in the final gate pauses without a repair."
+    },
+    {
+      "findingId": "P01-R01-A01",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Unified `coveredWaves(config, graph, wave)` helper for diff base, author collection, and preflight reviewer validation",
+      "resolution": "adopted",
+      "targetHeading": "### Covered waves: one source for diff, authors and ownership",
+      "summaryOfChange": "The shared helper also drives preflight, which checks every reachable integration pass with real and planned authors and pauses before the first builder if nobody could review."
+    },
+    {
+      "findingId": "P01-R01-A02",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Separate `computeFinalGateConfigHash` so `finalChecks` never invalidates earlier green checks",
+      "resolution": "adopted",
+      "targetHeading": "### Final checks and their own gate hash",
+      "summaryOfChange": "`computeGateConfigHash` stays unchanged. Editing `finalChecks` makes only the final gate and the final baseline stale."
+    },
+    {
+      "findingId": "P01-R01-A04",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Shared `src/buildInfo.ts` (`__SMARTFLOWS_BUILD_ID__` + source-mode schema hash) with direct fallback for `smartflows stop`",
+      "resolution": "adopted",
+      "targetHeading": "### Detecting an outdated server",
+      "summaryOfChange": "`src/buildInfo.ts` supplies the injected build ID, and `stop` works directly on a mismatch. In source mode the hash covers all non-test files in `src/`, not only schemas."
+    },
+    {
+      "findingId": "P01-R01-A05",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Detached-HEAD `smartflows open <slug>` via `HardenedGit`, dirty-tree refusal, and host-code execution warning",
+      "resolution": "adopted",
+      "targetHeading": "### Opening the result",
+      "summaryOfChange": "`open` creates a detached-HEAD worktree, refuses one with changes, runs no project code and warns that model-written code will run on this machine. The security section requires `HardenedGit` for all worktree actions."
+    },
+    {
+      "findingId": "P01-R01-A06",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Enforce full wave command coverage in `evaluateChecks` and preserve `READY_TO_MERGE` on failed pre-landing cleanup",
+      "resolution": "adopted",
+      "targetHeading": "### Final checks and their own gate hash",
+      "summaryOfChange": "`evaluateChecks` requires every command of a wave scope to be covered. The clean-up section keeps `READY_TO_MERGE` and exit code 0 when a clean-up fails before landing."
+    },
+    {
+      "findingId": "P01-R01-A07",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Two-consecutive-idle-poll stability guard in `smartflows wait` alongside synchronous `--detach` registration",
+      "resolution": "adopted",
+      "targetHeading": "### Reliable detach and wait",
+      "summaryOfChange": "`--detach` waits until the child is registered or has exited, with a warning after 180 seconds. `wait` needs two idle polls in a row to cover gaps between the steps of `run`."
+    },
+    {
+      "findingId": "P01-R01-F01",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "Clean-up in scope W<last> breaks post-landing wave-fix ownership, protected-path acknowledgement, and checkLedger gating",
+      "resolution": "adopted",
+      "targetHeading": "### Open findings and optional clean-up",
+      "summaryOfChange": "Later last-wave fixes own all subtask paths, `checkLedger` runs whenever clean-up IDs are set, and `W<N>` acknowledgements are accepted. Earlier acceptances are deliberately not inherited."
+    },
+    {
+      "findingId": "P01-R01-F02",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "Adding finalChecks to shared computeGateConfigHash invalidates all subtask and intermediate-wave checks",
+      "resolution": "adopted",
+      "targetHeading": "### Final checks and their own gate hash",
+      "summaryOfChange": "`finalChecks` enter only the separate final hash. Subtask checks, wave-fix checks and earlier waves keep the unchanged normal gate hash."
+    },
+    {
+      "findingId": "P01-R01-F03",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "Entry-file buildId breaks across multi-entry bundles and misses stale dev servers running from source",
+      "resolution": "adopted",
+      "targetHeading": "### Detecting an outdated server",
+      "summaryOfChange": "The build ID is a content hash over all non-test source files, injected into both entry points and computed once at process start when running from source."
+    },
+    {
+      "findingId": "P01-R01-F04",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "No-op wave landings break findLandedBuild lookup, recoverLandings deduplication, and self-review of ledger rationales",
+      "resolution": "adopted",
+      "targetHeading": "### Landing without an empty commit",
+      "summaryOfChange": "`findLandedBuild` checks landing records before trailers, `recoverLandings` matches commit, scope and build, and an agent that submitted ledger entries counts as an author."
+    },
+    {
+      "findingId": "M-R01-B01",
+      "sourceId": "M-R01",
+      "kind": "master_blocking",
+      "title": "Check reuse gate-hash rule prevents partial prefix reuse on the last wave when finalChecks is non-empty",
+      "resolution": "adopted",
+      "targetHeading": "### Reusing passed checks",
+      "summaryOfChange": "Hashes are matched per command group: `checks` against the normal gate hash or a current final record, `finalChecks` only against the final hash. The new last-wave record always carries the final hash."
+    },
+    {
+      "findingId": "M-R01-B02",
+      "sourceId": "M-R01",
+      "kind": "master_blocking",
+      "title": "No-op clean-up bypasses integration review of rejected_false_positive rationales and leaves foreign-finding context and pre-landing pause/escalation mechanics under-specified",
+      "resolution": "adopted",
+      "targetHeading": "### Open findings and optional clean-up",
+      "summaryOfChange": "A landed clean-up, also a no-op, voids earlier `W<last>` gates and reviews. Finding context is resolved across scopes, no EscalationRecord is written, and a pre-landing stop is recorded as paused while the task stays READY_TO_MERGE with `--cleanup` as next command."
+    },
+    {
+      "findingId": "M-R01-B03",
+      "sourceId": "M-R01",
+      "kind": "master_blocking",
+      "title": "Wave-0 wireTypes, strict HTTP route schemas, CLI output JSON schemas, and RunHistoryEntry pid contracts are unspecified",
+      "resolution": "adopted",
+      "targetHeading": "### Contracts and configuration",
+      "summaryOfChange": "Names all wire types, record fields, the `cleanup` route flag, `BatchCostPreview` fields, the history `pid`, and how `ack-baseline` resolves through `checkPath`. The `manualWork` rules now also name the package for each place and the test answers they affect."
+    },
+    {
+      "findingId": "M-R01-B04",
+      "sourceId": "M-R01",
+      "kind": "master_blocking",
+      "title": "Work Package A will fail pnpm typecheck and pnpm test because web/src/model/settingsModel.ts parity is deferred to Package H",
+      "resolution": "adopted",
+      "targetHeading": "### Work packages",
+      "summaryOfChange": "Package A owns presets, workflow layers, output schemas, the browser config copies and their parity tests, and now also the four test files of E01. Every package must pass typecheck and tests on its own."
+    },
+    {
+      "findingId": "P02-R01-F05",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "The final gate after a clean-up is contradictory and may skip the integration review",
+      "resolution": "adopted",
+      "targetHeading": "### Open findings and optional clean-up",
+      "summaryOfChange": "After every clean-up landing, no-op or not, the earlier gate and integration reviews stop counting, and all integration passes run and judge the answers."
+    },
+    {
+      "findingId": "P01-R01-A03",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Partial prefix reuse of subtask checks on waves so only missing `finalChecks` execute",
+      "resolution": "adopted",
+      "targetHeading": "### Reusing passed checks",
+      "summaryOfChange": "`checks` can be reused from subtask records with the normal gate hash even if the last wave has the final hash, so normally only `finalChecks` run there."
+    }
+  ]
+}

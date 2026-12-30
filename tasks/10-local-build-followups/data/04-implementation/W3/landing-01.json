@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-30T01:12:40.814Z",
+  "id": "landing-01",
+  "scopeId": "W3",
+  "kind": "integration-fix",
+  "runId": "run-03",
+  "buildId": "build-01",
+  "parentSha": "c66187a89aab40b63e46259ffd23b97212a76687",
+  "commitSha": "23215a67eb9f66eed2ed4f14cadf861c0d2955b3",
+  "treeSha": "721c52d801bf7fae7fc483cdbb75a9d27bdde873",
+  "codeTreeSha": "23c079312f076b832c539d9595c8b76028af0bf2",
+  "patchId": "62c062b65d95916566ce7196fbc364a6d021c015",
+  "subtaskSpecSha256": null,
+  "rebased": false,
+  "reviewCarriedOver": false,
+  "hotFiles": [],
+  "recovered": false,
+  "unsandboxed": true
+}

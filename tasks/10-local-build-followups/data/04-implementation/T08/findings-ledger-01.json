@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-30T00:28:55.604Z",
+  "id": "findings-ledger-01",
+  "scopeId": "T08",
+  "buildId": "build-02",
+  "treeSha": "50c5a5210dd4972c24b245460b994f5fd13fd3aa",
+  "codeTreeSha": "81fc15bf5611445e13c51b3c4dc7ec01a9d184ad",
+  "entries": [
+    {
+      "findingId": "T08-build-01-code-review-review-01-F01",
+      "sourceId": "review-01",
+      "kind": "code_finding",
+      "title": "A clean-up in the configured environment drops READY_TO_MERGE when the build ran in the other one",
+      "resolution": "fixed",
+      "summaryOfChange": "Added `requireCleanupSandbox`: without `--sandbox`, a clean-up is refused before any run record is written when the configured backend is in the other environment than the last run, and the message names the `--sandbox` value. It applies in implementTask, refuseEarly, prepareImplement and the preview. Printed `--cleanup` commands now include the last run's `--sandbox`. Added a test where the backends differ and the clean-up stops before landing.",
+      "citedFile": "src/engine/implementation/service.ts",
+      "citedTest": "src/engine/implementation/cleanup.e2e.test.ts"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T22:27:08.361Z",
+  "id": "findings-ledger-01",
+  "scopeId": "T07",
+  "buildId": "build-02",
+  "treeSha": "776eca7a5f247d60868f41556dad4183adca4642",
+  "codeTreeSha": "457ab15cc7cef20748f0b9d4c5bfa20b269c48f0",
+  "entries": [
+    {
+      "findingId": "T07-build-01-code-review-review-01-F01",
+      "sourceId": "review-01",
+      "kind": "code_finding",
+      "title": "`place.workDir` names the wrong folder for GitHub tasks",
+      "resolution": "fixed",
+      "summaryOfChange": "Removed `buildRepoRoot`. `place.workDir` is now based on `computeRepoId(engine.configRoot)`, the main repository. A new test, with and without a task worktree, checks the previewed folder against the one a build really creates.",
+      "citedFile": "src/server/implementationRoutes.ts",
+      "citedTest": "src/server/implementationRoutes.test.ts"
+    }
+  ]
+}

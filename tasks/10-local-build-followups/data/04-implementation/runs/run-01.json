@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T08:19:44.450Z",
+  "id": "run-01",
+  "mode": "local",
+  "baseSha": "6d7f47a8d990eedd5886b15895789cb52b2171b6",
+  "startTipSha": "6d7f47a8d990eedd5886b15895789cb52b2171b6",
+  "branch": "smartflows/10-local-build-followups",
+  "backend": "local",
+  "imageDigest": null,
+  "graphSha256": "e8281f578b1c1adeef77b9cfe911273c3a64791d3fcf3410acce03f34059cb10",
+  "masterSha256": "6111a6f2760d70f21d8c6efbad32bba4ba044c7d2b95da618d8ee473ef3f12f6",
+  "configHash": "948aca0398e3411cddc89f046b491a5b0cb7fda5aec7daf5551f1d6190831dd3",
+  "selection": {},
+  "unsandboxed": true
+}

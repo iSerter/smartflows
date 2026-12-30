@@ -1,0 +1,364 @@
+{
+  "version": 1,
+  "id": "P01-R01",
+  "createdAt": "2026-12-29T06:37:06.462Z",
+  "targetProposalId": "P01",
+  "targetSha256": "0d332bcabca574332a41de7dd54aa22435549547839580dd5e4ca9ee66ff3c1d",
+  "siblingProposalIds": [
+    "P02"
+  ],
+  "briefSha256": "18746b931c182024ee1b7574139e0eb950a66584d1ba0083889cad8d1e566590",
+  "reviewerAgentId": "agy-gemini",
+  "configuredModel": "gemini-4-neon-high",
+  "modelSource": "configured",
+  "family": "google",
+  "rubric": "builtin:cross-review",
+  "inputNoteIds": [],
+  "summary": "P01 is a crisp, well-scoped proposal that accurately diagnoses almost all root causes in the codebase and uncovers two genuine related defects (`collectAuthors` under `reviewWaves: 'final'` and wave-fix check records vs `finalChecks`). However, it has 4 MAJOR architectural/correctness defects that must be resolved before synthesis: (1) running `--cleanup` inside scope `W<last>` and landing before the final gate breaks post-landing wave-fix `ownedPaths`, `acknowledgeProtectedPaths` (which only accepts subtask IDs), and `checkLedger` gating; (2) adding `finalChecks` to the shared `computeGateConfigHash` invalidates every subtask and earlier-wave check on `finalChecks` edits; (3) entry-file hashing for `buildId` breaks across `tsup`'s two entrypoints and misses stale `tsx` dev servers; and (4) no-op wave landings miss `findLandedBuild`'s trailer-first lookup, `recoverLandings` deduplication, and self-review of `findingsLedgerEntries` rationales. Additional moderate issues cover stripping line numbers in `failureFingerprint`, running slow `finalChecks` in baseline, concurrent `ActivityReporter` writes, `--detach` ordering before batch confirmation in planning commands, and GNU-only `tail --pid` on Linux. Comparing P01 against P02 yields 8 clear design forks and 7 high-leverage must-adopt ideas for the Master Plan.",
+  "findings": [
+    {
+      "id": "P01-R01-F01",
+      "category": "architecture",
+      "severity": "MAJOR",
+      "title": "Clean-up in scope W<last> breaks post-landing wave-fix ownership, protected-path acknowledgement, and checkLedger gating",
+      "evidence": "P01 runs `--cleanup` in scope `W<last>` with `ownedPaths` = union of all subtasks, lands it, and then re-runs the final gate (`runWaveGate`). Three concrete defects in the codebase break this design: (1) If `--cleanup` edits a file owned by an earlier-wave subtask (e.g. `T01` in wave 0), lands it, and then the final gate fails (checks or integration review rejects it), `runWaveGate` calls `createFixItem(ctx, wave)` (`src/engine/implementation/waveGate.ts:81-94`), whose `ownedPaths` only include subtasks of `W<last>` — blocking the wave-fix builder via `diffAudit` (`scope-violation`) from fixing or reverting the wave-0 file cleanup just edited. (2) `acknowledgeProtectedPaths` (`src/engine/implementation/service.ts:651-670`), `unacknowledgedPaths` (`src/engine/implementation/state.ts:212-222`), and `nextCommand` (`src/cli/implementCommands.ts:124`) only accept subtask IDs and reject `W<last>`, while `auditDiff` (`src/engine/implementation/diffAudit.ts:264-266`) matches acknowledgements strictly by `subtaskId === item.scopeId` — making any protected path touched during cleanup an unacknowledgeable dead end (even if the original subtask had already acknowledged it). (3) `checkLedger` in `src/engine/implementation/subtaskRunner.ts:449-461` only runs when `W<last>` has `BLOCKER`/`MAJOR` reviews in scope `W<last>`, so verifying cross-scope `MODERATE`/`MINOR` `cleanupFindingIds` requires an explicit branch in `subtaskRunner.ts` as well as `verifyCodeFindingsLedger`.",
+      "suggestedFix": "Prefer running `--cleanup` in a dedicated scope (e.g. `cleanup`) and running audit, hooks, `checks + finalChecks`, findings-ledger verification, and review BEFORE landing (as in P02), OR if keeping `W<last>` + post-landing gate: (1) widen `createFixItem` for `W<last>` to include all subtasks' `ownedPaths` whenever a cleanup landing exists after the prior wave gate; (2) let `auditDiff` inherit recorded subtask protected-path acknowledgements for paths owned by those subtasks during cleanup/wave-fix and extend `acknowledgeProtectedPaths` / `state.ts` (or cleanly refuse unacknowledged protected paths); (3) explicitly trigger `checkLedger` in `subtaskRunner.ts` whenever `cleanupFindingIds` is non-empty.",
+      "anchor": {
+        "kind": "plan_section",
+        "targetId": "P01",
+        "heading": "E. Smaller findings and clean-up (28)"
+      }
+    },
+    {
+      "id": "P01-R01-F02",
+      "category": "correctness",
+      "severity": "MAJOR",
+      "title": "Adding finalChecks to shared computeGateConfigHash invalidates all subtask and intermediate-wave checks",
+      "evidence": "P01 proposes adding `finalChecks` into `computeGateConfigHash` (`src/engine/implementation/hashing.ts:14-24`) when non-empty, while claiming in `Edge Cases & Failure Modes` that changing `finalChecks` during a build only makes the final gate stale. In reality, `computeGateConfigHash` supplies `ctx.configHash` for baseline (`preflight.ts:265`), every subtask (`state.ts:468`, `checks.ts:135`), and every intermediate wave (`state.ts:346`). Including `finalChecks` in the single shared hash causes editing `finalChecks` mid-build to mark every previously green subtask, intermediate wave, and baseline check as `stale`, forcing unnecessary re-runs. Additionally, P01 omits updating `checkTask` (`src/engine/implementation/service.ts:563-647`) so `smartflows check <slug>` includes `finalChecks` when targeting the final wave.",
+      "suggestedFix": "Keep `computeGateConfigHash(config)` unchanged for subtasks and non-final waves, and introduce `computeFinalGateConfigHash(config)` (returning `computeGateConfigHash(config)` when `finalChecks.length === 0`, otherwise hashing `[computeGateConfigHash(config), config.finalChecks]`) for final-wave check evaluation, final `WaveGateRecord` binding, and `checkTask` when targeting the final wave.",
+      "anchor": {
+        "kind": "plan_section",
+        "targetId": "P01",
+        "heading": "A. Contracts"
+      }
+    },
+    {
+      "id": "P01-R01-F03",
+      "category": "reliability",
+      "severity": "MAJOR",
+      "title": "Entry-file buildId breaks across multi-entry bundles and misses stale dev servers running from source",
+      "evidence": "P01 proposes hashing the server's own entry file at startup for `buildId` and comparing only `version` when running from source (`tsx`). Checking `tsup.config.ts:4-13` and `package.json`: (1) `tsup` builds two separate non-split entrypoints (`dist/index.js` and `dist/cli/bin.js`). Hashing the entry file breaks if `startSmartFlowsServer` is launched via `dist/index.js` while the CLI runs `dist/cli/bin.js` (different file hashes). (2) In source mode (`pnpm smartflows`, which runs `tsx src/cli/bin.ts`), developers regularly change schemas without bumping `package.json` version (the exact scenario that produced the `Invalid enum value … received 'local'` failure in brief item 14); comparing only `version` fails to detect stale dev servers. (3) P01 does not note that `delegateLongAction` (`src/cli/implementCommands.ts:390`), `delegateWorkflowPreviewToServer`, and `delegateSetWorkflowToServer` (`src/cli/serverClient.ts:190,235`) each call `isLocalServerOnline` separately and must all enforce the compatibility check.",
+      "suggestedFix": "Use a shared `src/buildInfo.ts` module: inject a single build-time `__SMARTFLOWS_BUILD_ID__` in `tsup.config.ts` (shared across `dist/index.js` and `dist/cli/bin.js`) and compute a startup SHA-256 of `package.json` + core schema/server files (`src/schemas/config.ts`, `src/schemas/implementation.ts`, `src/server/app.ts`, `src/server/implementationRoutes.ts`) when running from source. Route all delegation helpers (`delegateActionToServer`, `delegateLongAction`, `delegateWorkflowPreviewToServer`, `delegateSetWorkflowToServer`) through a single `probeLocalServer` check, while preserving P01's direct fallback for `stop`.",
+      "anchor": {
+        "kind": "plan_section",
+        "targetId": "P01",
+        "heading": "G. CLI and server (8, 10, 14, 15, 22, 31, 32, 34)"
+      }
+    },
+    {
+      "id": "P01-R01-F04",
+      "category": "reliability",
+      "severity": "MAJOR",
+      "title": "No-op wave landings break findLandedBuild lookup, recoverLandings deduplication, and self-review of ledger rationales",
+      "evidence": "P01 specifies writing a no-op landing record (`commitSha = parentSha = tip`, `patchId: null`) without creating a commit, says \"`findLandedBuild` matches scope and build as well as the commit\", and excludes no-op builds from `collectAuthors`. Checking `src/engine/implementation/landing.ts`: (1) `findLandedBuild` (`landing.ts:242-254`) queries `git.listTrailerCommits(target.baseSha, tipSha)` FIRST and returns `null` if no commit matches `(scopeId, buildId)` — so without checking `records.landing` BEFORE `listTrailerCommits`, retries will never find a no-op landing and will loop/duplicate it. (2) `recoverLandings` (`landing.ts:311`) skips commits using `records.landing.some((l) => l.commitSha === commit.commitSha)`, which would wrongly skip recovering a real commit at `tipSha` if a no-op landing already references `tipSha`. (3) Dropping no-op fix builds from `collectAuthors` allows an agent that submitted `rejected_false_positive` entries in `findingsLedgerEntries` (without changing code) to be picked as the reviewer that grades its own rejection rationale.",
+      "suggestedFix": "(1) In `findLandedBuild`, check `records.landing.find((l) => l.scopeId === scopeId && l.buildId === buildId)` first (verifying `git.isAncestor(l.commitSha, tipSha)`) before scanning `listTrailerCommits`. (2) In `recoverLandings`, match existing landings by `commitSha && scopeId && buildId` (or ignore no-op landings where `parentSha === commitSha`). (3) Keep a no-op fix agent in `authorAgentIds` if its build submitted `findingsLedgerEntries`, or explicitly restrict exclusion to builds with empty ledger entries.",
+      "anchor": {
+        "kind": "plan_section",
+        "targetId": "P01",
+        "heading": "C. Wave gate and landing (26, 38)"
+      }
+    },
+    {
+      "id": "P01-R01-F05",
+      "category": "edge-case",
+      "severity": "MODERATE",
+      "title": "Stripping line numbers from failureFingerprint can falsely early-stop distinct errors in the same file",
+      "evidence": "P01 section B.5 proposes building `failureFingerprint` \"from failure lines only, without passing tests, totals, durations and line numbers.\" Stripping line numbers from failure lines causes two distinct compile or assertion failures in the same file (e.g., `src/foo.ts(10,5): error TS2322: Type 'string' is not assignable to type 'number'` fixed by the builder, exposing `src/foo.ts(85,5): error TS2322: Type 'string' is not assignable to type 'number'`) to hash to the exact same fingerprint, falsely triggering the repeated-failure early stop and pausing a build that was making real progress.",
+      "suggestedFix": "Preserve file line numbers in `failureFingerprint`. Instead, remove genuinely volatile noise (passing-test/slow-test lines, runner totals/start timestamps, durations, 13-digit epoch ms, temp/work-dir IDs, and memory sizes), deduplicate and sort normalized lines before truncating to 2,000 lines, and verify against the actual task-08 `W5/check-01..04.json` records when implementing.",
+      "anchor": {
+        "kind": "plan_section",
+        "targetId": "P01",
+        "heading": "B. Checks (11, 24, 36, 37)"
+      }
+    },
+    {
+      "id": "P01-R01-F06",
+      "category": "performance",
+      "severity": "MODERATE",
+      "title": "Running finalChecks in baseline penalizes incremental runs and leaves baseline configHash/ack semantics unspecified",
+      "evidence": "P01 section B.3 states \"`finalChecks` run in the baseline and in the last wave.\" In `src/engine/implementation/scheduler.ts:346-360`, `runBaseline` runs on the very first `implement` invocation (including `--subtask T01` or `--wave 0`). Because `finalChecks` is specifically designed for slow end-to-end suites like `pnpm test:browser` (brief item 11), running `finalChecks` in baseline forces every incremental build to pay that full upfront cost and can block wave 0 behind a `baseline-red` pause for an E2E issue unrelated to early subtasks. Furthermore, P01 does not specify how `ack-baseline` or `checkBaseline` (`preflight.ts:246-277`) handles `configHash` when `finalChecks` runs in baseline and is later edited.",
+      "suggestedFix": "Run `finalChecks` only on the final wave (matching P02 and brief item 11: \"a separate list for the last wave\"), keeping baseline fast with `implementation.checks` only. If baseline `finalChecks` is kept, bind baseline explicitly to `computeFinalGateConfigHash` and document the upfront cost on `--subtask`/`--wave 0`.",
+      "anchor": {
+        "kind": "plan_section",
+        "targetId": "P01",
+        "heading": "B. Checks (11, 24, 36, 37)"
+      }
+    },
+    {
+      "id": "P01-R01-F07",
+      "category": "concurrency",
+      "severity": "MODERATE",
+      "title": "ActivityReporter lacks concurrency serialization spec and RunCard silence should use in-memory LiveRuns",
+      "evidence": "Two gaps in P01's activity and silence design: (1) Under `maxConcurrent >= 2`, parallel subtasks (`T02`, `T03`) transition phases concurrently inside the same process (`scheduler.ts:292-310`). P01 does not specify that `ActivityReporter` must maintain an in-memory map keyed by `scopeId` and atomically write the full snapshot (avoiding read-modify-write races where parallel subtasks clobber each other's entries in `.smartflows/implement-activity.json`). (2) P01 derives silence solely from `.smartflows/logs/<agentRunId>.jsonl` mtime, yet `RunCard.tsx` in the Web UI renders `LiveAgentRunSummary` from in-memory `LiveRuns` (`src/server/liveRuns.ts:27-60`), which covers all commands (`plan`, `propose`, `review`, `master`, `split`, `implement`) without needing `implement-activity.json` or extra disk `statSync` calls.",
+      "suggestedFix": "Specify that `ActivityReporter` owns an in-memory `Map<scopeId, ActivityItem>` and writes `.smartflows/implement-activity.json` atomically via `writeJsonAtomic` on every transition (and removes it in `finally`). Additionally, track `lastActivityAt` directly on `LiveRuns` (`src/server/liveRuns.ts`) on `agent-cli-event` so `RunCard` shows silence warnings across all server-managed commands with zero disk I/O, while `smartflows status` uses `.jsonl` log mtime for cross-process runs.",
+      "anchor": {
+        "kind": "plan_section",
+        "targetId": "P01",
+        "heading": "F. Status and activity (16, 29, 30, 33, 35)"
+      }
+    },
+    {
+      "id": "P01-R01-F08",
+      "category": "safety",
+      "severity": "MODERATE",
+      "title": "Shared --detach helper must run after task validation and batch confirmation in planning commands",
+      "evidence": "In `src/cli/bin.ts:366, 473, 530, 588`, `plan`, `propose`, `review`, and `master` call `maybeDetachCurrentCommand(slug)` BEFORE `confirmBatchIfRequired` AND before validating that the task directory exists, while `spawnDetached` (`bin.ts:137-143`) unconditionally injects `--yes` into the background child. Unifying them onto a shared `startDetached` helper that writes `.smartflows/logs/...` without moving detach AFTER task validation and `confirmBatchIfRequired` would (a) allow `--detach` to keep silently bypassing `safety.confirmBatchAboveRuns` batch confirmation, and (b) create stray `tasks/<unknown-slug>/.smartflows/logs` directories when invoked on a typo'd slug.",
+      "suggestedFix": "Move the shared `startDetached` invocation in `plan`, `propose`, `review`, and `master` to run AFTER task/config validation and `confirmBatchIfRequired(preview, opts.yes)` (matching `implementCommands.ts:716-719`). Also poll `runtime.json -> history` length in addition to `inFlight` PID + child exit so ultra-fast commands that complete between polls never time out.",
+      "anchor": {
+        "kind": "plan_section",
+        "targetId": "P01",
+        "heading": "G. CLI and server (8, 10, 14, 15, 22, 31, 32, 34)"
+      }
+    },
+    {
+      "id": "P01-R01-F09",
+      "category": "portability",
+      "severity": "MINOR",
+      "title": "Linux keep-awake command relies on GNU-only `tail --pid` flag",
+      "evidence": "P01 specifies Linux sleep inhibition using `systemd-inhibit --what=sleep:idle … tail --pid=<pid> -f /dev/null`. The `--pid` option on `tail` is a GNU coreutils extension and is not supported by BusyBox/musl `tail` (e.g. Alpine or minimal container/Linux hosts).",
+      "suggestedFix": "Use a stdin-pipe EOF child instead (e.g. `systemd-inhibit --what=idle:sleep --who=SmartFlows --why=... --mode=block cat` with `stdio: ['pipe', 'ignore', 'ignore']`), which requires neither a shell nor GNU `tail --pid` and still releases automatically on `SIGKILL` when the OS closes the pipe.",
+      "anchor": {
+        "kind": "plan_section",
+        "targetId": "P01",
+        "heading": "G. CLI and server (8, 10, 14, 15, 22, 31, 32, 34)"
+      }
+    }
+  ],
+  "factChecks": [
+    {
+      "claim": "Item 9 is already fixed at HEAD: `scheduler.test.ts:31-33` and `service.test.ts:40-42` sort the parallel T02/T03 builds.",
+      "verdict": "verified",
+      "evidence": "Verified in `src/engine/implementation/scheduler.test.ts:31-33` (`expect([order[0], ...order.slice(1, 3).sort(), ...order.slice(3)]).toEqual(['T01', 'T02', 'T03', 'T04'])`) and `src/engine/implementation/service.test.ts:40-42` (`expect([builds[0], ...builds.slice(1, 3).sort(), ...builds.slice(3)]).toEqual(['T01', 'T02', 'T03', 'T04'])`)."
+    },
+    {
+      "claim": "`resolveCallableAgentId` (`pairing.ts:118`) falls back to the word \"excluded\" when an agent is callable but is the author.",
+      "verdict": "verified",
+      "evidence": "Verified in `src/engine/pairing.ts:117-120`: throws `AgentUnavailableError(\\`Agent '${requestedAgentId}' is unavailable (${primaryCheck.reason ?? 'excluded'}) and no configured fallback agent is authenticated.\\`)`."
+    },
+    {
+      "claim": "Only `implement` waits for its child (`startDetached`); `plan`, `propose`, `review`, and `master` use `detachCurrentCommand` (`bin.ts:162`), which returns at once and discards child output.",
+      "verdict": "verified",
+      "evidence": "Verified in `src/cli/bin.ts:162-177` (`detachCurrentCommand` calls `spawnDetached()` with no `logFile`, setting `stdio: 'ignore'`, and returns immediately) and `src/cli/implementCommands.ts:660-709` (`startDetached` polls `latestRunId`)."
+    },
+    {
+      "claim": "`/api/health` returns a hardcoded `0.3.0`, so a rebuild is invisible.",
+      "verdict": "verified",
+      "evidence": "Verified in `src/server/app.ts:418-420`: `return c.json({ ok: true, service: 'smartflows', version: '0.3.0' })`. `src/cli/bin.ts:187` also hardcodes `.version('0.3.0')`."
+    },
+    {
+      "claim": "`state.ts:443` says `ready` while no build record exists, and that record is written only when the builder ends.",
+      "verdict": "verified",
+      "evidence": "Verified in `src/engine/implementation/state.ts:443` (`else if (builds.length === 0) status = 'ready'`) and `src/engine/implementation/builder.ts:375` (`writeBuildWithCheckpoint` is called in `recordBuild` after `runAgent` completes)."
+    },
+    {
+      "claim": "`runWaveGate` never compares fingerprints, each fix starts with `lastFingerprint = null`, and the fingerprint covers the whole output before sorting/capping.",
+      "verdict": "verified",
+      "evidence": "Verified in `src/engine/implementation/waveGate.ts:101-162` (no fingerprint tracking), `src/engine/implementation/subtaskRunner.ts:159` (`let lastFingerprint: string | null = null` per invocation), and `src/engine/implementation/setup.ts:55-68` (`normalizeFailureOutput` slices `.slice(-FINGERPRINT_LINES)` before deduplicating and sorting)."
+    },
+    {
+      "claim": "`landLocked` always calls `commitTree`, even when the tree equals the tip.",
+      "verdict": "verified",
+      "evidence": "Verified in `src/engine/implementation/landing.ts:114-126`: `git.commitTree` is invoked unconditionally without checking `treeSha === tipTreeSha`."
+    },
+    {
+      "claim": "With `reviewWaves: 'final'`, `collectAuthors` only collects authors of the last wave even though the review covers all waves.",
+      "verdict": "verified",
+      "evidence": "Verified in `src/engine/implementation/waveGate.ts:249-254` (`baseTreeSha` uses `opts.target.baseSha` when `reviewWaves === 'final'`) vs `waveGate.ts:331-345` (`collectAuthors` only includes `W${wave}` and subtasks where `t.wave === wave`)."
+    },
+    {
+      "claim": "The records of task 08 (`tasks/08-named-workflows/data/04-implementation/W5/check-01..04.json`) are not in this planning snapshot.",
+      "verdict": "verified",
+      "evidence": "Verified: although listed in `data/00-context.json` `trackedFiles`, attempting to read `tasks/08-named-workflows/data/04-implementation/W5/check-01.json` in the planning workspace returns file does not exist."
+    },
+    {
+      "claim": "Agent logs at `.smartflows/logs/<agentRunId>.jsonl` grow with every CLI event.",
+      "verdict": "verified",
+      "evidence": "Verified in `src/engine/implementation/builder.ts:285-311`, `src/engine/implementation/codeReview.ts:754-780`, and `src/engine/workflows.ts:3927`: each appends JSONL entries inside `onEvent`."
+    },
+    {
+      "claim": "Adding `finalChecks` to `computeGateConfigHash` only makes the final gate stale when `finalChecks` changes during a build.",
+      "verdict": "incorrect",
+      "evidence": "Incorrect: `computeGateConfigHash` (`src/engine/implementation/hashing.ts:14-24`) is shared across baseline, every subtask, and every wave (`preflight.ts:81`, `state.ts:302`, `checks.ts:135`). Changing `finalChecks` alters `configHash` globally and marks all previously green subtask, intermediate wave, and baseline checks as `stale`."
+    },
+    {
+      "claim": "Clean-up in scope `W<last>` automatically preserves protected-path acknowledgement (\"Clean-up has no shortcut. Audit, hooks, checks, integration review and protected-path acknowledgement all apply.\").",
+      "verdict": "incorrect",
+      "evidence": "Incorrect as written: `acknowledgeProtectedPaths` (`src/engine/implementation/service.ts:651-670`), `unacknowledgedPaths` (`src/engine/implementation/state.ts:212-222`), and `nextCommand` (`src/cli/implementCommands.ts:124`) only handle subtask IDs and reject `W<last>` as an unknown subtask; `auditDiff` (`src/engine/implementation/diffAudit.ts:264-266`) filters acknowledgements by `subtaskId === item.scopeId`."
+    }
+  ],
+  "mustAdoptIdeas": [
+    {
+      "id": "P01-R01-A01",
+      "sourceProposalId": "P01",
+      "title": "Unified `coveredWaves(config, graph, wave)` helper for diff base, author collection, and preflight reviewer validation",
+      "rationale": "Uncovers and fixes a real existing self-review bug in `waveGate.ts:331` where `reviewWaves: 'final'` (and the new multi-subtask mode) reviewed earlier unreviewed waves without including their authors in `authorAgentIds`, and validates reviewer availability in `runPreflight` before paid builds begin.",
+      "targetHeadingHint": "Proposed Architecture & Data Flow"
+    },
+    {
+      "id": "P01-R01-A02",
+      "sourceProposalId": "P02",
+      "title": "Separate `computeFinalGateConfigHash` so `finalChecks` never invalidates earlier green checks",
+      "rationale": "Keeping `computeGateConfigHash` unchanged for subtasks/earlier waves and binding the final wave to `computeFinalGateConfigHash` (collapsing to `computeGateConfigHash` when `finalChecks` is empty) prevents editing `finalChecks` mid-build from invalidating green checks while staying 100% backward compatible.",
+      "targetHeadingHint": "Proposed Architecture & Data Flow"
+    },
+    {
+      "id": "P01-R01-A03",
+      "sourceProposalId": "P01",
+      "title": "Partial prefix reuse of subtask checks on waves so only missing `finalChecks` execute",
+      "rationale": "Even on a single-subtask final wave with non-empty `finalChecks`, reusing the already-passed `checks` prefix from the subtask's check record and running only the missing `finalChecks` avoids duplicating the full unit test suite on the final wave.",
+      "targetHeadingHint": "Proposed Architecture & Data Flow"
+    },
+    {
+      "id": "P01-R01-A04",
+      "sourceProposalId": "P02",
+      "title": "Shared `src/buildInfo.ts` (`__SMARTFLOWS_BUILD_ID__` + source-mode schema hash) with direct fallback for `smartflows stop`",
+      "rationale": "Combines multi-entry `tsup` + dev-mode source hash accuracy (P02) with the operational guarantee that `smartflows stop` can always stop a running build even when `serve` is outdated (P01).",
+      "targetHeadingHint": "Proposed Architecture & Data Flow"
+    },
+    {
+      "id": "P01-R01-A05",
+      "sourceProposalId": "P01",
+      "title": "Detached-HEAD `smartflows open <slug>` via `HardenedGit`, dirty-tree refusal, and host-code execution warning",
+      "rationale": "Detached HEAD avoids `worktreesWithBranch` blocking `implement --resume`, `HardenedGit` prevents builder-planted hooks/filters from running during checkout, and the warning protects users running model-written code on the host.",
+      "targetHeadingHint": "Security & Policy Guardrails"
+    },
+    {
+      "id": "P01-R01-A06",
+      "sourceProposalId": "P01",
+      "title": "Enforce full wave command coverage in `evaluateChecks` and preserve `READY_TO_MERGE` on failed pre-landing cleanup",
+      "rationale": "Ensures a wave fix (which only runs `checks`) cannot accidentally satisfy the final gate's `finalChecks` requirement, and ensures a failed pre-landing cleanup never regresses `READY_TO_MERGE` or pollutes normal wave-fix resume logic.",
+      "targetHeadingHint": "Edge Cases & Failure Modes"
+    },
+    {
+      "id": "P01-R01-A07",
+      "sourceProposalId": "P01",
+      "title": "Two-consecutive-idle-poll stability guard in `smartflows wait` alongside synchronous `--detach` registration",
+      "rationale": "Waiting for two consecutive idle polls in `smartflows wait` prevents premature exit during the brief inter-step gaps in `smartflows run`, complementing synchronous PID-lease registration in `--detach`.",
+      "targetHeadingHint": "Proposed Architecture & Data Flow"
+    }
+  ],
+  "designForks": [
+    {
+      "topic": "Live subtask activity storage and silence tracking (Items 29, 35)",
+      "competingPositions": [
+        {
+          "proposalId": "P01",
+          "approach": "Write phase transitions only to a separate `.smartflows/implement-activity.json` (keyed by `leaseRunId`, allowlisted in `projectWatcher.ts`) and derive silence from the mtime of `.smartflows/logs/<agentRunId>.jsonl`."
+        },
+        {
+          "proposalId": "P02",
+          "approach": "Store `activeSteps[]` inside `runtime.json -> inFlight[leaseRunId]` with throttled 5s `lastOutputAt` updates under `task.lock`, and track `lastActivityAt` in server-side `LiveRuns` on `agent-cli-event`."
+        }
+      ],
+      "recommendation": "Adopt a hybrid: use P01's separate phase-only `.smartflows/implement-activity.json` (serialized in memory, bound to `leaseRunId`) + `.jsonl` log mtime for cross-process CLI `status`, and add P02's in-memory `LiveRuns.lastActivityAt` for Web UI `RunCard`. P02's 5s writes to `runtime.json` would trigger `projectWatcher` (`isTaskFile` watches `runtime.json`) and force UI refetches every 5s during active builds."
+    },
+    {
+      "topic": "Clean-up scope and landing order for open MODERATE/MINOR findings (Item 28)",
+      "competingPositions": [
+        {
+          "proposalId": "P01",
+          "approach": "Run `--cleanup` as a builder run inside scope `W<last>` with `ownedPaths` = all subtasks, land it, then re-run the final wave gate (`checks` + `finalChecks` + `integrationReviewPasses`)."
+        },
+        {
+          "proposalId": "P02",
+          "approach": "Run `--cleanup` in a dedicated scope `cleanup` (`kind: 'cleanup'`), execute audit, hooks, `checks + finalChecks`, and `codeReviewPasses` (or `integrationReviewPasses` fallback) BEFORE landing, then land and write a new final `WaveGateRecord`."
+        }
+      ],
+      "recommendation": "Adopt P02's dedicated `cleanup` scope with full pre-landing verification (audit, hooks, `checks + finalChecks`, review, and findings-ledger verification before landing). Landing an unreviewed cleanup commit in `W<last>` (P01) can leave `smartflows/<slug>` tip unverified and breaks `W<last>`'s `createFixItem` `ownedPaths` if the final gate fails on earlier-wave files. Also ensure protected-path acknowledgements from earlier subtasks carry over or can be acknowledged for `cleanup`."
+    },
+    {
+      "topic": "`finalChecks` gate hashing, baseline execution, and check reuse scope (Items 11, 24)",
+      "competingPositions": [
+        {
+          "proposalId": "P01",
+          "approach": "Include `finalChecks` inside `computeGateConfigHash` (when non-empty), run `finalChecks` in both baseline and the last wave, restrict wave-check reuse to the same `runId`, and support partial prefix reuse (reuse subtask `checks`, run only missing `finalChecks`)."
+        },
+        {
+          "proposalId": "P02",
+          "approach": "Keep `computeGateConfigHash` unchanged and add `computeFinalGateConfigHash`, run `finalChecks` only on the final wave (not baseline), allow check reuse across runs (`--resume`), and skip reuse when `finalChecks` is non-empty."
+        }
+      ],
+      "recommendation": "Combine P02's `computeFinalGateConfigHash` + final-wave-only execution + cross-run reuse with P01's partial prefix reuse. Separating the final hash prevents editing `finalChecks` from invalidating green subtask/earlier-wave checks; keeping `finalChecks` out of baseline keeps `--subtask`/`--wave 0` fast; cross-run reuse preserves savings across `--resume`; and partial prefix reuse avoids re-running unit tests on single-subtask final waves when only `finalChecks` remain."
+    },
+    {
+      "topic": "Config enum name for `implementation.integration.reviewWaves` (Item 26)",
+      "competingPositions": [
+        {
+          "proposalId": "P01",
+          "approach": "Name the new third enum value `'multi-subtask'`."
+        },
+        {
+          "proposalId": "P02",
+          "approach": "Name the new third enum value `'multi-and-final'`."
+        }
+      ],
+      "recommendation": "Adopt `'multi-and-final'` (P02). It is self-documenting in `smartflows.json` and Settings UI, making clear that the final wave is still reviewed even when it contains only one subtask."
+    },
+    {
+      "topic": "`smartflows open --subtask` checkpoint inspection mechanism (Items 31, 32)",
+      "competingPositions": [
+        {
+          "proposalId": "P01",
+          "approach": "Create a detached-HEAD git worktree via `HardenedGit` for both the branch tip and `--subtask <TXX>` checkpoints (`~/.smartflows/open/<repoId>/<slug>[-TXX]`)."
+        },
+        {
+          "proposalId": "P02",
+          "approach": "Use a detached-HEAD git worktree (`~/.smartflows/open/<repoId>/<slug>`) for the branch tip, and materialize `--subtask <TXX>` checkpoints via `checkoutTreeInto` into `~/.smartflows/inspect/<repoId>/<slug>-<TXX>` with an isolated synthetic `.git` repository rooted at `build.baseTreeSha`."
+        }
+      ],
+      "recommendation": "Adopt P02's split model: detached-HEAD worktree for the branch tip, and an isolated synthetic-`.git` copy for unlanded/paused `--subtask` checkpoints. Unlanded checkpoints have not passed review or checks; isolating them from the user's real `.git` prevents unverified builder trees from touching the host worktree registry and avoids stale worktree entries after `--fresh` deletes the checkpoint ref."
+    },
+    {
+      "topic": "CLI-to-server build identity (`buildId`) computation (Item 14)",
+      "competingPositions": [
+        {
+          "proposalId": "P01",
+          "approach": "Server hashes its own entry file at startup for `buildId`; when running from source (`tsx`), compare only `version`. `stop` bypasses mismatch refusal and runs directly."
+        },
+        {
+          "proposalId": "P02",
+          "approach": "Add `src/buildInfo.ts` with a `tsup` build-time `__SMARTFLOWS_BUILD_ID__` shared across `dist/index.js` and `dist/cli/bin.js`, plus a dev-mode SHA-256 of `package.json` and core schema/server files."
+        }
+      ],
+      "recommendation": "Adopt P02's `src/buildInfo.ts` combined with P01's direct-fallback rule for `smartflows stop`. A shared build-time constant works across both `tsup` entrypoints, the source-mode file hash catches stale `tsx` dev servers without bumping `package.json` version, and keeping `stop` always functional avoids stranding a running build."
+    },
+    {
+      "topic": "`failureFingerprint` normalization strategy (Item 37)",
+      "competingPositions": [
+        {
+          "proposalId": "P01",
+          "approach": "Build `failureFingerprint` from recognized failure lines only, stripping passing tests, totals, durations, and line numbers (falling back to current normalized output), sorting before capping at 2,000 lines."
+        },
+        {
+          "proposalId": "P02",
+          "approach": "Normalize full failure output by stripping volatile passing-test/timing/work-dir/epoch-ms/size patterns while retaining line numbers, deduplicating and sorting before capping at 2,000 lines."
+        }
+      ],
+      "recommendation": "Adopt P02's approach (retain line numbers, strip passing-test/timing/work-dir/epoch-ms/size churn, deduplicate and sort before capping), and validate against the real task-08 `W5/check-01..04.json` records during implementation. Stripping line numbers risks collapsing distinct compile/test errors in the same file into identical fingerprints and falsely halting repairs."
+    },
+    {
+      "topic": "Inclusion of lightweight brief items 6 and 23",
+      "competingPositions": [
+        {
+          "proposalId": "P01",
+          "approach": "Defer both item 6 (pnpm shared store doc note) and item 23 (rough duration estimate from baseline)."
+        },
+        {
+          "proposalId": "P02",
+          "approach": "Include the item 6 doc note in `sandboxing.md` and a lightweight baseline check-duration estimate (`estimatedCheckMs`) in `BatchCostPreview` / `ImplementSheet` for item 23."
+        }
+      ],
+      "recommendation": "Include item 6 (a short documentation note in `sandboxing.md` with zero code risk) and optionally item 23's lightweight baseline check-duration hint from P02, while keeping items 1–5, 7, and 17–21 deferred per the human's `scope` clarification."
+    }
+  ]
+}

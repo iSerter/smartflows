@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-30T02:04:31.310Z",
+  "id": "review-02",
+  "scopeId": "W4",
+  "kind": "integration",
+  "runId": "run-03",
+  "buildId": "build-01",
+  "passId": "integration-review",
+  "rubric": "builtin:integration-review",
+  "reviewerAgentId": "agy-gemini",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-high",
+  "authorAgentIds": [
+    "claude-sonnet"
+  ],
+  "sameFamilyWarning": false,
+  "treeSha": "be79d07f88f4ec683194fbf995f61a414dbc66e2",
+  "codeTreeSha": "54c549231fd04e0fd93271dcdc4fd0e5e761a87d",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved for wave 4 integration review and final pre-merge review against the Master Plan. Verified: (1) Findings ledger claim `W4-integration-review-review-01-F01` is properly fixed—`TaskWorkspace.tsx` now resolves protected-path acknowledgement scopes via `protectedPathsScope()` in `web/src/model/buildActivity.ts` (covering both subtasks and `W<N>` waves with paused-scope precedence), wired to `AcknowledgeSheet.tsx` and covered by unit tests in `web/src/model/buildActivity.test.ts`. (2) T09 Web UI contracts align with `src/` wire types (`BatchCostPreviewDto` matches `BatchCostPreview`, `finalChecks` and `multi-and-final` are wired through `ImplementationTab`, `SettingsView`, `WorkflowsTab`, `settingsModel`, and `workflowSettings`, `ImplementSheet` renders build details before consent and resets confirmation on builder change, `BuildStatus`/`ActivityLine`/`WaveSubtaskCard`/`SubtaskDagView` display live activity, active builder, flaky checks, manual work, open findings as plain text, `lastVerifiedCommitSha`, and clean-up controls/warnings, and `LiveSync.checkSilence` refetches once before showing the 5-minute silence warning without reloading on agent output). (3) T10 docs (`README.md`, `implementation-factory.md`, `architecture.md`, `quickstart.md`, `sandboxing.md`, `FindingsLedgerVerifier.md`, `github-automation.md`) accurately match the landed CLI, engine, and server code, follow repository terminology, and do not touch `.agents/skills/smartflows/SKILL.md`. (4) Whole-build spot-checks across contracts, checks/finalChecks/reuse/flaky/fingerprints, covered waves, no-op landing, clean-up cut-offs and pauses, `ActivityReporter`/`overlayActivity`/`ProjectWatcher`, `buildInfo`/`probeLocalServer`, `detach`/`waitForTask`, `openResult`, `keepAwake`, and prompts/amendSplit confirm alignment with the approved Master Plan and invariants. Deterministic checks (`pnpm typecheck`, full `pnpm test`, `pnpm test web/src`, `pnpm test:browser`, and doc greps) all passed.",
+  "findings": [],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "As planned in T10 and the Master Plan, `.agents/skills/smartflows/SKILL.md` was intentionally left untouched by the build and still needs a manual human update for the new commands/options (`open`, `--cleanup`), `finalChecks`, `multi-and-final`, `manualWork`, outdated-server refusal, and `--detach` batch confirmation.",
+    "The Linux sleep inhibitor (`systemd-inhibit`) in `src/engine/implementation/keepAwake.ts` remains untested on a real Linux host, as documented in `docs/dev-guide/sandboxing.md` and the Master Plan."
+  ],
+  "unsandboxed": true
+}

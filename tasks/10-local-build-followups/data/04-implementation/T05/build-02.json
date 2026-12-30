@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T21:18:41.184Z",
+  "id": "build-02",
+  "scopeId": "T05",
+  "runId": "run-03",
+  "cause": "check-repair",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "9038a985e1beea2682d16d1f49cc9bbca73baf3c",
+  "baseTreeSha": "2ed89807c0af7f9fb3b7a3b9ee786d4dcd3d2943",
+  "startTreeSha": "ef1173f2cf84dc05bd41cab7fe8dd671b08b7c96",
+  "treeSha": "ef1173f2cf84dc05bd41cab7fe8dd671b08b7c96",
+  "codeTreeSha": "7f23ed728058412bcff07fb6c200588eb1dd0c92",
+  "checkpointRef": "refs/smartflows/10-local-build-followups/T05/build-02",
+  "subtaskSpecSha256": "0d7940bef16bb84cf2e9c314f49dae84eb535a59d7fe603381db6de823f5f4d1",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/engine/implementation/gitPlumbing.test.ts",
+      "src/engine/implementation/gitPlumbing.ts",
+      "src/engine/implementation/keepAwake.test.ts",
+      "src/engine/implementation/keepAwake.ts",
+      "src/engine/implementation/openResult.test.ts",
+      "src/engine/implementation/openResult.ts",
+      "src/engine/pairing.implementation.test.ts",
+      "src/engine/pairing.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "I changed no code in this round. The check failed because a `beforeEach` in `artifactCommit.test.ts` (`testing/hookFixture.ts`) exceeded Vitest's 10 s hook timeout. That hook only runs plain git commands and fixture setup, not this subtask's code, and both files are outside the owned paths. The most likely cause is machine load: the load average was about 50 to 63 when I investigated, with two ffmpeg encodes and a godot render running that this build did not start. The load during the failed run itself was not recorded.\n\nRe-run results:\n- `artifactCommit.test.ts`: 5/5 passed.\n- The five required test files: 50/50 passed.\n- `pnpm test --maxWorkers=4 --minWorkers=1`: 1796/1796 passed.\n- `pnpm typecheck`: passed.\n\nThe T05 work from the earlier round stays in the working tree:\n- `openResult.ts`: opens and safely removes finished branches and paused subtasks.\n- `keepAwake.ts`: the sleep guard.\n- `gitPlumbing.ts`: hardened worktree and standalone-copy methods.\n- `pairing.ts`: a separate message for authors, and an `authorAgentIds` option.\n\nIf this timeout comes back on a busy machine, a longer `hookTimeout` in `vitest.config.ts` would help. That file is outside this subtask.",
+    "testsAdded": [
+      "src/engine/implementation/openResult.test.ts",
+      "src/engine/implementation/keepAwake.test.ts",
+      "src/engine/implementation/gitPlumbing.test.ts",
+      "src/engine/pairing.implementation.test.ts"
+    ],
+    "findingsLedgerEntries": [],
+    "noChangeReason": "The failure was a hook timeout in a test outside the owned paths, most likely caused by machine load. The same full command passed on the unchanged tree (138 files, 1796 tests), so there is no defect in this subtask's code to fix."
+  },
+  "unsandboxed": true
+}

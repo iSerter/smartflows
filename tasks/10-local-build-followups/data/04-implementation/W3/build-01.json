@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-30T01:02:31.078Z",
+  "id": "build-01",
+  "scopeId": "W3",
+  "runId": "run-03",
+  "cause": "integration-fix",
+  "passId": "integration-review",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "c66187a89aab40b63e46259ffd23b97212a76687",
+  "baseTreeSha": "50c5a5210dd4972c24b245460b994f5fd13fd3aa",
+  "startTreeSha": "50c5a5210dd4972c24b245460b994f5fd13fd3aa",
+  "treeSha": "721c52d801bf7fae7fc483cdbb75a9d27bdde873",
+  "codeTreeSha": "23c079312f076b832c539d9595c8b76028af0bf2",
+  "checkpointRef": "refs/smartflows/10-local-build-followups/W3/build-01",
+  "subtaskSpecSha256": null,
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/cli/implementCommands.test.ts",
+      "src/cli/implementCommands.ts",
+      "src/engine/implementation/cleanup.e2e.test.ts",
+      "src/engine/implementation/service.ts",
+      "src/engine/implementation/state.test.ts",
+      "src/engine/implementation/state.ts",
+      "src/server/implementationRoutes.test.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Fixed all four integration review items with small changes.\n\n1. F01 (the listed open finding): `requireCleanupSandbox` now checks the backend that would actually be used, `sandbox ?? configured`, so naming the other environment explicitly is refused. `requireCleanupPossible` runs this check before the readiness check. That way `implementTask`, which re-evaluates readiness for the requested environment, reports the same environment error as the preview, HTTP and CLI. On HTTP the refusal is a synchronous 409, not the 400 the finding suggested, matching how this route already answers this kind of refusal.\n2. A stopped clean-up is now dropped once a later run has passed a final gate. I required a later run so that a gate passed by the clean-up run itself does not hide it.\n3. `ack-protected-paths` now prints its `Next:` command with the same helper as the pause and ready output, so a clean-up command includes `--sandbox <backend>`.\n4. `activeBuilder` now looks up `builder.perSubtask['W<wave>']` when no subtask is left to build.\n\nVerification: `pnpm typecheck` passed. The full `pnpm test` run had 1918 of 1919 tests passing. The one failure was my new route test expecting 400; after correcting it to 409, that file passed on its own (27/27), and I did not repeat the full suite. `pnpm test:browser` had one failure in `web/e2e/start-and-duplicates.e2e.ts` on the first run and passed 46/46 on an unchanged rerun, so it looks flaky.\n\nI did not update the docs, README or skill, because they are outside the owned paths.",
+    "testsAdded": [
+      "src/engine/implementation/cleanup.e2e.test.ts",
+      "src/engine/implementation/state.test.ts",
+      "src/server/implementationRoutes.test.ts",
+      "src/cli/implementCommands.test.ts"
+    ],
+    "findingsLedgerEntries": [
+      {
+        "findingId": "W3-integration-review-review-01-F01",
+        "sourceId": "review-01",
+        "kind": "integration_finding",
+        "title": "`requireCleanupSandbox` bypasses environment check when an explicit `sandbox` override is passed",
+        "resolution": "fixed",
+        "summaryOfChange": "requireCleanupSandbox compares the last build's environment with the effective backend (explicit sandbox or configured one) and refuses a mismatch, telling the caller to use --sandbox <lastBackend>. requireCleanupPossible runs it first, so preview, HTTP, CLI and implementTask refuse alike, before consent or a run is recorded. Added tests for preview, the engine, HTTP and the CLI.",
+        "citedFile": "src/engine/implementation/service.ts",
+        "citedTest": "src/server/implementationRoutes.test.ts"
+      }
+    ]
+  },
+  "unsandboxed": true
+}

@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T20:51:45.920Z",
+  "id": "build-02",
+  "scopeId": "T02",
+  "runId": "run-03",
+  "cause": "review-revision",
+  "passId": "code-review",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "ac1504f480f688efea44c6ac92249b451691e585",
+  "baseTreeSha": "e8421b36e140e8b92ce125702debfbe883dc1afd",
+  "startTreeSha": "a3781d29ba7c6f4ce2f75164d420da877e4ee395",
+  "treeSha": "3f54f19e6522a1a11063100438228fb095f33ea4",
+  "codeTreeSha": "4280bcb36ad930a5564af6064a1fefb572ccf6b8",
+  "checkpointRef": "refs/smartflows/10-local-build-followups/T02/build-02",
+  "subtaskSpecSha256": "5dc45766ee6e76e6e65d82a4bb5612d46e37ffb7c7b3b38ca1ab9a9894a9ea52",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/engine/implementation/checks.test.ts",
+      "src/engine/implementation/checks.ts",
+      "src/engine/implementation/codeReview.ts",
+      "src/engine/implementation/preflight.test.ts",
+      "src/engine/implementation/preflight.ts",
+      "src/engine/implementation/reviewerAssignment.test.ts",
+      "src/engine/implementation/reviewerAssignment.ts",
+      "src/engine/implementation/scheduler.test.ts",
+      "src/engine/implementation/scheduler.ts",
+      "src/engine/implementation/service.test.ts",
+      "src/engine/implementation/service.ts",
+      "src/engine/implementation/setup.test.ts",
+      "src/engine/implementation/setup.ts",
+      "src/engine/implementation/state.test.ts",
+      "src/engine/implementation/state.ts",
+      "src/engine/implementation/testing/runnerFixture.ts",
+      "src/engine/implementation/testing/w5Failures.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Resolved the MAJOR finding. Fingerprints no longer change with test totals. `normalizeFailureOutput` now removes the total, passed, skipped and todo counts from per-file headers such as `(13 tests | 1 failed)` and keeps the failed count and the file name. It also drops the total, progress and summary lines of pytest, unittest, cargo, mocha and bun, plus Vitest's skipped-test lines and the TAP plan line, and removes TAP failure numbers. These runner formats come from my knowledge of them, not from captured output of the real runners.\n\nI also fixed the MODERATE issue from the review text, which was not in the open findings list. `findRedBaseline` now returns the newest open red record of either kind, not the normal one first. I updated the expectation in 'accepts each kind on its own' and added a test with an older red normal record followed by a newer red final one.\n\n`pnpm test src/engine/implementation/` passed (38 files, 559 tests) and `pnpm typecheck` passed. I did not run the full `pnpm test` or the browser tests; this change does not touch `web/` or `src/server/`.",
+    "testsAdded": [
+      "src/engine/implementation/setup.test.ts",
+      "src/engine/implementation/preflight.test.ts"
+    ],
+    "findingsLedgerEntries": [
+      {
+        "findingId": "T02-build-01-code-review-review-01-F01",
+        "sourceId": "review-01",
+        "kind": "code_finding",
+        "title": "Fingerprints still contain test totals, so the same failure gets a new value when a test is added",
+        "resolution": "fixed",
+        "summaryOfChange": "Added rules in setup.ts that remove test totals from per-file headers and drop the total, progress and summary lines of pytest, unittest, cargo, mocha, bun and TAP output. File names, assertions, line numbers and the failed count in file headers stay. Added tests for a header going from 13 to 14 tests and for pytest, cargo, mocha, unittest and TAP totals.",
+        "citedFile": "src/engine/implementation/setup.ts",
+        "citedTest": "src/engine/implementation/setup.test.ts"
+      }
+    ]
+  },
+  "unsandboxed": true
+}

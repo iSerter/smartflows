@@ -1,0 +1,249 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-29T10:46:42.487Z",
+  "targetMasterSha256": "e4292a7fdd2098461303899106987c9d9a9ecacad1f472b50921161a9cd97542",
+  "executiveSummary": "The plan delivers brief items 8, 10–16, 22 and 24–38, plus small versions of 6 and 23, in nine work packages. This revision resolves escalation E01: package A also owns the four test files whose scripted split answers lack the new required `manualWork`, and adds only `manualWork: []` without changing an assertion. The claims about schemas, files and the fake provider were confirmed in the code; the reported test counts were not repeated. The same check found a similar gap in package D, whose CLI tests use fake servers without a `buildId`, so those files are now assigned too. All 32 required findings are adopted. The design is otherwise unchanged, apart from small additions from the non-blocking notes of M-R02.",
+  "decisions": [
+    {
+      "id": "D01",
+      "topic": "Escalation E01: test files broken by the required `manualWork`",
+      "chosenDesign": "Package A also owns `engine.test.ts`, `isolation.e2e.test.ts`, `scenarios.e2e.test.ts` and `service.replan.test.ts`, and adds only `manualWork: []` to every scripted split answer. No assertion changes, and the split output design stays as it is.",
+      "rejectedAlternatives": [
+        "Make `manualWork` optional in the output schemas: strict structured output and `jsonSchemas.test.ts` need every property to be required",
+        "Move the schema change to package C: the contracts would no longer be complete in the first package",
+        "Change the fake provider: it is in another package and correctly reports invalid answers"
+      ],
+      "rationale": "A search of the tests confirmed that exactly these four files contain scripted split answers. The fake provider validates against the JSON schema and uses up a further step on repair, so package A cannot pass on its own without these edits.",
+      "sourceIds": [
+        "NOTE-01",
+        "M-R01-B03",
+        "M-R01-B04"
+      ]
+    },
+    {
+      "id": "D02",
+      "topic": "Test ownership across work packages",
+      "chosenDesign": "The plan lists additional test files for packages A, C and D. The split must put them in `ownedPaths` and search for scripted data whenever a subtask changes a required field, a protocol answer or a shared fixture. Such edits may only complete test data.",
+      "rejectedAlternatives": [
+        "Fix only the files named in E01 and wait for the next escalation",
+        "Let builders edit any test file, which would weaken the ownership audit"
+      ],
+      "rationale": "Package D has a similar gap: three CLI test files use fake servers whose health answer has no `buildId`, which the new rule treats as a mismatch. Naming the files now avoids another stopped build.",
+      "sourceIds": [
+        "NOTE-01",
+        "M-R01-B04"
+      ]
+    },
+    {
+      "id": "D03",
+      "topic": "Waves covered by an integration review",
+      "chosenDesign": "One import-free `coveredWaves` helper decides the diff base, authors, reviewer specs, fix ownership, state, preview and preflight. `reviewWaves` gets the value `multi-and-final`, and the default stays `every`.",
+      "rejectedAlternatives": [
+        "Widen only the diff base and keep the author list of one wave",
+        "Name the value `multi-subtask`, which hides that the last wave is always reviewed"
+      ],
+      "rationale": "Diff and authors must come from the same source, or an agent can review its own code. This defect already exists with `final`.",
+      "sourceIds": [
+        "P02-R01-A01",
+        "P02-R01-F01",
+        "P01-R01-A01"
+      ]
+    },
+    {
+      "id": "D04",
+      "topic": "Gate hash for final checks",
+      "chosenDesign": "`computeGateConfigHash` stays unchanged. `computeFinalGateConfigHash` binds only the last wave, the final gate and the final baseline, and equals the normal hash when `finalChecks` is empty. Wave checks must also cover every required command.",
+      "rejectedAlternatives": [
+        "Add `finalChecks` to the shared hash, which makes all earlier green checks stale"
+      ],
+      "rationale": "Existing records stay valid, and editing `finalChecks` during a build repeats only what depends on it.",
+      "sourceIds": [
+        "P02-R01-A07",
+        "P01-R01-A02",
+        "P01-R01-F02",
+        "P01-R01-A06"
+      ]
+    },
+    {
+      "id": "D05",
+      "topic": "Baseline for final checks",
+      "chosenDesign": "`finalChecks` run once in a separate `final: true` baseline, only if the run can reach the last wave. A failure that was already accepted there pauses the final gate without a repair.",
+      "rejectedAlternatives": [
+        "Never run them in the baseline, so a broken check appears only at the end",
+        "Always run them in the normal baseline, which slows small runs"
+      ],
+      "rationale": "This finds failures that no builder caused before any build, and keeps `--wave 0` and `--subtask` fast.",
+      "sourceIds": [
+        "P02-R01-F04"
+      ]
+    },
+    {
+      "id": "D06",
+      "topic": "Reuse of passed checks",
+      "chosenDesign": "Reuse is decided per command group: `checks` against the normal hash, `finalChecks` only against the final hash. Local builds reuse other records only within the same run. The new record links its sources and copies their results.",
+      "rejectedAlternatives": [
+        "Require one equal hash for all commands, which prevents reuse on the last wave",
+        "Reuse local checks across runs, although tools on the machine may have changed"
+      ],
+      "rationale": "The last wave then normally runs only the missing `finalChecks`, and the evidence stays traceable.",
+      "sourceIds": [
+        "P02-R01-A08",
+        "P01-R01-A03",
+        "M-R01-B01"
+      ]
+    },
+    {
+      "id": "D07",
+      "topic": "Early stop for repeated failures",
+      "chosenDesign": "Per-command fingerprints with line numbers, cleaned of changing output and sorted before the limit. The red round's fingerprints go into the fix runner, with a second comparison in `runWaveGate`.",
+      "rejectedAlternatives": [
+        "Compare only in the outer wave loop",
+        "Remove line numbers, which makes different errors in one file look equal"
+      ],
+      "rationale": "The repeats of task 08 happened inside the fix runner, where no fix had landed.",
+      "sourceIds": [
+        "P02-R01-A03",
+        "P02-R01-F03"
+      ]
+    },
+    {
+      "id": "D08",
+      "topic": "Scope and review of the optional clean-up",
+      "chosenDesign": "A human starts the clean-up. It runs as an integration fix in `W<last>` with `cleanupFindingIds` on the build. Every landing, also a no-op, voids earlier approvals of that wave, so all integration passes judge the answers.",
+      "rejectedAlternatives": [
+        "A separate `cleanup` scope, which breaks landing recovery after a crash",
+        "Keep the old gate valid after a no-op, which leaves rejected findings unchecked",
+        "Inherit earlier protected-path acceptances, although the change is new"
+      ],
+      "rationale": "Recovery and the final gate already support wave scopes. A builder must not dismiss findings without a review of its reasons.",
+      "sourceIds": [
+        "P02-R01-A02",
+        "P02-R01-F02",
+        "P02-R01-F05",
+        "P01-R01-F01",
+        "M-R01-B02"
+      ]
+    },
+    {
+      "id": "D09",
+      "topic": "Clean-up that stops before landing",
+      "chosenDesign": "The task stays `READY_TO_MERGE`, while the run is recorded as `paused` with its reasons. The exit code is 0, no milestone is sent, and the next command is `--cleanup`. A clean-up never writes an `EscalationRecord`.",
+      "rejectedAlternatives": [
+        "Pause the whole task, although the verified branch has not moved",
+        "Let a clean-up escalate, which would block a branch that is ready"
+      ],
+      "rationale": "The branch is unchanged and can still be merged, but the human must see why the clean-up stopped.",
+      "sourceIds": [
+        "P01-R01-A06",
+        "M-R01-B02"
+      ]
+    },
+    {
+      "id": "D10",
+      "topic": "Landing without an empty commit",
+      "chosenDesign": "Only integration fixes and clean-ups skip the commit and write a `noOp` landing record. Lookup and recovery match scope and build. Agents that submitted ledger answers still count as authors.",
+      "rejectedAlternatives": [
+        "Skip the commit for subtasks too, whose trailers state and recovery need"
+      ],
+      "rationale": "This removes the empty commits of item 38 without weakening recovery or allowing an agent to judge its own reasons.",
+      "sourceIds": [
+        "P01-R01-F04"
+      ]
+    },
+    {
+      "id": "D11",
+      "topic": "Live activity and silence",
+      "chosenDesign": "A separate activity file is written only on phase changes and is valid only with a matching live lease. Silence comes from the agent log's modification time and from `LiveRuns`.",
+      "rejectedAlternatives": [
+        "Heartbeats in `runtime.json`, which reload open pages every few seconds"
+      ],
+      "rationale": "It needs no extra lock traffic, leaves nothing misleading after a crash, and keeps state evaluation pure.",
+      "sourceIds": [
+        "P02-R01-A04"
+      ]
+    },
+    {
+      "id": "D12",
+      "topic": "Detecting an outdated server",
+      "chosenDesign": "A build ID from the content of all non-test source files is injected into both bundles and returned by `/api/health`. One probe serves all four delegation helpers. A mismatch refuses starting actions, while `stop` works directly.",
+      "rejectedAlternatives": [
+        "Hash the entry file, which differs between the two bundles",
+        "Compare only the version when running from source",
+        "Refuse `stop` as well"
+      ],
+      "rationale": "Identical builds match, stale servers are found also in source mode, and stopping a build stays possible.",
+      "sourceIds": [
+        "P02-R01-A05",
+        "P01-R01-A04",
+        "P01-R01-F03"
+      ]
+    },
+    {
+      "id": "D13",
+      "topic": "Detach and wait",
+      "chosenDesign": "One helper runs after the batch confirmation and matches the lease or history entry by the child's PID, with a limit of 180 seconds. `wait` needs two idle polls in a row.",
+      "rejectedAlternatives": [
+        "Accept any new lease, which a parallel command could cause",
+        "Detach before the batch confirmation, as planning commands do today"
+      ],
+      "rationale": "This closes the race after the start and the gaps between the steps of `run`, and the batch limit can no longer be skipped.",
+      "sourceIds": [
+        "P02-R01-A06",
+        "P01-R01-A07"
+      ]
+    },
+    {
+      "id": "D14",
+      "topic": "Opening results",
+      "chosenDesign": "A finished branch opens as a detached-HEAD worktree through `HardenedGit`. A paused subtask opens as a standalone copy with its own small git repository. No project code runs, and removal is never forced.",
+      "rejectedAlternatives": [
+        "Check out the branch, which blocks `implement --resume`",
+        "Open unreviewed checkpoints as worktrees of the real repository"
+      ],
+      "rationale": "The user can inspect results without blocking the engine, running planted hooks or linking failing code to the real repository.",
+      "sourceIds": [
+        "P02-R01-A10",
+        "P01-R01-A05"
+      ]
+    },
+    {
+      "id": "D15",
+      "topic": "Keeping the machine awake",
+      "chosenDesign": "`caffeinate -w <pid>` on macOS, and `systemd-inhibit … cat` with a stdin pipe on Linux, both without a shell. A missing program causes one warning.",
+      "rejectedAlternatives": [
+        "`tail --pid` on Linux, which only GNU tools support"
+      ],
+      "rationale": "Both end with the process, even after `SIGKILL`, and never block a build.",
+      "sourceIds": [
+        "P02-R01-A09"
+      ]
+    },
+    {
+      "id": "D16",
+      "topic": "Start dialog and split prompt",
+      "chosenDesign": "New `BatchCostPreview` fields show place, builders, effort, longest chain and measured check time before the consent. The split asks for targeted `verifyCommands` and a short dependency chain.",
+      "rejectedAlternatives": [
+        "Estimate the total build time, which the available data does not support"
+      ],
+      "rationale": "The human sees what will run before agreeing, CLI and UI use the same data, and builders avoid repeating the full suite.",
+      "sourceIds": [
+        "P02-R01-A11",
+        "P02-R01-A12"
+      ]
+    },
+    {
+      "id": "D17",
+      "topic": "Contracts first, and packages that pass on their own",
+      "chosenDesign": "Package A defines all shared contracts together with the browser config copies. Every package must pass typecheck and tests alone. The `cleanup` route flag is added only in the package that handles it.",
+      "rejectedAlternatives": [
+        "Leave all `web/` changes to package H, which breaks parity tests",
+        "Accept `cleanup` in the routes before the engine handles it"
+      ],
+      "rationale": "Parallel packages need fixed contracts, and no version may accept a flag and ignore it.",
+      "sourceIds": [
+        "M-R01-B03",
+        "M-R01-B04"
+      ]
+    }
+  ]
+}

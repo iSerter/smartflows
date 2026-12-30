@@ -1,0 +1,390 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-29T11:04:05.104Z",
+  "decomposerAgentId": "claude-opus",
+  "approvedMasterSha256": "e4292a7fdd2098461303899106987c9d9a9ecacad1f472b50921161a9cd97542",
+  "autoSerializedOverlaps": [],
+  "sizing": {
+    "targetSubtasks": {
+      "min": 3,
+      "max": 10
+    }
+  },
+  "subtasks": [
+    {
+      "id": "T01",
+      "slug": "contracts",
+      "title": "Shared contracts: config, records, wire types, hashes, waves helper and split output schemas",
+      "wave": 0,
+      "isSharedContractWave0": true,
+      "dependsOn": [],
+      "ownedPaths": [
+        "src/schemas/config.ts",
+        "src/schemas/presets.ts",
+        "src/schemas/workflowLayers.ts",
+        "src/schemas/workflowLayers.test.ts",
+        "src/schemas/implementation.ts",
+        "src/schemas/implementation.test.ts",
+        "src/schemas/implementationConfig.test.ts",
+        "src/schemas/artifacts.ts",
+        "src/schemas/jsonSchemas.ts",
+        "src/schemas/jsonSchemas.test.ts",
+        "src/schemas/wireTypes.ts",
+        "src/schemas/wireTypes.test.ts",
+        "src/schemas/waves.ts",
+        "src/schemas/waves.test.ts",
+        "schemas/smartflows.schema.json",
+        "src/engine/implementation/hashing.ts",
+        "src/engine/implementation/hashing.test.ts",
+        "src/engine/implementation/contracts.ts",
+        "src/engine/implementation/agentSettingsPaths.ts",
+        "src/engine/implementation/agentSettingsPaths.test.ts",
+        "src/engine/implementation/subtaskRunner.ts",
+        "src/engine/locks.ts",
+        "src/engine/locks.matrix.test.ts",
+        "src/engine/engine.test.ts",
+        "src/engine/implementation/isolation.e2e.test.ts",
+        "src/engine/implementation/scenarios.e2e.test.ts",
+        "src/engine/implementation/service.replan.test.ts",
+        "web/src/model/settingsModel.ts",
+        "web/src/model/settingsModel.test.ts",
+        "web/src/model/workflowSettings.ts",
+        "web/src/model/workflowSettings.test.ts",
+        "web/src/features/settings/ImplementationTab.tsx",
+        "web/src/features/settings/implementationSettings.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm test src/schemas src/engine/implementation/hashing.test.ts src/engine/implementation/agentSettingsPaths.test.ts src/engine/locks.matrix.test.ts",
+        "pnpm test src/engine/engine.test.ts src/engine/implementation/isolation.e2e.test.ts src/engine/implementation/scenarios.e2e.test.ts src/engine/implementation/service.replan.test.ts",
+        "pnpm test web/src/model web/src/features/settings",
+        "pnpm test:browser"
+      ],
+      "specMarkdown": "# T01: Shared contracts\n\nThis is work package **A** of the Master Plan. Read `Contracts and configuration` with all its subsections (`Configuration`, `Records`, `Engine interfaces`, `Wire types`, `HTTP and preview`, `Split output`), `Final checks and their own gate hash`, `Work packages` and `Tests that a package must also own`.\n\nDefine contracts only. No behavior of a build changes here, apart from accepting the new config value and storing `pid` in the run history. `pnpm typecheck && pnpm test` must pass with this subtask alone.\n\n## Deliverables\n\n### Configuration\n- `implementation.finalChecks: string[]`, default `[]`, overridable by a named workflow like `checks`.\n- `implementation.integration.reviewWaves`: add `multi-and-final`. The default stays `every`.\n- Change all places named under `Configuration` together, because parity tests compare them: `config.ts`, `presets.ts` (`buildImplementationDefaults`), `workflowLayers.ts`, `smartflows.schema.json`, `settingsModel.ts`, `workflowSettings.ts`, and types, defaults and the third `reviewWaves` option in `ImplementationTab.tsx`. The `finalChecks` editor and the `WorkflowsTab.tsx` label belong to T09.\n\n### `src/schemas/waves.ts`\nNo imports at all, like `subtaskSizing.ts`, so take structural parameter types. Export:\n- `shouldReviewWave(config, graph, wave)`: `every` is always true; `final` only for the last wave; `multi-and-final` for waves with two or more subtasks and for the last wave.\n- `coveredWaves(config, graph, wave)`: the wave plus all directly preceding waves that were not reviewed, ascending.\n- `longestChain(subtasks)`: subtask IDs of the longest `dependsOn` path, deterministic on ties.\n\nTest a table over all three `reviewWaves` values, single-wave graphs and gaps in wave numbers. Extend the no-imports test in `wireTypes.test.ts` to `waves.ts`.\n\n### Records\nAdd every field of the `Records` table as **optional**. `pid` goes into `RunHistoryEntrySchema` and is written in both places in `locks.ts` that push to `history` (lease completion and stale-run removal). `ack-baseline` does not change. A passed check record still allows no failed command in `results`.\n\n### Hashes\n- `computeGateConfigHash` must return the same value as today for every config. Pin this with a literal hash in a new test, and show that `finalChecks` does not influence it.\n- `computeFinalGateConfigHash(config)` equals the normal hash when `finalChecks` is empty, and otherwise hashes `[gateHash, finalChecks]`.\n\n### Engine interfaces\nAdd the optional fields of the `Engine interfaces` table to `contracts.ts`. `SubtaskRunRequest` lives in `subtaskRunner.ts`; change **only that type** there. For `CheckRunner.run`:\n- `configHash?: string`, `final?: boolean`, `changedPaths?: string[]`\n- `reuse?: Array<{ scopeId: string; checkId: string; results: CheckCommandResult[] }>`: passed results taken over from other records. The runner executes only commands without a reused result.\n- `fingerprints` is a record from command to fingerprint.\n\n### Wire types\nAdd the types and optional fields listed under `Wire types`. Do not add `cleanup` to the route schemas and do not add the preview fields. Those belong to T07 and T08.\n\n### Agent settings helper\n`agentSettingsPaths.ts` exports `findAgentSettingsPaths(ownedPaths)`: the owned patterns that point at files matching `AGENT_SETTINGS_GLOBS`. It must catch literal files and globs such as `.agents/**` or `.agents/skills/x/SKILL.md`, and must not match `src/**`. T02 (preflight) and T03 (split) both use it.\n\n### Split output and escalation E01\n- Follow the table under `Split output` for package A: optional in `TaskGraphArtifactSchema`, `.default([])` in `AmendSplitPayloadSchema`, and a **required** array with closed items in both output JSON schemas.\n- Add `manualWork: []` to **every** scripted split answer in the four test files of E01, not only to those that fail. In `engine.test.ts` that includes the end-to-end split, all answers in `split sizing`, \"rejects the subtask ID\", and **both** answers of \"recovers an omitted field through the repair attempt\". In `scenarios.e2e.test.ts` it is the amend answer and `everything`; in `service.replan.test.ts` it is `amended` and the separate answer.\n- **No assertion in these four files changes.** `implementation.test.ts` compares the parsed empty amend payload exactly, so its expected value gains `manualWork: []`.\n- Search all tests again for scripted split answers before you finish.\n- `manualWork` is accepted but not saved yet. No test may expect it to be saved.\n\n## Acceptance criteria\n- Old record, run history, task graph and state fixtures parse unchanged.\n- Config, JSON schema, presets and browser copies agree.\n- `wireTypes.ts` still imports nothing from `node:*`, Zod or Node-coupled engine modules."
+    },
+    {
+      "id": "T02",
+      "slug": "checks-and-preflight",
+      "title": "Final checks, separate baseline, check reuse, flaky repeat, stable fingerprints and preflight",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/checks.ts",
+        "src/engine/implementation/checks.test.ts",
+        "src/engine/implementation/setup.ts",
+        "src/engine/implementation/setup.test.ts",
+        "src/engine/implementation/preflight.ts",
+        "src/engine/implementation/preflight.test.ts",
+        "src/engine/implementation/state.ts",
+        "src/engine/implementation/state.test.ts",
+        "src/engine/implementation/service.ts",
+        "src/engine/implementation/service.test.ts",
+        "src/engine/implementation/scheduler.ts",
+        "src/engine/implementation/scheduler.test.ts",
+        "src/engine/implementation/codeReview.ts",
+        "src/engine/implementation/codeReview.test.ts",
+        "src/engine/implementation/reviewerAssignment.ts",
+        "src/engine/implementation/reviewerAssignment.test.ts",
+        "src/engine/implementation/testing/**"
+      ],
+      "verifyCommands": [
+        "pnpm test src/engine/implementation/checks.test.ts src/engine/implementation/setup.test.ts src/engine/implementation/preflight.test.ts src/engine/implementation/state.test.ts",
+        "pnpm test src/engine/implementation/service.test.ts src/engine/implementation/scheduler.test.ts src/engine/implementation/codeReview.test.ts src/engine/implementation/reviewerAssignment.test.ts"
+      ],
+      "specMarkdown": "# T02: Checks, baseline and preflight\n\nThis is work package **B**. Read `Final checks and their own gate hash`, `Separate baseline for final checks`, `Reusing passed checks`, `Repeating a possibly flaky test once`, steps 1–4 of `Early stop for repeated failures`, the preflight part of `Covered waves: one source for diff, authors and ownership`, and `Checks and gates`.\n\nThe wave gate and the fix runner are changed in T06. Here you provide what they call, and test it directly. Do not edit `waveGate.ts` or `subtaskRunner.ts`.\n\n## Check runner (`checks.ts`)\n- Honor the new inputs `configHash`, `final`, `reuse` and `changedPaths`. Without `configHash`, `ctx.configHash` is written as today.\n- With `reuse`, copy the reused command results into `results` in the required command order, write `reused` with the sources, and run only missing commands. When nothing is missing, open no session.\n- Export `findReusableCheck`. It decides **per command group** as the plan's table says and returns the value for the `reuse` input. All listed conditions must match: code tree, graph, environment, image digest for sandboxes, the **same run** for `local`, every reused command passed in the required order, and no corrupt later record in that scope. `finalChecks` never come from a record with the normal hash.\n- Flaky repeat: only for kinds `subtask` and `wave`, only after an ordinary failure, only when a failing test file was found in the tree and none of those files is in `changedPaths`, and only if the time left covers the first duration of these commands plus 30 seconds. Run only the failed commands again, once, in a fresh copy. File names taken from output are only compared with tree paths, never executed. Without `changedPaths` there is no repeat.\n- Return and store fingerprints per command (`failureFingerprint` on the result, `fingerprints` on `GateFailure`). Keep the record-wide fingerprint.\n- Stored output goes through `redactAndBound`.\n\n## Fingerprints (`setup.ts`)\nStart with step 1 of `Early stop for repeated failures`: read the task 08 W5 records in the working tree and add short excerpts as fixtures under `testing/`. If they are missing in your copy, write fixtures from the rules in step 2 and **say so in your build result**. Keep line numbers. Remove duplicates and sort before the 2,000-line limit.\n\n## Baselines (`preflight.ts`, `scheduler.ts`, `service.ts`)\n- `checkBaseline` and `findRedBaseline` evaluate the normal and the final kind separately, by `final` on the record. An acknowledgement counts only for the kind of the record its `checkPath` names. `acknowledgeBaseline` accepts the red one that is open.\n- In `scheduler.ts` change only the baseline step: the normal baseline first, then the final one, and the final one only when the run can reach the last wave. The final baseline also runs when work has landed, then on the tree of the run's base commit. An already known matching result is not repeated.\n- Export a helper for T06 that compares failed commands with the accepted final baseline, following the table under **A known failure in the final gate**.\n\n## State (`state.ts`)\n- Use `shouldReviewWave` for the required passes. The last wave and its gate use the final hash and need all of `checks` and `finalChecks`; other scopes keep the normal hash.\n- For wave scopes, `evaluateChecks` also requires that a passed record covers every required command. A `W<last>` record from a wave fix with only `checks` must not satisfy the final gate, also when both hashes are equal. With empty `finalChecks`, green gates of old records stay green.\n- Fill `flakyChecks` for subtasks and waves, `unacknowledgedProtectedPaths` for waves, `activeBuilder`, `lastVerifiedCommitSha` (the `tipSha` of the newest passed final gate) and `manualWork` from the graph. Evaluation stays pure. Leave `minorFindings` and `cleanup` to T08 and `activity`/`workDir` to T06.\n\n## Service\n- Record the chosen builder in the run's `selection.builder`.\n- `smartflows check` on the last wave runs `checks` and `finalChecks` with the final hash. Manual checks are never repeated as flaky.\n\n## Preflight\n- Check every integration pass the run can reach, with the real authors of landed work and the planned builders of the rest, over `coveredWaves`. Use the same selection code as the reviewer: move `assignReviewers` and its author rules out of `codeReview.ts` into `reviewerAssignment.ts` without changing behavior, and use it in both places. T07 uses it for the preview.\n- If nobody could review, pause with `agent-unavailable` before the first builder starts.\n- Warn when a subtask of the run owns a path found by `findAgentSettingsPaths`.\n\n## Acceptance criteria\n- The rows **Compatibility**, **Final checks**, **Reuse**, **Flaky** and the fingerprint part of **Early stop** in `Automated tests` have tests here, as far as they do not need the wave gate. Write one test per condition that blocks reuse.\n- `--wave 0` and `--subtask` do not run final checks.\n- Brief item 9: confirm that `scheduler.test.ts` and `service.test.ts` accept both orders of parallel builds, and say so in the build result."
+    },
+    {
+      "id": "T03",
+      "slug": "prompts-and-split",
+      "title": "Builder and split prompts, plan review notes, and saved manual work",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/prompts.ts",
+        "src/engine/implementation/prompts.test.ts",
+        "src/engine/rubrics.ts",
+        "src/engine/implementation/amendSplit.ts",
+        "src/engine/implementation/amendSplit.test.ts",
+        "src/engine/workflows.ts",
+        "src/engine/engine.test.ts",
+        "src/engine/implementation/service.replan.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm test src/engine/implementation/prompts.test.ts src/engine/implementation/amendSplit.test.ts src/engine/implementation/service.replan.test.ts src/engine/engine.test.ts"
+      ],
+      "specMarkdown": "# T03: Prompts and split\n\nThis is work package **C**. Read `Prompts and split`, `Split output`, `Split answers` and `Untrusted content and host execution`.\n\n## Builder prompt (`prompts.ts`)\nAsk for the typecheck and the tests of the changed files, and say that the engine runs the full suite on a clean copy. In a repair, the failing test runs first.\n\n## Split prompts (`rubrics.ts`: `buildSplitTaskGraphPrompt`, `buildAmendSplitPrompt`)\nBoth prompts:\n- ask for short, targeted `verifyCommands` rather than the full suite,\n- ask for a short longest dependency chain,\n- say that files matching `AGENT_SETTINGS_GLOBS` cannot be built locally and go into `manualWork`, not into a subtask,\n- explain `manualWork` next to `sizeJustification`: always return it, and use an empty array when there is nothing to list.\n\nKeep the existing sentence that a `prompts.test.ts` assertion looks for (\"Always return `sizeJustification`\").\n\n## Plan review notes\n- In the split part of `workflows.ts`, collect `nonBlockingNotes` and `MODERATE`/`MINOR` findings of master plan reviews **whose target hash is the approved plan**. Reviews of older versions do not count.\n- Fence them with `fenceUntrusted`, limit them to about 12,000 characters, and state that they must not extend the scope. Without notes, the section is left out.\n\n## Saving `manualWork` (`workflows.ts`, `amendSplit.ts`)\n- The Zod payload in `runSplit` gets `manualWork` with `.default([])`, and the list is saved in the graph.\n- `applyAmendSplit` merges by path: a returned entry replaces the one with the same path, and a missing one is kept.\n- A new split starts a new list.\n- After either kind of split, warn if a subtask still owns a path found by `findAgentSettingsPaths` (from T01). Use the engine's existing events for that; CLI output of the list and the chain belongs to T07.\n\nIn `workflows.ts` change only the split part. T06 edits the implementation part later.\n\n## Acceptance criteria\n- Tests cover: saved list after a new split, merged list after an amended split including an entry that was not returned, notes only from reviews of the approved hash, fencing and the length limit, and a graph without `manualWork`.\n- New tests may be added to `engine.test.ts` and `service.replan.test.ts`, but existing assertions stay as they are."
+    },
+    {
+      "id": "T04",
+      "slug": "server-probe-and-detach",
+      "title": "Build ID, outdated-server probe, reliable detach and wait",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01"
+      ],
+      "ownedPaths": [
+        "src/buildInfo.ts",
+        "src/buildInfo.test.ts",
+        "tsup.config.ts",
+        "src/server/app.ts",
+        "src/server/server.test.ts",
+        "src/cli/bin.ts",
+        "src/cli/serverClient.ts",
+        "src/cli/serverClient.test.ts",
+        "src/cli/workflowCommands.ts",
+        "src/cli/workflowCommands.test.ts",
+        "src/cli/implementCommands.ts",
+        "src/cli/implementCommands.test.ts",
+        "src/cli/detach.ts",
+        "src/cli/detach.test.ts",
+        "src/cli/waitForTask.ts",
+        "src/cli/waitForTask.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm test src/buildInfo.test.ts src/cli src/server/server.test.ts",
+        "pnpm build:node",
+        "pnpm test:browser"
+      ],
+      "specMarkdown": "# T04: Server probe, detach and wait\n\nThis is the first half of work package **D**. Read `Detecting an outdated server`, `Reliable detach and wait`, `Processes and activity` and the notes about package D under `Tests that a package must also own`. T05 does the other half in parallel.\n\n## Build ID\n- `src/buildInfo.ts` provides the version from one source and `buildId`, a content hash over all non-test files in `src/`. It contains no paths or user data and does not depend on file order or on the machine.\n- `tsup.config.ts` injects it as `__SMARTFLOWS_BUILD_ID__` into **both** entry points of the first config. From source, the same function computes it once at process start.\n- Replace the two hard-coded `0.3.0` strings (`bin.ts`, `app.ts`). `/api/health` returns version and `buildId`, and nothing else new.\n\n## Probe (`serverClient.ts`)\n- `probeLocalServer` replaces the online check in the three helpers here: `delegateActionToServer`, `delegateWorkflowPreviewToServer` and `delegateSetWorkflowToServer`. Export it for `delegateLongAction`, which T07 moves over.\n- **Keep exporting `isLocalServerOnline`** until then, or the typecheck fails.\n- Follow the behavior table of the plan. `delegateActionToServer` decides by action name: `stop-implementation` reports \"not delegated\", so `quickAction` runs it directly; `cancel` is still sent with a warning, and a failure says to restart the server; every other action is refused with the plan's message. A missing ID counts as a mismatch.\n- `status`, `wait` and `trigger` are not checked.\n\n## Detach (`src/cli/detach.ts`)\n- One shared helper following the four steps of `Reliable detach and wait`. Its registration test is a parameter, because `implement` keeps waiting for its new run record while the planning commands match the child's PID.\n- Match a live lease with the child's PID, or a new history entry with that `pid` and a `startedAt` not earlier than the spawn. An entry without `pid` never matches.\n- Use it for `plan`, `propose`, `review`, `master` and `run` in `bin.ts`. It runs **after** task validation and the batch confirmation, so `maybeDetachCurrentCommand` at the top of each action goes away. An unknown task must create no folder.\n- Log file mode `0600`. The printed end of the log goes through `redactAndBound`.\n- `startDetached` in `implementCommands.ts` is moved to the helper by T07. Here, change `implementCommands.ts` only as far as `runAction` needs it, so that `run --detach` waits for an async `detachPlanning`.\n\n## Wait (`src/cli/waitForTask.ts`)\nMove the loop of the `wait` command out of `bin.ts` so that it can be tested. It needs two idle polls in a row. Exit codes, `--json` output and the timeout stay as they are.\n\n## Existing tests\nThe fake servers in `serverClient.test.ts`, `workflowCommands.test.ts` and `implementCommands.test.ts` get the current `buildId` in their health answer. **Existing assertions stay as they are.** Tests for a different or missing ID are new.\n\n## Acceptance criteria\n- The rows **Detach and wait** and **Server build** of `Automated tests` are covered, except for the `delegateLongAction` helper (T07).\n- `pnpm build:node` works, and both bundles report the same ID.\n- `--detach` and `--yes` never record a consent or an acceptance."
+    },
+    {
+      "id": "T05",
+      "slug": "open-keep-awake-reviewer-message",
+      "title": "Modules to open results and keep the machine awake, and the author message",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/openResult.ts",
+        "src/engine/implementation/openResult.test.ts",
+        "src/engine/implementation/keepAwake.ts",
+        "src/engine/implementation/keepAwake.test.ts",
+        "src/engine/implementation/gitPlumbing.ts",
+        "src/engine/implementation/gitPlumbing.test.ts",
+        "src/engine/implementation/buildTrees.ts",
+        "src/engine/implementation/buildTrees.test.ts",
+        "src/engine/pairing.ts",
+        "src/engine/pairing.implementation.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm test src/engine/implementation/openResult.test.ts src/engine/implementation/keepAwake.test.ts src/engine/implementation/gitPlumbing.test.ts src/engine/implementation/buildTrees.test.ts src/engine/pairing.implementation.test.ts"
+      ],
+      "specMarkdown": "# T05: Open results, keep awake, reviewer message\n\nThis is the second half of work package **D**. Read `Opening the result`, `Keeping the machine awake`, `Reviewer message and documentation` (item 8) and `Untrusted content and host execution`. It is separate from T04 because opening model-written code is a security boundary, and because both can run in parallel.\n\nThese are engine modules only. The `open` command is registered in T07, and T06 wraps the schedule with the sleep guard. Do not edit `src/cli/`, `workflows.ts`, `service.ts` or `scheduler.ts`.\n\n## `openResult.ts`\nExport functions for opening and removing that take plain parameters (repository root, slug, task folder, home folder, branch and tip or the build record, optional target path). The CLI must be able to call them with public engine methods only.\n- **Finished branch:** detached-HEAD worktree under `<home>/open/<repoId>/<slug>`. A clean worktree moves to a new tip; one with changes is refused.\n- **Paused subtask:** a standalone copy with its own small repository whose first commit is the build's base tree, and the build's tree as uncommitted edits. No remote, alternates or link to the real repository. It is restored from the checkpoint ref, and refused if that ref is gone or holds another tree.\n- Create, move and remove worktrees only through `HardenedGit` (empty `core.hooksPath`, filters disabled). Add the missing methods to `gitPlumbing.ts`. A plain `git worktree add` could run a model-written `post-checkout` hook.\n- An index file under `<home>/open/<repoId>/` records the folders that `open` created, also for `--path`. The target must be new or listed there. Nothing is written into the opened folder.\n- Removal is never forced: a folder with changes, or one that is not in the index, is refused.\n- Run no project code. Return what the CLI prints: path, kind, setup command and failed checks.\n\n## `keepAwake.ts`\nA function that wraps an async run and always releases at the end, with an injectable launcher and platform for tests. Use the exact commands of the plan, with argument lists and without a shell. On macOS also end `caffeinate` when the run ends, because a server process outlives it. On Linux hold the `stdin` pipe of `cat`. A missing program, an early exit or another platform causes at most one warning through a callback and never blocks or fails the run.\n\n## `pairing.ts`\n- When the requested agent is excluded because it is an author, the error says \"`X` wrote this work, and an agent cannot review its own work\". An agent that is excluded because it failed earlier keeps a different message.\n- `avoidAgentIds` mixes both reasons today. Add an optional list of author IDs to `selectPassReviewers` and `resolveCallableAgentId`, and treat the known `authorAgentId` as an author. Callers without the new parameter keep working. T06 passes all authors.\n- One assertion in `pairing.implementation.test.ts` expects the old \"unavailable (excluded)\" text for this very case. Update it, and add a test for the other reason. Selection results must not change.\n\n## Acceptance criteria\n- The rows **Open** and **Keep awake** of `Automated tests` are covered, including the planted `post-checkout` hook, a clean `git status` in the opened folder, and that the integration branch can still be updated while its worktree is open.\n- Tests use a temporary `SMARTFLOWS_HOME` and never start the real `caffeinate` or `systemd-inhibit`."
+    },
+    {
+      "id": "T06",
+      "slug": "gate-runner-landing-activity",
+      "title": "Covered waves in the gate, early stop, no-op landing and live activity",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T05"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/waveGate.ts",
+        "src/engine/implementation/waveGate.test.ts",
+        "src/engine/implementation/subtaskRunner.ts",
+        "src/engine/implementation/subtaskRunner.test.ts",
+        "src/engine/implementation/subtaskRunner.resume.test.ts",
+        "src/engine/implementation/builder.ts",
+        "src/engine/implementation/builder.test.ts",
+        "src/engine/implementation/builder.failures.test.ts",
+        "src/engine/implementation/landing.ts",
+        "src/engine/implementation/landing.test.ts",
+        "src/engine/implementation/landing.recovery.test.ts",
+        "src/engine/implementation/scheduler.ts",
+        "src/engine/implementation/scheduler.test.ts",
+        "src/engine/implementation/service.ts",
+        "src/engine/implementation/service.test.ts",
+        "src/engine/implementation/codeReview.ts",
+        "src/engine/implementation/codeReview.test.ts",
+        "src/engine/implementation/codeReview.rounds.test.ts",
+        "src/engine/implementation/codeReview.findingsLedger.test.ts",
+        "src/engine/implementation/reviewerAssignment.ts",
+        "src/engine/implementation/reviewerAssignment.test.ts",
+        "src/engine/implementation/checks.ts",
+        "src/engine/implementation/checks.test.ts",
+        "src/engine/implementation/state.ts",
+        "src/engine/implementation/state.test.ts",
+        "src/engine/implementation/activity.ts",
+        "src/engine/implementation/activity.test.ts",
+        "src/engine/implementation/testing/**",
+        "src/engine/implementation/scenarios.e2e.test.ts",
+        "src/engine/implementation/recovery.e2e.test.ts",
+        "src/engine/workflows.ts",
+        "src/server/liveRuns.ts",
+        "src/server/liveRuns.test.ts",
+        "src/server/projectWatcher.ts",
+        "src/server/projectWatcher.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm test src/engine/implementation/waveGate.test.ts src/engine/implementation/subtaskRunner.test.ts src/engine/implementation/subtaskRunner.resume.test.ts src/engine/implementation/landing.test.ts src/engine/implementation/landing.recovery.test.ts",
+        "pnpm test src/engine/implementation/activity.test.ts src/engine/implementation/scheduler.test.ts src/engine/implementation/service.test.ts src/engine/implementation/scenarios.e2e.test.ts src/engine/implementation/recovery.e2e.test.ts src/server/liveRuns.test.ts src/server/projectWatcher.test.ts",
+        "pnpm test:browser"
+      ],
+      "specMarkdown": "# T06: Gate, runner, landing and activity\n\nThis is work package **E**. Read `Defects found while planning`, `Covered waves: one source for diff, authors and ownership`, `Final checks and their own gate hash`, `Separate baseline for final checks`, `Reusing passed checks`, `Early stop for repeated failures`, `Landing without an empty commit`, `Live activity and silence` and `Keeping the machine awake`.\n\nNo clean-up behavior yet. T08 adds it on top. T07 runs in parallel and owns the CLI, `configLoader.ts`, `app.ts` and `implementationRoutes.ts`, so do not edit those.\n\n## Wave gate (`waveGate.ts`)\n- Use `coveredWaves` for the diff base, the authors, the subtask specs shown to the reviewer and the owned paths of a wave fix. `createFixItem`, `collectAuthors` and `findWaveStart` work on the covered waves. Use `shouldReviewWave` for the passes.\n- **Authors:** all agents that wrote any part of a landed build chain in these waves, including fallbacks, earlier repairs and wave fixes. An agent whose build changed nothing counts only if it submitted findings-ledger entries.\n- **Last wave:** run `checks` and `finalChecks` with the final hash and write the gate record with it. Pass the result of `findReusableCheck` as `reuse`, and pass `changedPaths` (the whole build diff when `finalChecks` is set, otherwise the changes since the wave start).\n- Before starting a repair of the final gate, compare with the accepted final baseline using the helper from T02. When all failures are known, pause with `checks-failed` and the plan's message, without a repair.\n\n## Early stop\n- Pass the per-command fingerprints of the red round into `fix.fingerprints`, which initialises `lastFingerprint` in the runner. Compare per command: a failure is repeated when all commands that failed before fail again with the same fingerprint. Failures without per-command fingerprints keep today's comparison.\n- Keep a second comparison in `runWaveGate` for fixes that landed.\n- Test with the shape of wave 5 of task 08: red gate, one fix with the same failure, pause after **one** fix.\n\n## Subtask runner\nPass the subtask's own diff as `changedPaths`. Checks inside a wave fix keep the normal gate hash.\n\n## Landing (`landing.ts`)\nOnly integration fixes may land without a commit, as described in the plan (`noOp: true`, `commitSha = parentSha = tip`, `patchId: null`). `findLandedBuild` looks in the landing records by scope and build first and checks ancestry. `recoverLandings` matches commit, scope **and** build. A normal no-op fix keeps today's rule in `runRound` that the pass has to run again after a fix without code changes.\n\n## Reviews (`codeReview.ts`)\nPass all authors to `selectPassReviewers` through the parameter from T05, so that the message of item 8 appears. The prompt gets the specs of all covered waves.\n\n## Activity (`activity.ts`)\n- `ActivityReporter` with one in-memory map per run. Write complete snapshots atomically, only on phase changes, and remove the file at the end of the run. The phases and the file format are in the plan.\n- Wire it through the runner, builder, reviewer, checks, hooks, setup and lander. No engine decision may read it.\n- The overlay runs only where state is read for the CLI or UI: `getTaskStatus` and `getImplementation` in `workflows.ts`. It ignores a file without a live `implement` lease of the same ID, turns `ready` into `in-progress`, fills `activity` including `lastActivityAt` from the modification time of `.smartflows/logs/<agentRunId>.jsonl`, and sets `workDir`. `writeSummary` keeps rendering the pure state.\n- `LiveRuns` fills `lastActivityAt`. `projectWatcher.ts` adds exactly `.smartflows/implement-activity.json` to its allowlist.\n\n## Keep awake\nWrap the schedule with `keepAwake.ts` for every backend. Its warning goes into the run's warnings. Engine tests inject a launcher and never start a real program.\n\n## Acceptance criteria\n- The rows **Covered waves** (except the preview), **Final checks**, **Reuse** on the last wave, **Early stop**, **Landing** and **Activity** of `Automated tests` are covered here.\n- With `reviewWaves: 'final'`, the wave 0 builder is never the final reviewer, and a fix can change a file of a skipped wave.\n- `04-implementation.md` has the same bytes with and without an activity file, and agent output causes no task reload.\n- Lock order stays: landing lock first, then `task.lock`."
+    },
+    {
+      "id": "T07",
+      "slug": "preview-and-cli",
+      "title": "Preview fields, start text, status output, `open` command and doctor warning",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T04",
+        "T05"
+      ],
+      "ownedPaths": [
+        "src/engine/configLoader.ts",
+        "src/engine/configLoader.implementation.test.ts",
+        "src/engine/previewBatchCost.test.ts",
+        "src/cli/implementCommands.ts",
+        "src/cli/implementCommands.test.ts",
+        "src/cli/bin.ts",
+        "src/cli/serverClient.ts",
+        "src/cli/serverClient.test.ts",
+        "src/cli/detach.ts",
+        "src/cli/detach.test.ts",
+        "src/server/implementationRoutes.ts",
+        "src/server/implementationRoutes.test.ts",
+        "src/server/app.ts",
+        "src/server/server.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm test src/engine/configLoader.implementation.test.ts src/engine/previewBatchCost.test.ts src/cli src/server/implementationRoutes.test.ts src/server/server.test.ts",
+        "pnpm test:browser"
+      ],
+      "specMarkdown": "# T07: Preview and CLI\n\nThis is work package **F**. Read `HTTP and preview`, `Start dialog and consent`, `Opening the result`, `Reliable detach and wait`, `Detecting an outdated server` and the last paragraph of `Live activity and silence`.\n\nT06 runs in parallel and owns the engine files, including `workflows.ts` and `service.ts`. Use existing public engine methods only, and treat all new state fields as optional.\n\n## Preview (`configLoader.ts`, `implementationRoutes.ts`, `app.ts`)\n- Add the optional fields of `BatchCostPreview` from the plan. `cleanupFindingCount` and the `cleanup` option are filled in T08; the browser copy of the type belongs to T09.\n- `builders`: agent, model, effort and `source` for every scope that this run builds, with `fallbackFor` when a fallback is used.\n- `longestChain` from `waves.ts`, `place` (backend, branch, folder of the copies), and `checkDuration` from the newest matching baseline records, with `finalChecksMs` from the final one. Without records the field is missing. Never estimate the total build time.\n- `previewImplement` uses `shouldReviewWave` and `coveredWaves` for passes and authors, and the shared selection code in `reviewerAssignment.ts` instead of its own copy. Counts for `every` stay the same, so existing assertions stay.\n- `previewBatchCost` stays pure. Its callers in the CLI and in `loadImplementationPreview` load records and paths.\n\n## Start text (`implementCommands.ts`)\nPrint place, run counts, builders with their source, longest chain and measured check time **before** the consent text. Without a terminal, both are printed together, also when the command then pauses with `local-consent`. `--yes` still never gives the consent.\n\n## Status and split output\n- `describeImplementation` shows for active scopes the phase, agent and elapsed time, and the time since the last output. After 5 minutes of silence it warns that the agent may be thinking or the machine may have slept. It also shows the active builder, the branch, the folder of the copies, flaky checks as warnings, and `lastVerifiedCommitSha` when the task is not ready.\n- `smartflows split` prints the longest chain and the `manualWork` list. The list also appears with the merge message. All of it is untrusted text, so use `plain`/`indent`.\n\n## `open`\nRegister `smartflows open <slug> [--subtask T03] [--path <dir>] [--remove]` on top of `openResult.ts`. For GitHub tasks print the existing worktree. Print the setup command, the failed checks and the warning that model-written code will run on this machine. Pause messages and the merge message mention the command.\n\n## Detach and probe\n- `startDetached` uses the shared helper and keeps waiting for the new run record.\n- `delegateLongAction` uses `probeLocalServer`, with the refusal message for a mismatch. Then remove `isLocalServerOnline`.\n- An interrupt during a delegated run still works when it asks the server to stop.\n\n## Doctor\n`smartflows doctor` warns when a running server has another or no `buildId`. It stays a warning and does not change `overallHealthy`.\n\n## Acceptance criteria\n- The preview part of **Covered waves**, the `delegateLongAction` part of **Server build** and the `implement` part of **Detach and wait** in `Automated tests` are covered, plus CLI tests for `open`, including that `implement --resume` still works afterwards.\n- CLI and API return the same preview for the same task."
+    },
+    {
+      "id": "T08",
+      "slug": "findings-and-cleanup",
+      "title": "Open findings list and optional, reviewed clean-up",
+      "wave": 3,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T02",
+        "T03",
+        "T06",
+        "T07"
+      ],
+      "ownedPaths": [
+        "src/engine/implementation/codeReview.ts",
+        "src/engine/implementation/codeReview.test.ts",
+        "src/engine/implementation/codeReview.rounds.test.ts",
+        "src/engine/implementation/codeReview.findingsLedger.test.ts",
+        "src/engine/implementation/reviewerAssignment.ts",
+        "src/engine/implementation/reviewerAssignment.test.ts",
+        "src/engine/findingsLedgerVerifier.ts",
+        "src/engine/findingsLedgerVerifier.code.test.ts",
+        "src/engine/implementation/diffAudit.ts",
+        "src/engine/implementation/diffAudit.test.ts",
+        "src/engine/implementation/candidates.ts",
+        "src/engine/implementation/builder.ts",
+        "src/engine/implementation/builder.test.ts",
+        "src/engine/implementation/state.ts",
+        "src/engine/implementation/state.test.ts",
+        "src/engine/implementation/service.ts",
+        "src/engine/implementation/service.test.ts",
+        "src/engine/implementation/preflight.ts",
+        "src/engine/implementation/preflight.test.ts",
+        "src/engine/implementation/waveGate.ts",
+        "src/engine/implementation/waveGate.test.ts",
+        "src/engine/implementation/subtaskRunner.ts",
+        "src/engine/implementation/subtaskRunner.test.ts",
+        "src/engine/implementation/subtaskRunner.resume.test.ts",
+        "src/engine/implementation/scheduler.ts",
+        "src/engine/implementation/scheduler.test.ts",
+        "src/engine/implementation/landing.recovery.test.ts",
+        "src/engine/implementation/recovery.e2e.test.ts",
+        "src/engine/implementation/cleanup.e2e.test.ts",
+        "src/engine/implementation/prompts.ts",
+        "src/engine/implementation/prompts.test.ts",
+        "src/engine/implementation/render.ts",
+        "src/engine/implementation/testing/**",
+        "src/engine/configLoader.ts",
+        "src/engine/configLoader.implementation.test.ts",
+        "src/cli/implementCommands.ts",
+        "src/cli/implementCommands.test.ts",
+        "src/server/implementationRoutes.ts",
+        "src/server/implementationRoutes.test.ts",
+        "src/server/app.ts"
+      ],
+      "verifyCommands": [
+        "pnpm test src/engine/implementation/cleanup.e2e.test.ts src/engine/implementation/codeReview.findingsLedger.test.ts src/engine/implementation/codeReview.rounds.test.ts src/engine/implementation/subtaskRunner.resume.test.ts src/engine/implementation/waveGate.test.ts src/engine/implementation/state.test.ts",
+        "pnpm test src/engine/implementation/scheduler.test.ts src/engine/implementation/service.test.ts src/engine/implementation/landing.recovery.test.ts src/engine/implementation/recovery.e2e.test.ts src/engine/findingsLedgerVerifier.code.test.ts src/engine/implementation/diffAudit.test.ts",
+        "pnpm test src/engine/configLoader.implementation.test.ts src/cli/implementCommands.test.ts src/server/implementationRoutes.test.ts",
+        "pnpm test:browser"
+      ],
+      "specMarkdown": "# T08: Findings list and clean-up\n\nThis is work package **G**. Read `Open findings and optional clean-up` completely, with its gap table, flow and failure rules, plus `Landing and clean-up` and `Reviews and human decisions`. The plan's tables are the specification. The notes below add where the changes go and which traps to avoid.\n\nThis stays one subtask, because listing, ownership, cut-off, recovery and next commands only make sense and can only be tested together.\n\n## List\n`listMinorFindings(records)` next to `listOpenCodeFindings` in `codeReview.ts`. `MODERATE` and `MINOR` findings since the last fresh start of their scope without an answering ledger entry. **Answers count only if their build landed.** Fill `minorFindings` in `state.ts`, with `maybeFixed` when the reviewed tree differs from the landed one. Show the list and `manualWork` in the CLI with `READY_TO_MERGE` and in `04-implementation.md`, which must stay byte-deterministic.\n\n## Starting\n- `--cleanup` in the CLI, `cleanup` in `ImplementBodySchema` and `PreviewRequestSchema` (both stay strict), and `selection.cleanup` in the run record.\n- `implementTask`, `prepareImplement` and `refuseEarly` return early for a ready task today. Each needs a branch for clean-ups and the refusals listed under `HTTP and preview`.\n- The preview counts the clean-up builder and **all** integration passes, and sets `cleanupFindingCount`. Preflight includes the clean-up builder as an author.\n- `--cleanup` with `--yes` or `--detach` never records a consent or an acceptance.\n\n## Running in `W<last>`\n- `cleanupFindingIds` on the build record survives repairs and hook and lockfile builds (`adoptTree` spreads the previous build), and refills the open findings each round.\n- The clean-up owns the paths of all subtasks. Once one has landed, later fixes of the last wave do too.\n- `checkLedger` runs whenever the IDs are set, although `W<last>` may have no blocking findings. The verifier accepts and requires exactly these findings of other scopes.\n- `prepareRound` and `judge` look up severity, evidence and location across all scopes. The integration prompt lists every answered finding and asks the reviewer to verify each answer, or to reopen it.\n- A run resumes only builds of its own kind.\n- The clean-up prompt does not offer `escalation` or `plan_invalidated`. If one is returned anyway, stop before landing with `review-blocked`, show the evidence, and write **no** `EscalationRecord`.\n\n## Cut-off\nWhen a build with `cleanupFindingIds` has landed, also as a no-op, the `W<last>` gate and all `W<last>` integration reviews from before that landing stop counting. Compute this from the landing record in one helper and use it in `state.ts` (gate and `evaluatePasses`), `waveGate.ts` and the standing rejections in reviewer assignment. Check results are not affected.\n\n## Protected paths\nAccept `ack-protected-paths --subtask W<N>`. Ignore acceptances of `W<N>` that are older than its latest landing, in `candidates.ts` and in the state. This rule is only for wave scopes; subtasks behave as today.\n\n## Stopping before landing\n- The task stays `READY_TO_MERGE`, `pause` stays `null`, and `cleanup` is derived from the newest clean-up run without a landing, including interrupted ones.\n- `scheduler.ts` needs its own branch: outcome `paused` with the reasons, and no milestone.\n- Exit code `0`. `nextCommand` prints `implement <slug> --cleanup`, after `ack-protected-paths ... --subtask W<N>` when paths are open. A normal wave fix prints `--resume` as the second command.\n- If checks fail on the unchanged tip tree itself, the final gate is stale as today.\n\n## Acceptance criteria\n- The rows **Clean-up answers**, **Clean-up pauses** and **Crash points** of `Automated tests`, and the route schemas part of **Contracts**, are covered, mostly in the new `cleanup.e2e.test.ts`.\n- A no-op clean-up that rejects every finding still runs all integration passes, without running checks again.\n- Records without `cleanupFindingIds` evaluate exactly as before.\n- GitHub behavior does not change except for the missing milestone."
+    },
+    {
+      "id": "T09",
+      "slug": "web-ui",
+      "title": "Web UI: settings, start dialog, live activity, findings and clean-up",
+      "wave": 4,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T06",
+        "T07",
+        "T08"
+      ],
+      "ownedPaths": [
+        "web/**"
+      ],
+      "verifyCommands": [
+        "pnpm test web/src",
+        "pnpm test:browser"
+      ],
+      "specMarkdown": "# T09: Web UI\n\nThis is work package **H**. Read `Start dialog and consent`, `Live activity and silence`, `Open findings and optional clean-up`, `HTTP and preview` and `Wire types`. The server and engine already deliver all data. Do not change `src/`.\n\n## Deliverables\n- **Types:** extend `BatchCostPreviewDto` in `web/src/api.ts` with the new preview fields and the `cleanup` parameter, matching `BatchCostPreview`.\n- **Settings:** an editor for `implementation.finalChecks` in `ImplementationTab.tsx`, next to `checks`, and in the workflow override as far as `checks` is offered there. The help text says that these commands run only on the integrated result and must not depend on files created by `checks`. Label `multi-and-final` in `WorkflowsTab.tsx`.\n- **Start dialog (`ImplementSheet.tsx`):** show place, branch, folder of the copies, run counts, builders with model, effort and source, longest chain and the measured check time (labelled as check time, not as a build estimate) **before** the consent text. \"As configured\" names the agent. Changing the builder still needs a new confirmation.\n- **Workbench and Wave Board:** phase, agent and elapsed time of active subtasks and waves, the active builder, flaky checks as warnings, and a line that says where the work happens and that the checkout does not change. A subtask with activity does not read \"ready\".\n- **Silence:** warn after 5 minutes without output that the agent may be thinking or the machine may have slept. Before showing the warning, `sync.ts` reloads once, so that stale data causes no false warning. Never stop anything.\n- **Findings and manual work:** with `READY_TO_MERGE`, list `minorFindings` (with \"may already be fixed\") and `manualWork`. Show `manualWork` after the split as well. All of it is untrusted text and is rendered as text only.\n- **Clean-up:** a button that opens the start dialog for a clean-up with its run counts and consent. It is offered only when the task is ready and the list is not empty. A stopped clean-up (`cleanup` in the state) shows as a warning next to the ready state, with reason, evidence and, for open protected paths, the acknowledge sheet for `W<N>`.\n- Show `lastVerifiedCommitSha` when a landed clean-up left the task paused.\n\n## Rules\n- Only `web/src/state/sync.ts` decides on refetches, and SSE events carry no page state. Start buttons go through the guard in `web/src/state/actions.ts`.\n- `web/src/guards.test.ts` limits imports, storage and rendering. `src/schemas/waves.ts` and `wireTypes.ts` may be used, engine modules may not.\n- Elapsed times update in the page and cause no request.\n- Existing hand-written state fixtures lack the new fields, so treat all of them as optional.\n\n## Acceptance criteria\n- Model tests for the new presentation logic (activity labels, silence threshold, builder source, clean-up availability) and for the single reload before the warning.\n- Browser tests for the start dialog content, the clean-up button and its warning state, and that agent output causes no task reload.\n- `pnpm typecheck` covers web, web tests and e2e."
+    },
+    {
+      "id": "T10",
+      "slug": "documentation",
+      "title": "Guides and README for the new local build behavior",
+      "wave": 4,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01",
+        "T04",
+        "T05",
+        "T06",
+        "T07",
+        "T08"
+      ],
+      "ownedPaths": [
+        "docs/dev-guide/architecture.md",
+        "docs/dev-guide/implementation-factory.md",
+        "docs/dev-guide/quickstart.md",
+        "docs/dev-guide/sandboxing.md",
+        "docs/dev-guide/FindingsLedgerVerifier.md",
+        "docs/dev-guide/github-automation.md",
+        "README.md"
+      ],
+      "verifyCommands": [
+        "grep -q finalChecks docs/dev-guide/implementation-factory.md",
+        "grep -q multi-and-final docs/dev-guide/implementation-factory.md",
+        "grep -q -e '--cleanup' docs/dev-guide/implementation-factory.md",
+        "grep -q 'smartflows open' docs/dev-guide/quickstart.md",
+        "grep -qi 'global store' docs/dev-guide/sandboxing.md"
+      ],
+      "specMarkdown": "# T10: Documentation\n\nThis is work package **I**. Read `Reviewer message and documentation`, and take the behavior from the landed code. Where code and plan differ, describe the code and mention the difference in your build result.\n\n## Deliverables\n- **`implementation-factory.md`:** correct the statement near line 30 (item 22): a different family is the default, a reviewer named in the config may share the family, and an author never reviews its own work. Describe `finalChecks` with its own baseline and hash, `multi-and-final` and covered waves, reuse of passed checks, the flaky repeat, the early stop, landing without a commit, activity and silence, the findings list, and the clean-up with its review, pauses and next commands.\n- State that `finalChecks` must not depend on files that `checks` created, because they may run in another copy.\n- **`architecture.md`:** the activity file and why no decision reads it, the overlay in the read path, `buildId` and the server probe, the `open` folder and its index, and `pid` in the run history.\n- **`quickstart.md` and `README.md`:** `smartflows open`, `implement --cleanup`, the start text, `split` with manual work and longest chain, and `--detach`. Planning commands now ask for the batch confirmation before they detach, which is a visible change.\n- **`sandboxing.md`:** local builds share pnpm's global store with other projects (item 6). Keeping the machine awake on macOS and Linux, that closing the lid can still put a laptop to sleep, and that the Linux part is untested until someone tries it there.\n- **`FindingsLedgerVerifier.md`:** answers to findings of other scopes in a clean-up. **`github-automation.md`:** a clean-up that stops before landing sends no milestone. Change these two only where their text is no longer right.\n\n## Not here\n`.agents/skills/smartflows/SKILL.md` cannot be built locally. Do **not** edit it. List in your build result which passages a human has to update by hand: new commands and options (`open`, `--cleanup`), `finalChecks`, `multi-and-final`, `manualWork`, the refusal by an outdated server, and the detach confirmation.\n\n## Acceptance criteria\n- Use the terms of `AGENTS.md`: *proposal*, *findings ledger*, *subtask*.\n- Every command and option shown exists in the CLI. Check them against `src/cli/`.\n- Nothing promises an estimate of the build time, an automatic clean-up or an automatic merge."
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T21:41:56.119Z",
+  "id": "build-01",
+  "scopeId": "W1",
+  "runId": "run-03",
+  "cause": "integration-fix",
+  "passId": "integration-review",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "38bf5f4cd2286a0882ffe32969e0c812214321c8",
+  "baseTreeSha": "bc139d84b4f3ae08fedecff7d1ffa56e9be2011f",
+  "startTreeSha": "bc139d84b4f3ae08fedecff7d1ffa56e9be2011f",
+  "treeSha": "fa3cf1bccf4209a59c52e6ebfbace4d636dd6055",
+  "codeTreeSha": "ad3e485986ff4c060a6053f169000e421535bfeb",
+  "checkpointRef": "refs/smartflows/10-local-build-followups/W1/build-01",
+  "subtaskSpecSha256": null,
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/engine/implementation/checks.test.ts",
+      "src/engine/implementation/checks.ts",
+      "src/engine/implementation/reviewerAssignment.test.ts",
+      "src/engine/implementation/reviewerAssignment.ts",
+      "src/engine/implementation/state.test.ts",
+      "src/engine/implementation/state.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Fixed the three wave 1 integration problems, the MAJOR finding and the two smaller ones from the review.\n\n1. `assignReviewers` now passes `authorAgentIds` separately from `avoidAgentIds`, so a listed author that is not the primary one gets the \"wrote this work\" message. The set of excluded agents is unchanged.\n2. `activeBuilder` now uses the run's `selection.subtaskId` first, then the next unlanded subtask of the open wave. With none left, during a wave fix or clean-up, it uses the wave's builder, then the default builder. An explicit `selection.builder` still wins.\n3. `repeatFlaky` no longer repeats when any failed command names no test file in the tree.\n\nThe implementation, CLI, server, engine, pairing and build ID tests pass (733 tests), as do `pnpm typecheck`, `pnpm build:node` and `pnpm test:browser` (46 tests).",
+    "testsAdded": [
+      "src/engine/implementation/reviewerAssignment.test.ts",
+      "src/engine/implementation/state.test.ts",
+      "src/engine/implementation/checks.test.ts"
+    ],
+    "findingsLedgerEntries": [
+      {
+        "findingId": "W1-integration-review-review-01-F01",
+        "sourceId": "review-01",
+        "kind": "integration_finding",
+        "title": "assignReviewers passes multi-author IDs via avoidAgentIds instead of authorAgentIds",
+        "resolution": "fixed",
+        "summaryOfChange": "assignReviewers passes authorAgentIds: authors and avoidAgentIds: avoid to selectPassReviewers. Added a test for a listed non-primary author with no callable fallback.",
+        "citedFile": "src/engine/implementation/reviewerAssignment.ts",
+        "citedTest": "src/engine/implementation/reviewerAssignment.test.ts"
+      }
+    ]
+  },
+  "unsandboxed": true
+}

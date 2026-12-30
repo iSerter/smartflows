@@ -2,7 +2,7 @@
   "version": 1,
   "slug": "08-named-workflows",
   "createdAt": "2026-12-27T13:54:00.268Z",
-  "updatedAt": "2026-12-29T05:50:16.481Z",
+  "updatedAt": "2026-12-29T06:18:57.293Z",
   "preset": "plan-standard",
   "brief": {
     "path": "00-task-brief.md",
@@ -182,5 +182,10 @@
   "implementation": {
     "indexPath": "data/04-implementation/index.json",
     "sha256": "51d2f75e3cb48e40d5809860018c02e5dee57bc01f3b412610b5624bf1ec6507"
+  },
+  "resolution": {
+    "status": "COMPLETED",
+    "resolvedBy": "human:iserter",
+    "resolvedAt": "2026-12-29T06:18:57.293Z"
   }
 }

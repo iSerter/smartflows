@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T21:05:56.718Z",
+  "id": "build-01",
+  "scopeId": "T05",
+  "runId": "run-03",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "9038a985e1beea2682d16d1f49cc9bbca73baf3c",
+  "baseTreeSha": "2ed89807c0af7f9fb3b7a3b9ee786d4dcd3d2943",
+  "startTreeSha": "2ed89807c0af7f9fb3b7a3b9ee786d4dcd3d2943",
+  "treeSha": "ef1173f2cf84dc05bd41cab7fe8dd671b08b7c96",
+  "codeTreeSha": "7f23ed728058412bcff07fb6c200588eb1dd0c92",
+  "checkpointRef": "refs/smartflows/10-local-build-followups/T05/build-01",
+  "subtaskSpecSha256": "0d7940bef16bb84cf2e9c314f49dae84eb535a59d7fe603381db6de823f5f4d1",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/engine/implementation/gitPlumbing.test.ts",
+      "src/engine/implementation/gitPlumbing.ts",
+      "src/engine/implementation/keepAwake.test.ts",
+      "src/engine/implementation/keepAwake.ts",
+      "src/engine/implementation/openResult.test.ts",
+      "src/engine/implementation/openResult.ts",
+      "src/engine/pairing.implementation.test.ts",
+      "src/engine/pairing.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Added the engine modules for T05. All owned-path tests pass, `pnpm typecheck` passes, and the full suite passed (1796/1796). I did not run `test:browser`, since nothing in `web/` or `src/server/` changed. The real `caffeinate` and `systemd-inhibit` were never started, so both commands are untested against the real programs.\n\n**`openResult.ts`**\n- `openBranchResult`, `openSubtaskResult` and `removeOpenedResult` take plain parameters and return the path, kind, setup command and failed checks. Refusals throw `OpenRefusedError`.\n- A finished branch opens as a detached worktree. It moves to a new tip only when clean, and a commit or branch made inside it counts as a change.\n- A paused subtask opens as a standalone repository with the build's edits uncommitted. An unchanged copy of an older build is replaced.\n- Folders are listed in `<home>/open/<repoId>/+index.json`; a `+` cannot occur in a slug. Subtask copies go to `<slug>+<scopeId>`.\n\n**`gitPlumbing.ts`**\n- Added the hardened worktree and standalone-copy methods. Worktrees are added with `--no-checkout` and filled through the hardened path, because `git worktree add` would otherwise pick up the private index.\n- Nested folders that git does not look into (gitlinks) must be empty, or the worktree or copy counts as changed.\n\n**`keepAwake.ts`**\n- `withKeepAwake(run, { onWarning, launch, platform })` uses the plan's commands without a shell, releases the inhibitor when the run ends, and warns at most once.\n\n**`pairing.ts`**\n- Added `authorAgentIds` to `selectPassReviewers` and `resolveCallableAgentId`. An excluded author now gets the \"wrote this work\" message, and other exclusions keep the old one. I updated the one old assertion.\n\n**For T07 and other users**\n- For a GitHub task with no target path, `openBranchResult` returns the existing task worktree (kind `task-worktree`).\n- Removing without a path targets only the default folder, so a folder opened with `--path` needs the same `--path` to be removed.\n- Ignored files, such as `node_modules`, do not count as changes and are deleted on removal.",
+    "testsAdded": [
+      "src/engine/implementation/openResult.test.ts",
+      "src/engine/implementation/keepAwake.test.ts",
+      "src/engine/implementation/gitPlumbing.test.ts",
+      "src/engine/pairing.implementation.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

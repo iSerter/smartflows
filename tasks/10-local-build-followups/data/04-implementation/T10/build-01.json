@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-30T01:19:23.070Z",
+  "id": "build-01",
+  "scopeId": "T10",
+  "runId": "run-03",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "23215a67eb9f66eed2ed4f14cadf861c0d2955b3",
+  "baseTreeSha": "721c52d801bf7fae7fc483cdbb75a9d27bdde873",
+  "startTreeSha": "721c52d801bf7fae7fc483cdbb75a9d27bdde873",
+  "treeSha": "04d46f9164768ffdea665fc8b64359779e3b4e48",
+  "codeTreeSha": "0b38bf585bdc19702734e8641adf7d8bb2f9092c",
+  "checkpointRef": "refs/smartflows/10-local-build-followups/T10/build-01",
+  "subtaskSpecSha256": "3e13e8013f622180e765aa188e73af32e5354ee9ecdfca1d8ec11f5d03ae76a3",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "README.md",
+      "docs/dev-guide/FindingsLedgerVerifier.md",
+      "docs/dev-guide/architecture.md",
+      "docs/dev-guide/github-automation.md",
+      "docs/dev-guide/implementation-factory.md",
+      "docs/dev-guide/quickstart.md",
+      "docs/dev-guide/sandboxing.md"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Updated the six guides and README.md for the new local build behavior, taken from the code in this copy. The five required grep checks passed. I did not run `pnpm typecheck` or `pnpm test`, because only Markdown changed.\n\n**What changed**\n- `implementation-factory.md`: corrected the reviewer-family statement (item 22). Added the start text, `--detach`, waves and `multi-and-final`, `finalChecks` (own baseline and hash, and the note about files created by `checks`), reuse, the flaky repeat, the early stop, landing without a commit, activity and silence, open findings and clean-up, and `open`.\n- `architecture.md`: activity file and overlay, `buildId` and server probe, detach and `pid`, the `open` folder and index.\n- `quickstart.md` and `README.md`: `open`, `--cleanup`, the start text, `split` output, `--detach` and the new batch confirmation before detaching.\n- `sandboxing.md`: the shared pnpm global store and keeping the machine awake.\n- `FindingsLedgerVerifier.md` and `github-automation.md`: small additions for clean-ups.\n\n**Where code and plan differ, or something is missing**\n- The web UI work (package H) is not in this copy, apart from config model support for `finalChecks`. I described no clean-up button, start dialog, silence warning or `finalChecks` editor. The existing sentences saying the Settings page edits all `implementation` keys and the Wave Board offers the build actions remain. Check them after H lands.\n- In a clean-up, the clean-up builder runs before the baselines, not after them as \"before any builder starts\" suggests. The guide therefore says \"before any subtask builder starts\".\n- A clean-up must run where the last build ran (local or sandbox), and the printed command adds `--sandbox`. The plan does not mention this; the guide does.\n- A clean-up that pauses before landing exits `0`, but a cancelled one exits `42`. The guide says both.\n\n**`.agents/skills/smartflows/SKILL.md` needs these edits by hand (not edited)**\n- Core Guardrail 2: planning commands with `--detach` now ask for the batch confirmation first, so a large batch needs `--yes` after the human agrees. An outdated server refuses start and change actions: restart it or use `--direct`.\n- Core Guardrail 4: the start text now shows builders, longest chain and measured check time.\n- \"Standard Workflow Commands\": the `--detach` examples, and `split` now showing `manualWork` and the longest chain.\n- \"Workflows\": `finalChecks` is a repository fact like `checks`.\n- \"Implementation\", opening paragraph: the \"two different families\" statement is outdated (item 22). Add `finalChecks` and `multi-and-final`.\n- \"Implementation\", command block: add `smartflows open <slug> [--subtask T03] [--path <dir>] [--remove]` and `smartflows implement <slug> --cleanup`. Ask the human before either a clean-up or running code from an opened folder. Note `ack-protected-paths --subtask W<N>`.\n- The paragraph after that block: open findings, `manualWork` and `open` in the ready message.\n- Exit code table: a clean-up stopped before landing exits `0`.",
+    "testsAdded": [],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

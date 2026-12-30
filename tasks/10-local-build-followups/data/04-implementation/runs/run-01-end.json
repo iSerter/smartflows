@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T09:06:29.177Z",
+  "id": "run-01-end",
+  "runId": "run-01",
+  "outcome": "escalated",
+  "reasons": [],
+  "tipSha": "6d7f47a8d990eedd5886b15895789cb52b2171b6"
+}

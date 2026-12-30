@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-29T11:44:57.220Z",
+  "id": "run-02-end",
+  "runId": "run-02",
+  "outcome": "paused",
+  "reasons": [
+    {
+      "reason": "wave-complete",
+      "scopeId": "W0",
+      "message": "Wave 0 is complete.",
+      "evidencePaths": []
+    }
+  ],
+  "tipSha": "ac1504f480f688efea44c6ac92249b451691e585"
+}
