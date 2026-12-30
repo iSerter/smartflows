@@ -1016,6 +1016,21 @@ export function ImplementationTab({
         />
       </SlotSection>
 
+      <SlotSection
+        title="Final checks"
+        description="These commands run only on the integrated result. They must not depend on files created by the check commands above."
+        {...slotProps('finalChecks')}
+      >
+        <ListField
+          label="Final check commands"
+          itemName="final check"
+          placeholder="pnpm test:e2e"
+          values={draft.finalChecks}
+          error={issue('finalChecks')}
+          onChange={(v) => setSlot('finalChecks', v)}
+        />
+      </SlotSection>
+
       {scope === 'project' && (
         <>
           <SlotSection

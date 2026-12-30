@@ -10,6 +10,7 @@ import {
 import { findSubtaskSpecKey } from '../../model/docCatalog'
 import { PAUSE_REASON_PRESENTATION } from '../../model/taskPresentation'
 import { Button, CopyButton, EmptyState, StatusPill } from '../../ui'
+import { ActivityLine, FlakyWarnings } from './ActivityLine'
 import { SubtaskSizingNotice } from './SubtaskSizingNotice'
 import { GateChips, WaveSubtaskCard } from './WaveSubtaskCard'
 
@@ -207,6 +208,8 @@ export function SubtaskDagView({
                 </Button>
               )}
             </div>
+            {wave.activity && <ActivityLine activity={wave.activity} />}
+            <FlakyWarnings flaky={wave.flakyChecks} />
             {(wave.status.id === 'gate-pending' || wave.status.id === 'passed') && (
               <GateChips checks={wave.checks} passes={wave.passes} />
             )}

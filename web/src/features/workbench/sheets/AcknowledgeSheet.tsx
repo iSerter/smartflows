@@ -64,9 +64,12 @@ export function AcknowledgeSheet({
                   </li>
                 ))}
               </ul>
-              <Button variant="secondary" size="xs" onClick={() => onViewDiff(request.subtaskId)}>
-                View the changes
-              </Button>
+              {/* Only subtasks have a diff view. `W<N>` is a fix of a whole wave. */}
+              {!/^W\d+$/.test(request.subtaskId) && (
+                <Button variant="secondary" size="xs" onClick={() => onViewDiff(request.subtaskId)}>
+                  View the changes
+                </Button>
+              )}
             </>
           ) : (
             <>

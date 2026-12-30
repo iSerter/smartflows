@@ -180,3 +180,27 @@ it('only marks its data in a hidden tab, until it is shown or the user acts', as
   sync.resync()
   expect(tasks.requests).toBe(3)
 })
+
+describe('a silent agent', () => {
+  it('loads the task once for each silence, and waits for the answer', async () => {
+    const task = show(queryKeys.task('p1', 'a'))
+    await task.answer('old')
+
+    let done = 0
+    void sync.checkSilence('p1', 'a', 'T01 run-1').then(() => done++)
+    void sync.checkSilence('p1', 'a', 'T01 run-1').then(() => done++)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(task.requests).toBe(2)
+    expect(done).toBe(0)
+
+    await task.answer('new')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(done).toBe(2)
+    await sync.checkSilence('p1', 'a', 'T01 run-1')
+    expect(task.requests).toBe(2)
+
+    void sync.checkSilence('p1', 'a', 'T01 run-1 later')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(task.requests).toBe(3)
+  })
+})

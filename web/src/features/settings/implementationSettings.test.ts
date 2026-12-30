@@ -69,7 +69,7 @@ describe('ImplementationTab', () => {
   it.each(Object.keys(BUILTIN_PRESETS))('renders preset %s with every slot inherited', (preset) => {
     const html = renderTab({ version: 1, preset })
     expect(html).toContain('Experimental')
-    expect(html.match(new RegExp(`From preset ${preset}`, 'g'))).toHaveLength(9)
+    expect(html.match(new RegExp(`From preset ${preset}`, 'g'))).toHaveLength(10)
     expect(html).not.toContain('>Override<')
     expect(html).not.toMatch(/gemini cli|api key/i)
   })
@@ -79,6 +79,18 @@ describe('ImplementationTab', () => {
     expect(html.match(/>Override</g)).toHaveLength(1)
     expect(html).toContain('aria-label="Reset Checks to preset"')
     expect(html).toContain('aria-label="Remove check make"')
+  })
+
+  it('edits the final checks and says where they run', () => {
+    const html = renderTab({
+      version: 1,
+      preset: 'full-factory',
+      implementation: { finalChecks: ['pnpm e2e'] }
+    })
+    expect(html).toContain('only on the integrated result')
+    expect(html).toContain('must not depend on files created by')
+    expect(html).toContain('aria-label="Remove final check pnpm e2e"')
+    expect(html).toContain('aria-label="Reset Final checks to preset"')
   })
 
   it('offers and selects the third reviewWaves option', () => {

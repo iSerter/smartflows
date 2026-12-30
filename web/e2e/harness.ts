@@ -71,6 +71,8 @@ export interface HeldRun {
   settled: boolean
   release(step?: FakeStep): void
   fail(message: string): void
+  /** Writes output, as a working agent does. */
+  say(text: string): void
 }
 
 /** Fakes for every provider. Each run waits until the test releases it. */
@@ -90,6 +92,7 @@ export class HeldAgents {
         kind,
         prompt: req.prompt,
         settled: false,
+        say: (text) => req.onEvent({ kind: 'thinking', text }),
         release: (answer) => settle(answer ?? { output: DEFAULT_OUTPUT[kind] }),
         fail: (message) =>
           settle({ error: { code: 'subprocess-crashed', message }, exitCode: 1 } as FakeStep)
