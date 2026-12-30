@@ -149,6 +149,8 @@ You can edit `tasks/01-realtime-sync/02-master-plan.md` directly in your IDE at 
 smartflows approve 01-realtime-sync --split
 ```
 
+`split` also prints the **longest dependency chain**, which is the order in which subtasks have to wait for each other. It lists **manual work**, such as changes to `.claude/` or `.agents/`, which a local build cannot make. No subtask owns those files. You make the changes by hand.
+
 This emits:
 - `tasks/01-realtime-sync/data/03-task-graph.json` (validated acyclic DAG with automatic wave serialization of any subtasks with overlapping `ownedPaths`; Wave 0 appears only when several subtasks share a contract)
 - `tasks/01-realtime-sync/subtasks/T01-*.md`, `T02-*.md`, ...
@@ -161,8 +163,13 @@ With `implementation.enabled: true`, SmartFlows can also build the approved subt
 
 ```bash
 smartflows doctor                        # shows whether builders and reviewers are ready
-smartflows implement 01-realtime-sync    # shows the number of agent runs first
+smartflows implement 01-realtime-sync    # shows the start text and asks first
+smartflows open 01-realtime-sync         # the result in a folder you can run
 ```
+
+Before you agree, `implement` shows the place of the build, the run counts, the builders, the longest dependency chain and, if it was measured before, the time of one check run. That is not an estimate of the build time. Add `--detach` to return once the run has started.
+
+When the branch is ready to merge, smaller findings may be listed. `smartflows implement 01-realtime-sync --cleanup` is an optional run that fixes or rejects them, and it is reviewed again. It never starts by itself. `smartflows open` runs no project code, but what you run in that folder runs on your machine.
 
 Read [Implementation Factory](./implementation-factory.md) and [Sandboxing](./sandboxing.md) before your first build.
 
@@ -188,6 +195,7 @@ Open that URL in your browser:
 - The `#token=...` URL fragment is exchanged once at `POST /api/session` for an `HttpOnly; SameSite=Strict` session cookie and immediately stripped from the address bar so tokens never leak in URLs or SSE query strings.
 - **One server manages all your local repos:** Use the **Repository** dropdown or **`+ Register Repo`** in **1. Inbox & Projects** to switch between any number of local projects (`~/.smartflows/projects.json`).
 - Whenever `smartflows serve` is running, terminal `smartflows` CLI commands automatically delegate to the running server so live tool calls and reasoning stream into **2. Live Run View**.
+- **Restart the server after an update or rebuild.** If it is from another build, commands that start or change work are refused: restart it, or use `--direct`. `stop` still works, `cancel` is still sent with a warning, and `status` and `wait` read from disk. `doctor` warns about the mismatch.
 
 ---
 
@@ -204,6 +212,12 @@ smartflows plan 01-realtime-sync --detach
 smartflows wait 01-realtime-sync --until-pause   # exits 42 when paused at Clarify Gate or Workbench
 smartflows status 01-realtime-sync --json
 ```
+
+`--detach` works for `plan`, `propose`, `review`, `master`, `run` and `implement`. It returns once the background run has registered itself, with its log file and the `wait` command. If the run ends first, you get the end of its log and its exit code.
+
+**The batch confirmation comes before detaching.** A planning command that exceeds `safety.confirmBatchAboveRuns` now asks first. Without a terminal it fails, so a host agent passes `--yes` once the human has agreed to the number of runs. `--yes` never answers the consent to build on this machine.
+
+`wait` returns after two idle checks in a row, so the gap between two steps of `run` does not end it.
 
 ---
 
@@ -243,7 +257,7 @@ A name matches `^[a-z0-9][a-z0-9-]{0,39}$` and is not a preset name, `constructo
 | `extends` (required), `description` | `tasksDir`, `server`, `concurrency`, `git`, `safety`, `github` |
 | `agents`, `fallbacks` | `implementation.sandbox` |
 | All five `planning` slots | `implementation.setup`, `implementation.worktreeSetupCmd` |
-| `implementation.enabled`, `builder`, `checks`, `codeReviewPasses`, `integrationReviewPasses` | `implementation.integration.branchPrefix` |
+| `implementation.enabled`, `builder`, `checks`, `finalChecks`, `codeReviewPasses`, `integrationReviewPasses` | `implementation.integration.branchPrefix` |
 | `implementation.integration.reviewWaves` | `implementation.integration.hotFiles` |
 
 Two kinds of errors differ:
@@ -258,7 +272,7 @@ Two kinds of errors differ:
 | Layer (later wins) | Follows the project | Names a workflow |
 |---|---|---|
 | 1. Base preset | `preset`, or the default workflow's `extends` | the named preset, or the workflow's `extends` |
-| 2. Project facts: `agents`, `fallbacks`, `checks`, `worktreeSetupCmd`, `setup`, `builder`, `sandbox`, `branchPrefix`, `hotFiles` | applied | applied |
+| 2. Project facts: `agents`, `fallbacks`, `checks`, `finalChecks`, `worktreeSetupCmd`, `setup`, `builder`, `sandbox`, `branchPrefix`, `hotFiles` | applied | applied |
 | 3. Project process: `planning.*`, `implementation.enabled`, both review pass lists, `reviewWaves` | applied | **ignored** |
 | 4. The workflow's own settings | those of the default workflow, if it is a named one | applied |
 
@@ -341,15 +355,17 @@ A `synthesis` override replaces the whole slot, so include its other fields too.
 | `smartflows workflow <slug> [<name> \| --follow-project] [--yes] [--json]` | Show or change the workflow of a task. A change goes through a running server unless `--direct` is set. |
 | `smartflows plan <slug> [--agents a,b] [--detach]` | Run deterministic inventory $\rightarrow$ Clarify Gate $\rightarrow$ blind proposals $\rightarrow$ cross-reviews. |
 | `smartflows clarify <slug> --answer Q1="..." [--defaults]` | Record answers to `data/00-clarifications.json`. |
-| `smartflows propose <slug> [--agents ...] [--blind] [--notes "..."]` | Request `1..N` additional plan proposals (`--auto-review` optional). |
-| `smartflows review <slug> --target <P01\|master> [--rubric ...]` | Run `1..N` read-only reviews with `builtin:*` or `prompts/*.md` rubric. |
-| `smartflows master <slug> [--notes "..."] [--only-passes]` | Synthesize/revise `02-master-plan.md` + `02-findings-ledger.json` and run `masterReviewPasses[]`. |
+| `smartflows propose <slug> [--agents ...] [--blind] [--notes "..."] [--detach]` | Request `1..N` additional plan proposals (`--auto-review` optional). |
+| `smartflows review <slug> --target <P01\|master> [--rubric ...] [--detach]` | Run `1..N` read-only reviews with `builtin:*` or `prompts/*.md` rubric. |
+| `smartflows master <slug> [--notes "..."] [--only-passes] [--detach]` | Synthesize/revise `02-master-plan.md` + `02-findings-ledger.json` and run `masterReviewPasses[]`. |
 | `smartflows approve <slug> [--split] [--acknowledge-stale-brief]` | Record human `APPROVED` status (supports diff-based IDE edit approval) and optionally split. |
-| `smartflows split <slug>` | Decompose `APPROVED` Master Plan into `data/03-task-graph.json` and `subtasks/TNN-*.md`. |
+| `smartflows split <slug>` | Decompose `APPROVED` Master Plan into `data/03-task-graph.json` and `subtasks/TNN-*.md`. Shows the longest dependency chain and manual work. |
 | `smartflows archive-proposal <slug> <PXX> [--restore]` | Toggle a proposal `inactive` / `active`. |
 | `smartflows resolve-conflict <slug> --strategy <mode>` | Resolve a CAS edit conflict (`keep-human` \| `accept-candidate` \| `merge`). |
 | `smartflows run <slug> [--detach]` | Drive statelessly until the next human gate (exits `42` when paused, `0` when split). Continues into `implement` when implementation is enabled. |
-| `smartflows implement <slug> [--wave n] [--subtask T03] [--resume] [--fresh]` | *Experimental.* Build the approved task graph on this machine or in a sandbox (exits `42` when paused, `0` when ready to merge). |
+| `smartflows implement <slug> [--wave n] [--subtask T03] [--resume] [--fresh] [--detach]` | *Experimental.* Build the approved task graph on this machine or in a sandbox (exits `42` when paused, `0` when ready to merge). |
+| `smartflows implement <slug> --cleanup` | Optional: fix or reject the smaller findings of a task that is ready to merge. |
+| `smartflows open <slug> [--subtask T03] [--path <dir>] [--remove]` | Put a built result into a folder you can run. Runs no code. |
 | `smartflows check <slug> [--subtask T03]` | Run the checks on built work, without AI (exits `1` when they fail). |
 | `smartflows stop <slug>` | Stop a build after its current step. |
 | `smartflows ack-protected-paths <slug>`, `ack-baseline <slug>` | Human decisions: accept changes to protected files, or checks that failed before the build. |

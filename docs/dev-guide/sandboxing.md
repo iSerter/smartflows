@@ -29,6 +29,7 @@ If the chosen backend is not ready, the build pauses with `sandbox-unavailable`.
 - Agent settings that an earlier attempt wrote, such as `.claude/` or `opencode.json`, are undone before a repair, so that a builder cannot give the next one more rights.
 - API keys are removed from the environment. Other variables, your proxy and your SSH agent stay available.
 - Your global git settings and hooks do not influence the copies.
+- Local builds use pnpm's **global store**, which they share with your other projects. What a build writes there, or damages there, affects those projects too.
 
 **Consent:** SmartFlows asks once per project. A task from a GitHub issue needs its own confirmation, because someone else may have written the issue. `--yes` never answers this question. Without a terminal, the build pauses with `local-consent` until you run `smartflows allow-local <slug>`. The answers are stored in `~/.smartflows/local-mode/`, so a repository cannot grant them to itself.
 
@@ -38,6 +39,17 @@ If the chosen backend is not ready, the build pauses with `sandbox-unavailable`.
 - Parallel subtasks share ports, databases and other services. If that is a problem, set `maxConcurrent` to `1`.
 - A process that detaches itself completely can outlive its phase.
 - Results from a sandbox and from this machine are kept apart: checks that passed in one do not count in the other.
+
+## Keeping the machine awake
+
+While `implement` runs, with any backend, SmartFlows asks the system not to sleep, and releases this when the run ends:
+
+| Platform | How |
+|---|---|
+| macOS | `caffeinate -i -s` |
+| Linux | `systemd-inhibit --what=idle:sleep` |
+
+**Closing the lid can still put a laptop to sleep.** A missing program or another platform gives one warning and never blocks the build. The Linux part is **untested** until someone tries it on a Linux machine.
 
 ## Use a sandbox
 
