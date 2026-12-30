@@ -120,7 +120,7 @@ After an ordinary failure of a subtask or wave check, SmartFlows runs the failed
 - the subtask or wave did not change any of those files (the last wave with `finalChecks`: nothing in the whole build),
 - the time left of `checkTimeoutMinutes` covers the first duration of these commands plus 30 seconds.
 
-If the repeat passes, the check passes and `status` and `04-implementation.md` show a **flaky check** warning. If it fails, the first result goes to the builder. Timeouts, memory limits, setup errors, baselines and `smartflows check` are never repeated.
+If the repeat passes, the check passes and `smartflows status` and the Web UI show a **flaky check** warning. If it fails, the first result goes to the builder. Timeouts, memory limits, setup errors, baselines and `smartflows check` are never repeated.
 
 ### Early stop
 

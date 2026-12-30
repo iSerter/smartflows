@@ -11,6 +11,7 @@ import {
   isSilent,
   lastVerifiedCommit,
   manualWorkOf,
+  protectedPathsScope,
   silenceKey
 } from './buildActivity'
 import { buildWaveBoard } from './implementationModel'
@@ -186,4 +187,16 @@ it('takes manual work from the task graph before the first build', () => {
   expect(manualWorkOf(undefined, { manualWork: [item, { path: 1 }] })).toEqual([item])
   expect(manualWorkOf(state({ manualWork: [item] }), null)).toEqual([item])
   expect(manualWorkOf(undefined, {})).toEqual([])
+})
+
+it('finds the subtask or wave whose protected paths wait, the paused one first', () => {
+  const wave = { wave: 1, unacknowledgedProtectedPaths: ['.claude/x'] } as unknown as ImplementationStateWire['waves'][number]
+  const waiting = subtask({ unacknowledgedProtectedPaths: ['AGENTS.md'] })
+  const paused = { scopeId: 'W1', reason: 'protected-path' } as NonNullable<ImplementationStateWire['pause']>
+
+  expect(protectedPathsScope(state({ subtasks: [subtask()], waves: [wave], pause: paused }))).toBe('W1')
+  expect(protectedPathsScope(state({ subtasks: [waiting], waves: [wave], pause: paused }))).toBe('W1')
+  expect(protectedPathsScope(state({ subtasks: [waiting], waves: [wave] }))).toBe('T01')
+  expect(protectedPathsScope(state({ waves: [wave] }))).toBe('W1')
+  expect(protectedPathsScope(state({ subtasks: [subtask()] }))).toBeNull()
 })

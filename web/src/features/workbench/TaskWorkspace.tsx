@@ -63,7 +63,7 @@ import {
   pushToast
 } from '../../ui'
 import { useTaskAction, type ActionOutcome } from '../../state/actions'
-import { manualWorkOf, wavePaths } from '../../model/buildActivity'
+import { manualWorkOf, protectedPathsScope, wavePaths } from '../../model/buildActivity'
 import { BuildStatus } from './BuildStatus'
 import { ClarifySheet } from '../clarify/ClarifySheet'
 import { DocumentBar } from './DocumentBar'
@@ -526,10 +526,8 @@ export function TaskWorkspace({
         openBoard()
         break
       case 'ack-protected-paths': {
-        const subtaskId =
-          implementation?.subtasks.find((t) => t.subtaskId === implementation.pause?.scopeId)?.subtaskId ??
-          implementation?.subtasks.find((t) => t.unacknowledgedProtectedPaths.length > 0)?.subtaskId
-        if (subtaskId) setAcknowledging({ kind: 'protected-paths', subtaskId })
+        const scopeId = implementation ? protectedPathsScope(implementation) : null
+        if (scopeId) setAcknowledging({ kind: 'protected-paths', subtaskId: scopeId })
         else openBoard()
         break
       }

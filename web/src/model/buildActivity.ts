@@ -94,6 +94,21 @@ export function wavePaths(state: ImplementationStateWire, wave: number): string[
   return state.waves.find((w) => w.wave === wave)?.unacknowledgedProtectedPaths ?? []
 }
 
+/**
+ * The scope whose protected paths the next action acknowledges: a subtask ID or
+ * `W<N>`. The paused scope comes first, then any other that waits.
+ */
+export function protectedPathsScope(state: ImplementationStateWire): string | null {
+  const waiting = [
+    ...state.subtasks
+      .filter((t) => t.unacknowledgedProtectedPaths.length > 0)
+      .map((t) => t.subtaskId),
+    ...state.waves.filter((w) => wavePaths(state, w.wave).length > 0).map((w) => `W${w.wave}`)
+  ]
+  const paused = state.pause?.scopeId
+  return (paused && waiting.includes(paused) ? paused : waiting[0]) ?? null
+}
+
 /** The commit that can still be merged while later work keeps the task from being ready. */
 export function lastVerifiedCommit(state: ImplementationStateWire): string | null {
   if (state.readyToMerge || state.running) return null
