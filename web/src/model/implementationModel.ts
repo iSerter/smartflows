@@ -1,5 +1,7 @@
 import type {
   GateStatusWire,
+  FlakyCheckWire,
+  ImplementationActivityWire,
   ImplementationPauseWire,
   ImplementationStateWire,
   ImplementationSubtaskStateWire,
@@ -57,6 +59,8 @@ export interface WaveBoardCard {
   unacknowledgedProtectedPaths: string[]
   landedCommitSha?: string
   unsandboxed: boolean
+  activity?: ImplementationActivityWire
+  flakyChecks: FlakyCheckWire[]
   primaryAction: BoardAction | null
   menuActions: BoardAction[]
 }
@@ -68,6 +72,8 @@ export interface WaveBoardColumn {
   totalCount: number
   checks: StatusLabel
   passes: PassBadge[]
+  activity?: ImplementationActivityWire
+  flakyChecks: FlakyCheckWire[]
   runAction: BoardAction | null
   cards: WaveBoardCard[]
 }
@@ -218,11 +224,14 @@ function primaryActionFor(
 }
 
 function toCard(
-  subtask: ImplementationSubtaskStateWire,
+  input: ImplementationSubtaskStateWire,
   running: boolean,
   canRun: boolean,
   canCheck: boolean
 ): WaveBoardCard {
+  // A subtask that something works on is not waiting to be started.
+  const subtask: ImplementationSubtaskStateWire =
+    input.activity && input.status === 'ready' ? { ...input, status: 'in-progress' } : input
   const primaryAction = primaryActionFor(subtask, running, canRun)
   const hasCode = Boolean(subtask.latestBuildId || subtask.checkpointTreeSha || subtask.landedCommitSha)
   const hasUnlandedCode = hasCode && subtask.status !== 'landed'
@@ -261,6 +270,8 @@ function toCard(
     unacknowledgedProtectedPaths: subtask.unacknowledgedProtectedPaths,
     ...(subtask.landedCommitSha ? { landedCommitSha: subtask.landedCommitSha } : {}),
     unsandboxed: subtask.unsandboxed,
+    ...(subtask.activity ? { activity: subtask.activity } : {}),
+    flakyChecks: subtask.flakyChecks ?? [],
     primaryAction,
     menuActions: candidates.filter((a) => a.id !== primaryAction?.id)
   }
@@ -290,6 +301,8 @@ export function buildWaveBoard(
       totalCount: subtasks.length,
       checks: GATE_STATUS[wave.checks],
       passes: wave.passes.map(toPassBadge),
+      ...(wave.activity ? { activity: wave.activity } : {}),
+      flakyChecks: wave.flakyChecks ?? [],
       runAction:
         canRun && runnable
           ? {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CodeFindingsLedgerEntry } from '../../schemas/implementation'
-import { listOpenCodeFindings } from './codeReview'
+import { listMinorFindings, listOpenCodeFindings } from './codeReview'
 import { writeImplementationRecord } from './records'
 import { finding, installReviewFixture, says, setup, taskDir } from './testing/reviewFixture'
 
@@ -17,6 +17,25 @@ const entry = (findingId: string, over: Partial<CodeFindingsLedgerEntry> = {}): 
   ...over
 })
 const REBUTTAL = 'The caller already checks this value, see src/a.ts line 2.'
+
+describe('the open findings list', () => {
+  it('lists a finding once when one reviewer fills several slots', () => {
+    const review = (id: string) => ({
+      id,
+      scopeId: 'W0',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      codeTreeSha: 'tree',
+      findings: [{ ...finding(), id: 'F-1', severity: 'MINOR' as const }]
+    })
+    const records = {
+      review: [review('review-01'), review('review-02')],
+      'findings-ledger': [],
+      landing: [],
+      build: []
+    } as unknown as Parameters<typeof listMinorFindings>[0]
+    expect(listMinorFindings(records)).toMatchObject([{ id: 'F-1', sourceId: 'review-01' }])
+  })
+})
 
 describe('the code findings ledger', () => {
   async function rejected() {

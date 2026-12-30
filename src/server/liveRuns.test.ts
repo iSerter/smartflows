@@ -58,6 +58,7 @@ describe('LiveRuns', () => {
     }
     expect(runs.list({ projectId: 'other' })).toEqual([])
     const [run] = runs.list({ projectId: 'p', slug: 'a' })
+    expect(Date.parse(run!.lastActivityAt!)).toBeGreaterThan(Date.parse(run!.startedAt))
     expect(run!.recentEvents).toHaveLength(250)
     expect(run!.recentEvents.at(-1)).toMatchObject({ text: '299' })
   })

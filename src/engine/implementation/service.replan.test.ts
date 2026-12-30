@@ -19,7 +19,7 @@ describe('planning after code has landed', () => {
   }
   const amended = {
     changed: [node('T03', 1, ['T01'], { specMarkdown: 'New spec of T03.' })],
-    added: [], removedIds: [], unchangedIds: ['T02', 'T04'], sizeJustification: ''
+    added: [], removedIds: [], unchangedIds: ['T02', 'T04'], sizeJustification: '', manualWork: []
   }
   const setup = (over: Parameters<typeof setupEngine>[0] = {}) => {
     let wrong = true
@@ -110,7 +110,8 @@ describe('planning after code has landed', () => {
             match: { promptIncludes: 'Amend the DAG' },
             output: {
               changed: [], added: [], removedIds: ['T04'], unchangedIds: ['T02', 'T03'],
-              sizeJustification: 'Four parts.'
+              sizeJustification: 'Four parts.',
+              manualWork: []
             }
           }
         ]
@@ -124,6 +125,28 @@ describe('planning after code has landed', () => {
       expect(readGraph(t.taskDir).subtasks).toHaveLength(3)
       expect(readGraph(t.taskDir).sizing).toEqual({ targetSubtasks: { min: 1, max: 3 } })
     })
+  })
+
+  it('merges the manual work of an amended split with the saved list', async () => {
+    const entry = (file: string, instructions: string) => ({ path: file, instructions })
+    const t = await setupEngine({
+      host: [
+        {
+          match: { promptIncludes: 'Amend the DAG' },
+          output: { ...amended, manualWork: [entry('.mcp.json', 'new')] }
+        }
+      ]
+    })
+    await t.engine.runImplement({ slug, wave: 0 })
+    const file = path.join(t.taskDir, 'data/03-task-graph.json')
+    const graph = JSON.parse(fs.readFileSync(file, 'utf-8'))
+    graph.manualWork = [entry('.mcp.json', 'old'), entry('opencode.json', 'keep')]
+    fs.writeFileSync(file, JSON.stringify(graph))
+    await t.engine.runSplit({ slug })
+    expect(JSON.parse(fs.readFileSync(file, 'utf-8')).manualWork).toEqual([
+      entry('.mcp.json', 'new'),
+      entry('opencode.json', 'keep')
+    ])
   })
 
   it('keeps the graph when both amend answers are unsafe', async () => {

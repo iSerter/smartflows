@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline/promises'
 import { Command } from 'commander'
+import { version } from '../buildInfo'
 import { isClarifyAnsweredForCurrentBrief } from '../engine/clarifyGate'
 import {
   ensureDefaultConfigOnDisk,
@@ -20,15 +21,20 @@ import { startSmartFlowsServer } from '../server/app'
 import {
   createCliContext,
   describeImplementation,
+  describeSplit,
   describeSandbox,
   registerImplementCommands,
-  runAction
+  runAction,
+  shellQuote,
+  type CliContext
 } from './implementCommands'
+import { detachAndWait, hasRegisteredRun } from './detach'
 import { runGlobalInstall, runProjectInit } from './installer'
 import { registerSandboxCommands } from './sandboxCommands'
-import { delegateActionToServer } from './serverClient'
+import { delegateActionToServer, probeLocalServer } from './serverClient'
 import { renderSystemdUnit } from './systemdUnit'
 import { runTriggerCommand } from './trigger'
+import { waitForTask } from './waitForTask'
 import {
   formatNamedDefaultHint,
   formatTaskWorkflowStatus,
@@ -76,14 +82,16 @@ function printLiveEvent(ev: SmartFlowsLiveEvent): void {
   }
 }
 
-/** Prints nothing within target, or when an older server returns no graph or no target. */
+/** The sizing notice is left out within target, or when an older server returns no target. */
 function printSubtaskSizing(
-  graph: Pick<TaskGraphArtifact, 'subtasks' | 'sizing'> | undefined,
+  graph: Pick<TaskGraphArtifact, 'subtasks' | 'sizing' | 'manualWork'> | undefined,
   slug: string,
   stream: NodeJS.WritableStream
 ): void {
-  const notice = graph && describeSubtaskSizing(graph)
-  if (notice) stream.write(`${formatSubtaskSizingNotice(notice, slug).join('\n')}\n`)
+  if (!graph) return
+  const notice = describeSubtaskSizing(graph)
+  const lines = [...describeSplit(graph), ...(notice ? formatSubtaskSizingNotice(notice, slug) : [])]
+  if (lines.length > 0) stream.write(`${lines.join('\n')}\n`)
 }
 
 async function confirmBatchIfRequired(
@@ -159,44 +167,40 @@ function spawnDetached(logFile?: string): ChildProcess {
   return child
 }
 
-function detachCurrentCommand(slug: string): void {
-  const child = spawnDetached()
-  console.log(
-    JSON.stringify(
-      {
-        detached: true,
-        pid: child.pid,
-        slug,
-        waitCommand: `smartflows wait ${slug} --until-pause`
-      },
-      null,
-      2
-    )
-  )
-}
-
-function maybeDetachCurrentCommand(slug: string): boolean {
-  if (!process.argv.slice(2).includes('--detach')) return false
-  detachCurrentCommand(slug)
-  return true
-}
-
-export async function runCli(argv = process.argv): Promise<void> {
+export async function runCli(
+  argv = process.argv,
+  /** For tests, which must not start a real background process. */
+  overrides: Partial<Pick<CliContext, 'spawnDetached' | 'pollMs'>> = {}
+): Promise<void> {
   const program = new Command()
   program
     .name('smartflows')
     .description(
       'Subscription-native multi-agent planning & software factory over vendor coding-agent CLIs'
     )
-    .version('0.3.0')
+    .version(version)
     .option('-C, --repo <dir>', 'Target repository root', process.cwd())
     .option('--direct', 'Run directly in this process without delegating to smartflows serve', false)
   const ctx = createCliContext(program, {
     confirm: confirmBatchIfRequired,
     ask: askYesNo,
-    spawnDetached,
+    spawnDetached: overrides.spawnDetached ?? spawnDetached,
     onEvent: printLiveEvent
   })
+  ctx.pollMs = overrides.pollMs ?? ctx.pollMs
+
+  /** Detaches a planning command. The task has to exist and the batch has to be confirmed. */
+  const detachPlanning = (engine: SmartFlowsEngine, slug: string, name: string): Promise<void> => {
+    const taskDir = engine.getTaskDir(slug)
+    const repo = ctx.repoRoot() === process.cwd() ? '' : `-C ${shellQuote(ctx.repoRoot())} `
+    return detachAndWait(ctx, {
+      slug,
+      taskDir,
+      name,
+      waitCommand: `smartflows ${repo}wait ${slug} --until-pause`,
+      isRegistered: (child) => hasRegisteredRun(taskDir, child)
+    })
+  }
 
   // ── smartflows install (global skills + ~/.local/bin + optional repo init) ──
   program
@@ -277,6 +281,12 @@ export async function runCli(argv = process.argv): Promise<void> {
       if (opts.initConfig) ensureDefaultConfigOnDisk(repoRoot)
       const engine = new SmartFlowsEngine({ repoRoot })
       const report = await engine.doctor()
+      // Not part of `overallHealthy`: the installation is fine, only a process is old.
+      if ((await probeLocalServer(engine.getProjectConfig())) === 'outdated') {
+        report.warnings.push(
+          'The running server is from another build. Restart `smartflows serve`, or use `--direct`.'
+        )
+      }
       if (opts.json) {
         console.log(JSON.stringify(report, null, 2))
         return
@@ -363,10 +373,10 @@ export async function runCli(argv = process.argv): Promise<void> {
     .option('--detach', 'Run in background and return immediately', false)
     .option('-y, --yes', 'Confirm large batches automatically', false)
     .action(async (slug: string, opts) => {
-      if (maybeDetachCurrentCommand(slug)) return
       const repoRoot = path.resolve(program.opts().repo)
       const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
       const projectConfig = engine.getProjectConfig()
+      await engine.requireTask(slug)
       const { config } = await engine.requireTaskConfig(slug)
       const agents = parseAgentList(opts.agents)
       const reviewsPerPlan = parseReviewsPerPlan(opts.reviewsPerPlan)
@@ -387,6 +397,8 @@ export async function runCli(argv = process.argv): Promise<void> {
         detections
       })
       await confirmBatchIfRequired(preview, opts.yes)
+
+      if (opts.detach) return detachPlanning(engine, slug, 'plan')
 
       if (!program.opts().direct) {
         const delegated = await delegateActionToServer({
@@ -465,10 +477,10 @@ export async function runCli(argv = process.argv): Promise<void> {
     .option('--detach', 'Run in background', false)
     .option('-y, --yes', 'Confirm large batches automatically', false)
     .action(async (slug: string, opts) => {
-      if (maybeDetachCurrentCommand(slug)) return
       const repoRoot = path.resolve(program.opts().repo)
       const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
       const projectConfig = engine.getProjectConfig()
+      await engine.requireTask(slug)
       const { config } = await engine.requireTaskConfig(slug)
       const agents = parseAgentList(opts.agents)
       const detections = await engine.registry.detectAll()
@@ -483,6 +495,8 @@ export async function runCli(argv = process.argv): Promise<void> {
         }),
         opts.yes
       )
+
+      if (opts.detach) return detachPlanning(engine, slug, 'propose')
 
       if (!program.opts().direct) {
         const delegated = await delegateActionToServer({
@@ -529,10 +543,10 @@ export async function runCli(argv = process.argv): Promise<void> {
     .option('--detach', 'Run in background', false)
     .option('-y, --yes', 'Confirm large batches automatically', false)
     .action(async (slug: string, opts) => {
-      if (maybeDetachCurrentCommand(slug)) return
       const repoRoot = path.resolve(program.opts().repo)
       const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
       const projectConfig = engine.getProjectConfig()
+      await engine.requireTask(slug)
       const { config } = await engine.requireTaskConfig(slug)
       const agents = parseAgentList(opts.agents)
       const detections = await engine.registry.detectAll()
@@ -541,6 +555,8 @@ export async function runCli(argv = process.argv): Promise<void> {
         previewBatchCost({ action: 'review', config, agents, detections }),
         opts.yes
       )
+
+      if (opts.detach) return detachPlanning(engine, slug, 'review')
 
       if (!program.opts().direct) {
         const delegated = await delegateActionToServer({
@@ -588,10 +604,10 @@ export async function runCli(argv = process.argv): Promise<void> {
     .option('--detach', 'Run in background', false)
     .option('-y, --yes', 'Confirm large batches automatically', false)
     .action(async (slug: string, opts) => {
-      if (maybeDetachCurrentCommand(slug)) return
       const repoRoot = path.resolve(program.opts().repo)
       const engine = new SmartFlowsEngine({ repoRoot, onEvent: printLiveEvent })
       const projectConfig = engine.getProjectConfig()
+      await engine.requireTask(slug)
       const { config } = await engine.requireTaskConfig(slug)
       const detections = await engine.registry.detectAll()
 
@@ -605,6 +621,8 @@ export async function runCli(argv = process.argv): Promise<void> {
         }),
         opts.yes
       )
+
+      if (opts.detach) return detachPlanning(engine, slug, 'master')
 
       const onlyPassIds = parseAgentList(opts.passes)
 
@@ -877,7 +895,9 @@ export async function runCli(argv = process.argv): Promise<void> {
     .description('Drive task forward until next human pause, including implementation when it is enabled (exits 42 when paused)')
     .option('--detach', 'Run in background', false)
     .option('-y, --yes', 'Confirm large batches automatically', false)
-    .action((slug: string, opts) => runAction(ctx, slug, opts, detachCurrentCommand))
+    .action((slug: string, opts) =>
+      runAction(ctx, slug, opts, (id) => detachPlanning(ctx.createEngine(ctx.repoRoot()), id, 'run'))
+    )
 
   registerWorkflowCommands(program, ctx)
   registerImplementCommands(program, ctx)
@@ -977,43 +997,18 @@ export async function runCli(argv = process.argv): Promise<void> {
     .option('--json', 'Emit JSON state when settled', false)
     .action(async (slug: string, opts) => {
       const repoRoot = path.resolve(program.opts().repo)
-      const engine = new SmartFlowsEngine({ repoRoot })
-      const timeoutMs = Math.max(1, Number(opts.timeoutMinutes) || 90) * 60_000
-      const deadline = Date.now() + timeoutMs
-
-      // Brief initial grace window so a freshly `--detach`ed worker registers `inFlight[]`
-      await new Promise((r) => setTimeout(r, 400))
-
-      while (true) {
-        const { state, taskDir } = await engine.getTaskStatus(slug)
-        if (state.inFlightRuns.length === 0) {
-          if (opts.json) {
-            console.log(JSON.stringify(state, null, 2))
-          } else {
-            console.log(`Task '${slug}' settled at [${state.badge}].`)
-            if (state.badge === 'IMPLEMENTATION_PAUSED' || state.badge === 'PLAN_INVALIDATED') {
-              const ref = { repoRoot, slug: state.slug, taskDir }
-              for (const line of describeImplementation(ref, state, 'pause')) console.log(line)
-            }
-          }
-          if (
-            opts.untilPause &&
-            state.badge !== 'APPROVED' &&
-            state.badge !== 'SPLIT_COMPLETE' &&
-            state.badge !== 'READY_TO_MERGE' &&
-            state.badge !== 'COMPLETED' &&
-            state.badge !== 'CANCELLED'
-          ) {
-            process.exitCode = 42
-          }
-          return
+      await waitForTask({
+        engine: new SmartFlowsEngine({ repoRoot }),
+        repoRoot,
+        slug,
+        untilPause: opts.untilPause,
+        json: opts.json,
+        timeoutMs: Math.max(1, Number(opts.timeoutMinutes) || 90) * 60_000,
+        out: (line) => console.log(line),
+        setExitCode: (code) => {
+          process.exitCode = code
         }
-
-        if (Date.now() >= deadline) {
-          throw new Error(`Timed out waiting for task '${slug}' in-flight runs to finish.`)
-        }
-        await new Promise((r) => setTimeout(r, 1000))
-      }
+      })
     })
 
   // ── smartflows trigger ──────────────────────────────────────────────

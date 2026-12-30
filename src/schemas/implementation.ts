@@ -1,5 +1,10 @@
 import { z } from 'zod'
-import { FindingsLedgerEntrySchema, SubtaskNodeSchema, type SubtaskNode } from './artifacts'
+import {
+  FindingsLedgerEntrySchema,
+  ManualWorkSchema,
+  SubtaskNodeSchema,
+  type SubtaskNode
+} from './artifacts'
 import { ModelFamilySchema } from './config'
 import { CodeLocationAnchorSchema, FindingSchema } from './findings'
 
@@ -66,7 +71,12 @@ export const ImplementationRunRecordSchema = RecordBaseSchema.extend({
   masterSha256: Sha256Schema,
   configHash: Sha256Schema,
   selection: z
-    .object({ wave: z.number().int().min(0).optional(), subtaskId: z.string().min(1).optional() })
+    .object({
+      wave: z.number().int().min(0).optional(),
+      subtaskId: z.string().min(1).optional(),
+      builder: z.string().min(1).optional(),
+      cleanup: z.boolean().optional()
+    })
     .default({}),
   unsandboxed: Unsandboxed
 })
@@ -172,6 +182,8 @@ export const BuildRecordSchema = RecordBaseSchema.extend({
   subtaskSpecSha256: Sha256Schema.nullable(),
   audit: DiffAuditResultSchema.nullable(),
   report: BuilderReportSchema.nullable(),
+  /** Findings this build was asked to clean up. */
+  cleanupFindingIds: z.array(z.string().min(1)).optional(),
   errorMessage: z.string().optional(),
   unsandboxed: Unsandboxed
 })
@@ -187,7 +199,8 @@ export const CheckCommandResultSchema = z.object({
   status: CheckCommandStatusSchema,
   exitCode: z.number().int().nullable(),
   durationMs: z.number().nonnegative(),
-  outputTail: z.string()
+  outputTail: z.string(),
+  failureFingerprint: z.string().min(1).optional()
 })
 export type CheckCommandResult = z.infer<typeof CheckCommandResultSchema>
 
@@ -206,6 +219,28 @@ export const CheckRecordSchema = RecordBaseSchema.extend({
   passed: z.boolean(),
   /** Normalized failure identity, used to detect the same failure twice in a row. */
   failureFingerprint: z.string().min(1).nullable(),
+  /** Bound to the final gate hash: it covers `finalChecks`. */
+  final: z.boolean().optional(),
+  /** Passed commands taken over from other records and copied into `results`. */
+  reused: z
+    .array(
+      z.object({
+        scopeId: RecordScopeIdSchema,
+        checkId: recordId('check-'),
+        commands: z.array(z.string().min(1))
+      })
+    )
+    .optional(),
+  /** Commands that failed once and passed when repeated. */
+  flaky: z
+    .array(
+      z.object({
+        command: z.string().min(1),
+        files: z.array(z.string().min(1)),
+        firstResult: CheckCommandResultSchema
+      })
+    )
+    .optional(),
   unsandboxed: Unsandboxed
 }).refine((r) => !r.passed || r.results.every((x) => x.status === 'passed'), {
   message: 'A passing check record cannot contain an unsuccessful command',
@@ -288,6 +323,8 @@ export const LandingRecordSchema = RecordBaseSchema.extend({
   hotFiles: z.array(z.string()).default([]),
   /** True when rebuilt from commit trailers after a crash. */
   recovered: z.boolean().default(false),
+  /** The tree equalled the tip, so no commit was created. */
+  noOp: z.boolean().optional(),
   unsandboxed: Unsandboxed
 }).refine((r) => r.kind !== 'subtask' || r.subtaskSpecSha256 !== null, {
   message: 'A subtask landing needs its spec hash',
@@ -418,7 +455,8 @@ export const AmendSplitPayloadSchema = z.object({
   added: z.array(SubtaskNodeSchema).default([]),
   removedIds: z.array(z.string().min(1)).default([]),
   unchangedIds: z.array(z.string().min(1)).default([]),
-  sizeJustification: z.string().optional()
+  sizeJustification: z.string().optional(),
+  manualWork: z.array(ManualWorkSchema).default([])
 })
 export type AmendSplitPayload = z.infer<typeof AmendSplitPayloadSchema>
 

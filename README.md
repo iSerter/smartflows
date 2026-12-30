@@ -93,13 +93,17 @@ The New Task form, the task page and **Settings → Workflows** in the Web UI do
 - `smartflows review <slug> --target <P01|master> [--rubric builtin:plan-sufficiency|prompts/*.md]` — Unbounded follow-up reviews.
 - `smartflows master <slug> [--notes "..."]` — Two-step read-only synthesis (`02-master-plan.md` + `FindingsLedgerVerifier`-checked `data/02-findings-ledger.json`) and forward-only `masterReviewPasses[]`.
 - `smartflows approve <slug> [--split]` — Human approval (including diff-based approval on direct IDE edits) and optional Subtask DAG decomposition.
-- `smartflows split <slug>` — Emit `data/03-task-graph.json` and `tasks/<slug>/subtasks/TNN-*.md` with automatic `ownedPaths` overlap serialization. It aims for 3–10 subtasks, a soft target you can change with `planning.synthesis.targetSubtasks`. Wave 0 is used only when several subtasks share a contract.
-- `smartflows implement <slug> [--wave n] [--subtask T03] [--resume]` — **Experimental.** Build the approved task graph on this machine or in Docker or Tart sandboxes, with checks and cross-family code review, on its own branch. You do the merge.
+- `smartflows split <slug>` — Emit `data/03-task-graph.json` and `tasks/<slug>/subtasks/TNN-*.md` with automatic `ownedPaths` overlap serialization. It shows the longest dependency chain and the manual work, such as agent settings that a build cannot change. It aims for 3–10 subtasks, a soft target you can change with `planning.synthesis.targetSubtasks`. Wave 0 is used only when several subtasks share a contract.
+- `smartflows implement <slug> [--wave n] [--subtask T03] [--resume] [--detach]` — **Experimental.** Build the approved task graph on this machine or in Docker or Tart sandboxes, with checks and code review by another agent, on its own branch. It shows the run counts, builders and longest dependency chain before it asks. You do the merge.
+- `smartflows implement <slug> --cleanup` — Optional, once a task is ready to merge: fix or reject the smaller findings, then review again. It never starts by itself.
+- `smartflows open <slug> [--subtask T03] [--path <dir>] [--remove]` — Put a built result into a folder you can run. It runs no code itself.
 - `smartflows check <slug>` / `smartflows stop <slug>` — Run the checks again without AI, or stop a build after its current step.
 - `smartflows allow-local <slug>` — Agree to build a task on this machine, without a sandbox.
 - `smartflows sandbox build` / `smartflows sandbox prune` — Build the image for the optional sandbox, or remove leftovers.
-- `smartflows serve [--print-systemd-unit]` — Launch the cookie-authenticated localhost server and 5-screen React Planning Workbench UI (or print a user `systemd` unit).
+- `smartflows serve [--print-systemd-unit]` — Launch the cookie-authenticated localhost server and 5-screen React Planning Workbench UI (or print a user `systemd` unit). Restart it after an update: an outdated server refuses to start work.
 - `smartflows trigger --issue <n> [--comment-id <id> | --event-id <id>]` — Thin CLI trigger for optional RelayRunner dispatch when opt-in GitHub automation is enabled.
+
+`plan`, `propose`, `review`, `master`, `run` and `implement` take `--detach`: they return once the background run has registered itself, and `smartflows wait <slug> --until-pause` follows it. Planning commands now ask for the batch confirmation before they detach, so without a terminal a large batch needs `--yes`.
 
 ## Development
 

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { snapshotPrimaryState } from '../../github/testing/gitFixtures'
 import { writeJsonAtomic } from '../utils'
 import type { GateFailure } from './contracts'
-import type { LandingStep } from './landing'
+import { recoverLandings, type LandingStep } from './landing'
 import { loadImplementationRecords, writeStopRequest } from './records'
 import {
   BRANCH,
@@ -163,5 +163,37 @@ describe('landing on a moved tip', () => {
     // The commit added no code, so nothing had to run again.
     expect(gates.recheck).not.toHaveBeenCalled()
     expect(subjects()).toEqual(['feat: T01', 'docs'])
+  })
+})
+
+describe('landing an integration fix without changes', () => {
+  async function noOpFix(run: Awaited<ReturnType<typeof startRun>>) {
+    const req = (await run.build('T02', {}))(passingGates(), 'fix: nothing')
+    return { ...req, item: { ...req.item, kind: 'integration-fix' as const, subtaskSpecSha256: null as never } }
+  }
+
+  it('records the tip without a commit, and a retry finds that record', async () => {
+    const run = await startRun()
+    const req = await noOpFix(run)
+    const first = await run.lander().land(req)
+    expect(first).toMatchObject({
+      ok: true,
+      record: { noOp: true, patchId: null, commitSha: run.ctx.baseSha, parentSha: run.ctx.baseSha }
+    })
+    expect(run.tip()).toBe(run.ctx.baseSha)
+    expect(await run.lander().land(req)).toEqual(first)
+    expect(landings()).toHaveLength(1)
+  })
+
+  it('does not hide a real commit at the same tip that needs recovery', async () => {
+    const run = await startRun()
+    const real = await run.build('T01', { 'src/b.ts': 'b\n' })
+    const crash = (step: LandingStep): void => {
+      if (step === 'branch-updated') throw new Error('crash')
+    }
+    await expect(run.lander(crash).land(real(passingGates()))).rejects.toThrow('crash')
+    expect(await run.lander().land(await noOpFix(run))).toMatchObject({ record: { noOp: true } })
+    const { recovered } = await recoverLandings({ ...run.landerOptions, slug: run.ctx.slug, graph: GRAPH })
+    expect(recovered).toMatchObject([{ scopeId: 'T01', recovered: true, commitSha: run.tip() }])
   })
 })

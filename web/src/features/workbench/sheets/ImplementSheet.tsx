@@ -1,6 +1,12 @@
 import { AlertTriangle } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
 import type { FullTaskDetail } from '../../../api'
+import {
+  BACKEND_NAMES,
+  builderLine,
+  checkTimeLabel,
+  configuredBuilderLabel
+} from '../../../model/buildActivity'
 import { Button, Sheet } from '../../../ui'
 import { AgentOptions } from './AgentPicker'
 import { useBatchPreview } from './BatchPreviewBox'
@@ -10,18 +16,23 @@ export interface ImplementScope {
   wave?: number
   subtaskId?: string
   fresh?: boolean
+  /** Fix or reject the open findings of a finished build. */
+  cleanup?: boolean
 }
 
-const BACKEND_NAMES: Record<string, string> = {
-  local: 'This machine, without a sandbox',
-  auto: 'Automatic sandbox (Tart or Docker)',
-  docker: 'Docker container',
-  tart: 'Tart virtual machine'
-}
-
-function title({ subtaskId, wave, fresh }: ImplementScope): string {
+function title({ subtaskId, wave, fresh, cleanup }: ImplementScope): string {
+  if (cleanup) return 'Clean up the open findings'
   if (subtaskId) return fresh ? `Rebuild ${subtaskId} from the current branch` : `Build ${subtaskId}`
   return wave === undefined ? 'Build the remaining subtasks' : `Build wave ${wave}`
+}
+
+function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-wrap justify-between gap-2">
+      <dt className="font-medium text-fg">{label}</dt>
+      <dd className="min-w-0 text-right text-fg-secondary">{children}</dd>
+    </div>
+  )
 }
 
 export function ImplementSheet({
@@ -48,26 +59,37 @@ export function ImplementSheet({
   const [confirmedFor, setConfirmedFor] = useState<string | null>(null)
 
   const open = scope !== null
-  const { wave, subtaskId, fresh } = scope ?? {}
+  const { wave, subtaskId, fresh, cleanup } = scope ?? {}
 
   useEffect(() => {
     if (!open) return
     setBuilder('')
     setNote('')
     setConfirmedFor(null)
-  }, [open, slug, wave, subtaskId, fresh])
+  }, [open, slug, wave, subtaskId, fresh, cleanup])
 
   const { preview, error: previewError } = useBatchPreview(open, projectId, {
     slug,
     action: 'implement',
     wave,
     subtaskId,
+    ...(cleanup ? { cleanup: true } : {}),
     ...(builder ? { builder } : {})
   })
 
   const agents: Record<string, { provider?: string; model?: string }> = detail.config?.agents ?? {}
   const backend: string = detail.config?.implementation?.sandbox?.backend ?? 'local'
   const consent = preview?.localConsent
+  const defaultBuilder: string | undefined = detail.config?.implementation?.builder?.agent
+  // The preview of a chosen builder no longer says what is configured, so keep the last one.
+  const [configured, setConfigured] = useState<string | null>(null)
+  useEffect(() => setConfigured(null), [open, slug, wave, subtaskId, cleanup])
+  useEffect(() => {
+    if (preview && !builder) {
+      setConfigured(configuredBuilderLabel(preview.builders, defaultBuilder))
+    }
+  }, [preview, builder, defaultBuilder])
+  const place = preview?.place
   const offer = JSON.stringify([builder, consent?.text ?? null])
   const confirmed = confirmedFor === offer
   const least = preview?.minRuns ?? preview?.totalPlannedRuns
@@ -94,6 +116,7 @@ export function ImplementSheet({
                 ...(wave === undefined ? {} : { wave }),
                 ...(subtaskId ? { subtaskId } : {}),
                 ...(fresh ? { fresh: true } : {}),
+                ...(cleanup ? { cleanup: true } : {}),
                 ...(builder ? { builder } : {}),
                 ...(note.trim() ? { note: note.trim() } : {})
                 },
@@ -107,19 +130,6 @@ export function ImplementSheet({
       }
     >
       <div className="space-y-4 text-xs">
-        {consent && (
-          <div
-            role="note"
-            className="flex items-start gap-2 rounded-xl border border-attention-border/40 bg-attention-bg p-3 text-attention-fg"
-          >
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <div className="space-y-2">
-              {consent.text.split('\n\n').map((paragraph) => (
-                <p key={paragraph}>{paragraph}</p>
-              ))}
-            </div>
-          </div>
-        )}
         {fresh && (
           <p className="rounded-xl border border-attention-border/40 bg-attention-bg p-3 text-attention-fg">
             The unfinished work on {subtaskId} is set aside and the subtask is built again from the current
@@ -140,12 +150,54 @@ export function ImplementSheet({
                   : 'Counting…'}
             </dd>
           </div>
-          <div className="flex flex-wrap justify-between gap-2">
-            <dt className="font-medium text-fg">Builds on</dt>
-            <dd className="text-fg-secondary">{BACKEND_NAMES[backend] ?? backend}</dd>
-          </div>
+          <Fact label="Builds on">
+            {BACKEND_NAMES[place?.backend ?? backend] ?? place?.backend ?? backend}
+          </Fact>
+          {place && (
+            <>
+              <Fact label="Branch">
+                <code className="break-all">{place.branch}</code>
+              </Fact>
+              <Fact label="Folder of the copies">
+                <code className="break-all">{place.workDir}</code>
+              </Fact>
+            </>
+          )}
+          {preview?.cleanupFindingCount !== undefined && (
+            <Fact label="Open findings">{preview.cleanupFindingCount}</Fact>
+          )}
+          {preview?.builders && preview.builders.length > 0 && (
+            <Fact label="Builders">
+              <ul className="space-y-0.5 break-words">
+                {preview.builders.map((b) => (
+                  <li key={b.scopeId}>{builderLine(b)}</li>
+                ))}
+              </ul>
+            </Fact>
+          )}
+          {preview?.longestChain && preview.longestChain.length > 0 && (
+            <Fact label="Longest chain">{preview.longestChain.join(' → ')}</Fact>
+          )}
+          {preview?.checkDuration && (
+            <Fact label="Measured check time (one run, not a build estimate)">
+              {checkTimeLabel(preview.checkDuration)}
+            </Fact>
+          )}
         </dl>
 
+        {consent && (
+          <div
+            role="note"
+            className="flex items-start gap-2 rounded-xl border border-attention-border/40 bg-attention-bg p-3 text-attention-fg"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <div className="space-y-2">
+              {consent.text.split('\n\n').map((paragraph) => (
+                <p key={paragraph}>{paragraph}</p>
+              ))}
+            </div>
+          </div>
+        )}
         {previewError && (
           <p role="alert" className="text-danger-fg">
             The build cannot be prepared: {previewError}
@@ -171,7 +223,9 @@ export function ImplementSheet({
             onChange={(e) => setBuilder(e.target.value)}
             className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-fg focus:border-accent focus:outline-none"
           >
-            <option value="">As configured</option>
+            <option value="">
+              {configured ?? configuredBuilderLabel(undefined, defaultBuilder)}
+            </option>
             <AgentOptions agents={agents} selected={builder} />
           </select>
         </div>

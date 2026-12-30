@@ -124,7 +124,7 @@ export const ImplementationIntegrationSchema = z.object({
   hotFiles: z
     .array(z.string().min(1))
     .default(['package.json', '**/package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock']),
-  reviewWaves: z.enum(['every', 'final']).default('every')
+  reviewWaves: z.enum(['every', 'final', 'multi-and-final']).default('every')
 }).strict()
 export type ImplementationIntegrationConfig = z.infer<typeof ImplementationIntegrationSchema>
 
@@ -132,6 +132,8 @@ export const ImplementationConfigSchema = z.object({
   enabled: z.boolean(),
   builder: ImplementationBuilderSchema,
   checks: z.array(z.string().min(1)),
+  /** Slow checks that run only on the integrated result of the last wave. */
+  finalChecks: z.array(z.string().min(1)).default([]),
   worktreeSetupCmd: z.string().min(1).nullable(),
   setup: ImplementationSetupSchema,
   codeReviewPasses: z.array(ReviewPassConfigSchema),
@@ -268,7 +270,7 @@ export const RawGithubConfigSchema = GithubConfigBaseSchema.partial().extend({
 export type RawGithubConfig = z.infer<typeof RawGithubConfigSchema>
 
 export const WorkflowImplementationIntegrationSchema = z.object({
-  reviewWaves: z.enum(['every', 'final'])
+  reviewWaves: z.enum(['every', 'final', 'multi-and-final'])
 }).strict()
 export type WorkflowImplementationIntegrationConfig = z.infer<
   typeof WorkflowImplementationIntegrationSchema
@@ -278,6 +280,7 @@ export const WorkflowImplementationConfigSchema = z.object({
   enabled: z.boolean().optional(),
   builder: ImplementationBuilderSchema.optional(),
   checks: z.array(z.string().min(1)).optional(),
+  finalChecks: z.array(z.string().min(1)).optional(),
   codeReviewPasses: z.array(ReviewPassConfigSchema).optional(),
   integrationReviewPasses: z.array(ReviewPassConfigSchema).optional(),
   integration: WorkflowImplementationIntegrationSchema.optional()

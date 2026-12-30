@@ -48,6 +48,28 @@ function overallStatus(state: ImplementationStateWire): string {
   return state.started ? 'In progress' : 'Not started'
 }
 
+/** What a human should know before merging: open findings, manual work, a stopped clean-up. */
+function readySections(state: ImplementationStateWire): string[] {
+  const lines: string[] = []
+  if (state.cleanup) {
+    lines.push('## Clean-up stopped', '', pauseLine(state.cleanup), '')
+  }
+  if (state.minorFindings?.length) {
+    lines.push('## Open findings', '')
+    for (const f of state.minorFindings) {
+      const at = `${f.file}${f.startLine ? `:${f.startLine}` : ''}`
+      const fixed = f.maybeFixed ? ' (may already be fixed)' : ''
+      lines.push(`- ${code(f.id)} ${f.severity} in ${code(at)}: ${text(f.title)}${fixed}`)
+    }
+    lines.push('')
+  }
+  if (state.manualWork?.length) {
+    lines.push('## To be done by hand', '')
+    lines.push(...state.manualWork.map((w) => `- ${code(w.path)}: ${text(w.instructions)}`), '')
+  }
+  return lines
+}
+
 /**
  * `04-implementation.md`. Contains no timestamp, so equal state renders equal bytes. Nor does
  * it name the branch tip: for GitHub tasks the file is committed to that very branch, so it
@@ -119,6 +141,8 @@ export function renderImplementationMarkdown(state: ImplementationStateWire): st
       lines.push(`${code(subtask.subtaskId)} needs acknowledgement for: ${paths}`, '')
     }
   }
+
+  if (state.readyToMerge) lines.push(...readySections(state))
 
   if (state.warnings.length > 0) {
     lines.push('## Warnings', '', ...state.warnings.map((w) => `- ${text(w)}`), '')

@@ -61,7 +61,7 @@ describe('acceptance', () => {
           match: { promptIncludes: 'Amend the DAG' },
           output: {
             changed: [node('T04', 2, ['T02', 'T03'], { specMarkdown: 'Use a second table.' })],
-            added: [], removedIds: [], unchangedIds: [], sizeJustification: ''
+            added: [], removedIds: [], unchangedIds: [], sizeJustification: '', manualWork: []
           }
         }
       ]
@@ -209,7 +209,7 @@ describe('amend', () => {
 
   it.each(['split', 'approve --split'])('%s never changes landed subtasks', async (route) => {
     const subtasks = threeWaves()
-    const everything = { changed: subtasks.map(reword), added: [], removedIds: [], unchangedIds: [], sizeJustification: '' }
+    const everything = { changed: subtasks.map(reword), added: [], removedIds: [], unchangedIds: [], sizeJustification: '', manualWork: [] }
     const unlanded = { ...everything, changed: subtasks.slice(1).map(reword) }
     const t = await setupEngine({
       host: [

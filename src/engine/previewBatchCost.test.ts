@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PRESET_NAMES, type PresetName } from '../schemas/config'
 import { resolveEffectiveConfig } from '../schemas/presets'
 import { isClarifyAnsweredForCurrentBrief } from './clarifyGate'
+import { computeFinalGateConfigHash, computeGateConfigHash } from './implementation/hashing'
+import type { SubtaskNode } from '../schemas/artifacts'
+import type { EffectiveSmartFlowsConfig, ImplementationConfig } from '../schemas/config'
 import { loadProjectConfig, previewBatchCost, saveProjectConfig } from './configLoader'
 import { loadManifest } from './locks'
 import { REQUIRED_PLAN_HEADINGS } from '../index'
@@ -381,5 +384,129 @@ describe('previewBatchCost fallbacks, missing agents/reviewers, and skipClarify'
       previewBatchCost({ action: 'plan', config, detections, skipClarify: skipAfterBriefChange })
         .totalPlannedRuns
     ).toBe(5)
+  })
+})
+
+describe('implement preview', () => {
+  const agent = (family: 'anthropic' | 'openai' | 'google') => ({
+    provider: 'fake' as const, model: `${family}-model`, family, effort: 'high' as const
+  })
+
+  function implementConfig(over: Partial<ImplementationConfig> = {}): EffectiveSmartFlowsConfig {
+    const config = resolveEffectiveConfig({ version: 1 })
+    const impl = config.implementation
+    return {
+      ...config,
+      agents: {
+        a: { ...agent('anthropic'), requireSubscriptionAuth: true },
+        b: { ...agent('openai'), requireSubscriptionAuth: true },
+        c: { ...agent('google'), requireSubscriptionAuth: true }
+      },
+      implementation: {
+        ...impl,
+        enabled: true,
+        builder: { ...impl.builder, agent: 'a', perWave: { '0': 'b' }, perSubtask: {} },
+        codeReviewPasses: [],
+        integrationReviewPasses: [
+          { id: 'integration', rubric: 'builtin:integration-review', reviewers: ['b'], defaultReviseRounds: 0 }
+        ],
+        sandbox: { ...impl.sandbox, backend: 'local' },
+        ...over
+      }
+    }
+  }
+
+  const sub = (id: string, wave: number, dependsOn: string[] = []): SubtaskNode =>
+    ({ id, wave, dependsOn }) as SubtaskNode
+  const graph = { subtasks: [sub('T01', 0), sub('T02', 1, ['T01']), sub('T03', 1), sub('T04', 2, ['T02'])] }
+  const preview = (over: Partial<Parameters<typeof previewBatchCost>[0]> = {}) =>
+    previewBatchCost({ action: 'implement', config: implementConfig(), graph, ...over })
+
+  it('counts the integration passes of reviewed waves, and never by an author of a covered wave', () => {
+    // `b` builds wave 0, so it may review a later wave only when wave 0 had its own review.
+    for (const [reviewWaves, reviewed, byB] of [
+      // Every wave is reviewed, and `b` may take waves 1 and 2.
+      ['every', 3, 2],
+      // One review that covers everything, which includes the work of `b`.
+      ['final', 1, 0],
+      // Wave 1 covers wave 0, and wave 2 stands alone.
+      ['multi-and-final', 2, 1]
+    ] as const) {
+      const integration = { ...implementConfig().implementation.integration, reviewWaves }
+      const result = preview({ config: implementConfig({ integration }) })
+      const unreviewed = preview({ config: implementConfig({ integration, integrationReviewPasses: [] }) })
+      // One run for each of the four subtasks, and one for each reviewed wave.
+      expect(result.minRuns, reviewWaves).toBe(4 + reviewed)
+      expect((result.byAgent.b ?? 0) - (unreviewed.byAgent.b ?? 0), reviewWaves).toBe(byB)
+    }
+  })
+
+  it('does not count the wave fixer as an author before it has landed a fix', () => {
+    // `b` would fix a wave, but `a` builds everything, so `b` may review.
+    const builder = implementConfig().implementation.builder
+    const config = implementConfig({
+      builder: { ...builder, agent: 'b', perWave: {}, perSubtask: { T01: 'a', T02: 'a', T03: 'a', T04: 'a' } }
+    })
+    expect(preview({ config }).byAgent.b).toBe(3)
+  })
+
+  it('counts the repairs that red final checks cause on the last wave', () => {
+    const config = (finalChecks: string[]) =>
+      implementConfig({ checks: [], finalChecks, integrationReviewPasses: [] })
+    const without = preview({ config: config([]) })
+    const withFinal = preview({ config: config(['e2e']) })
+    expect(withFinal.minRuns).toBe(without.minRuns)
+    expect(withFinal.maxRuns! - without.maxRuns!).toBe(
+      config([]).implementation.builder.autoRepairRounds
+    )
+  })
+
+  it('names builders with their source and fallback, and the longest chain', () => {
+    const builder = implementConfig().implementation.builder
+    const config = implementConfig({
+      builder: { ...builder, perWave: { '1': 'b' }, perSubtask: { T03: 'c' } }
+    })
+    const result = preview({ config })
+    expect(result.builders!.map((b) => [b.scopeId, b.agentId, b.source])).toEqual([
+      ['T01', 'a', 'default'], ['T02', 'b', 'wave'], ['T03', 'c', 'subtask'], ['T04', 'a', 'default']
+    ])
+    expect(result.builders![0]).toMatchObject({ model: 'anthropic-model', effort: 'high' })
+    expect(result.builders![0]).not.toHaveProperty('fallbackFor')
+    expect(preview({ builder: 'c' }).builders!.every((b) => b.source === 'override')).toBe(true)
+    expect(result.longestChain).toEqual(['T01', 'T02', 'T04'])
+    expect(result).not.toHaveProperty('place')
+
+    const sandboxed = implementConfig({ sandbox: { ...config.implementation.sandbox, backend: 'docker' } })
+    sandboxed.agents.a = { ...sandboxed.agents.a!, provider: 'antigravity', fallback: 'c' } as never
+    expect(preview({ config: sandboxed }).builders!.at(-1)).toMatchObject({ agentId: expect.not.stringMatching(/^a$/), fallbackFor: 'a' })
+  })
+
+  it('reports the check time of the newest matching baselines, and nothing without them', () => {
+    const config = implementConfig({ checks: ['lint'], finalChecks: ['e2e'] })
+    const check = (command: string, durationMs: number, over: object = {}) => ({
+      id: 'check-001', scopeId: 'baseline', unsandboxed: true,
+      configHash: computeGateConfigHash(config.implementation),
+      results: [{ command, durationMs }],
+      ...over
+    })
+    const records = (...list: object[]) => ({ build: [], landing: [], check: list }) as never
+    const final = check('e2e', 700, {
+      id: 'check-003', final: true, configHash: computeFinalGateConfigHash(config.implementation)
+    })
+
+    expect(preview({ config })).not.toHaveProperty('checkDuration')
+    const measured = preview({
+      config,
+      records: records(
+        check('lint', 100),
+        check('lint', 200, { id: 'check-002' }),
+        final,
+        check('lint', 999, { id: 'check-004', configHash: 'other' }),
+        check('lint', 999, { id: 'check-005', unsandboxed: undefined }),
+        check('lint', 999, { id: 'check-006', scopeId: 'T01' })
+      )
+    }).checkDuration
+    expect(measured).toEqual({ checksMs: 200, finalChecksMs: 700, recordPath: expect.stringContaining('002') })
+    expect(preview({ config, records: records(check('lint', 100)) }).checkDuration).not.toHaveProperty('finalChecksMs')
   })
 })

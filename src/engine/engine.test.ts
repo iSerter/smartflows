@@ -757,7 +757,7 @@ describe('End-to-End SmartFlowsEngine Lifecycle (Multi-Pass Provenance, CAS Conf
               specMarkdown: 'Implement Host/Origin guard.'
             }
           ],
-          sizeJustification: ''
+          sizeJustification: '', manualWork: []
         }
       }
     ])
@@ -1120,7 +1120,7 @@ describe('split sizing', () => {
 
   it('saves the target and the trimmed justification when over target', async () => {
     const t = await split(
-      [{ subtasks: nodes(3), sizeJustification: '  Independent adapters.\n' }],
+      [{ subtasks: nodes(3), sizeJustification: '  Independent adapters.\n', manualWork: [] }],
       { min: 1, max: 2 }
     )
     expect(t.saved.sizing).toEqual({ targetSubtasks: { min: 1, max: 2 }, justification: 'Independent adapters.' })
@@ -1129,38 +1129,122 @@ describe('split sizing', () => {
   })
 
   it('accepts an over-target split without a justification in one agent call', async () => {
-    const t = await split([{ subtasks: nodes(11), sizeJustification: ' ' }])
+    const t = await split([{ subtasks: nodes(11), sizeJustification: ' ', manualWork: [] }])
     expect(t.saved.subtasks).toHaveLength(11)
     expect(t.saved.sizing).toEqual({ targetSubtasks: { min: 3, max: 10 } })
     expect(t.host.calls).toHaveLength(1)
   })
 
   it('recovers an omitted field through the repair attempt', async () => {
-    const t = await split([{ subtasks: nodes(1) }, { subtasks: nodes(1), sizeJustification: '' }])
+    const t = await split([{ subtasks: nodes(1), manualWork: [] }, { subtasks: nodes(1), sizeJustification: '', manualWork: [] }])
     expect(t.saved.subtasks).toHaveLength(1)
     expect(t.host.calls).toHaveLength(2)
   })
 
+  it('saves the list of manual work, and a new split starts a new one', async () => {
+    const manualWork = [{ path: '.mcp.json', instructions: 'Add the server.' }]
+    const answer = { subtasks: nodes(1), sizeJustification: '' }
+    const t = await setupEngine({
+      host: [{ output: { ...answer, manualWork } }, { output: { ...answer, manualWork: [] } }]
+    })
+    expect((await t.engine.runSplit({ slug: SLUG })).taskGraph.manualWork).toEqual(manualWork)
+    expect((await t.engine.runSplit({ slug: SLUG })).taskGraph.manualWork).toEqual([])
+  })
+
+  it('warns when a subtask owns agent settings', async () => {
+    const owner = node('T01', 1, [], { ownedPaths: ['.claude/settings.json', 'src/a.ts'] })
+    const t = await split([{ subtasks: [owner], sizeJustification: '', manualWork: [] }])
+    expect(t.events).toContainEqual(
+      expect.objectContaining({ reason: expect.stringContaining('owned by T01 (.claude/settings.json)') })
+    )
+  })
+
+  it('passes on remarks from reviews of the approved plan only', async () => {
+    const t = await setupEngine({
+      host: [{ output: { subtasks: nodes(1), sizeJustification: '', manualWork: [] } }]
+    })
+    const manifestFile = path.join(t.taskDir, 'data/manifest.json')
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf-8'))
+    const approved: string = manifest.approval.approvedSha256
+    const finding = (severity: string, title: string) => ({
+      id: title,
+      category: 'correctness',
+      severity,
+      title,
+      evidence: 'e',
+      suggestedFix: 's',
+      anchor: { kind: 'plan_section', targetId: 'master', heading: 'Verification Strategy' }
+    })
+    const review = (id: string, targetSha256: string, tag: string) => {
+      const data = {
+        version: 1,
+        id,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        rubric: 'r',
+        reviewerAgentId: 'a',
+        configuredModel: 'm',
+        family: 'anthropic',
+        briefSha256: 'b',
+        targetSha256,
+        approved: true,
+        summary: 's',
+        blockingIssues: [
+          finding('MODERATE', `${tag} moderate`),
+          finding('MINOR', `${tag} minor`),
+          finding('MAJOR', `${tag} major`)
+        ],
+        nonBlockingNotes: [`${tag} note`]
+      }
+      const jsonPath = `data/${id}.json`
+      fs.writeFileSync(path.join(t.taskDir, jsonPath), JSON.stringify(data))
+      manifest.masterReviews = [
+        ...(manifest.masterReviews ?? []),
+        {
+        id,
+        rubric: 'r',
+        jsonPath,
+        markdownPath: `${id}.md`,
+        sha256: 'c',
+        targetSha256,
+        briefSha256: 'b',
+        reviewerAgentId: 'a',
+        family: 'anthropic',
+        approved: true,
+        createdAt: data.createdAt
+        }
+      ]
+    }
+    review('M-R01', 'f'.repeat(64), 'Outdated')
+    review('M-R02', approved, 'Current')
+    fs.writeFileSync(manifestFile, JSON.stringify(manifest))
+
+    await t.engine.runSplit({ slug: SLUG })
+    const prompt = t.host.calls[0]!.prompt
+    for (const text of ['Current moderate', 'Current minor', 'Current note']) expect(prompt).toContain(text)
+    expect(prompt).not.toContain('Current major')
+    expect(prompt).not.toContain('Outdated')
+  })
+
   it('discards a justification within target', async () => {
-    const t = await split([{ subtasks: nodes(10), sizeJustification: 'Not needed.' }])
+    const t = await split([{ subtasks: nodes(10), sizeJustification: 'Not needed.', manualWork: [] }])
     expect(t.saved.sizing).toEqual({ targetSubtasks: { min: 3, max: 10 } })
     expect(t.events).toContainEqual(expect.objectContaining({ reason: 'Split into 10 subtasks' }))
   })
 
   it('adds no dependencies when the graph starts at Wave 1', async () => {
-    const t = await split([{ subtasks: nodes(3), sizeJustification: '' }])
+    const t = await split([{ subtasks: nodes(3), sizeJustification: '', manualWork: [] }])
     expect(t.saved.subtasks.map((n: SubtaskNode) => [n.wave, n.dependsOn])).toEqual([[1, []], [1, []], [1, []]])
   })
 
   it('accepts a single ordinary subtask in Wave 0', async () => {
-    const t = await split([{ subtasks: nodes(1, 0), sizeJustification: '' }])
+    const t = await split([{ subtasks: nodes(1, 0), sizeJustification: '', manualWork: [] }])
     expect(t.saved.subtasks[0]).toMatchObject({ wave: 0, isSharedContractWave0: false, dependsOn: [] })
   })
 
   it('names spec files by subtask ID, replaces old ones and leaves a nested tasks folder alone', async () => {
     const t = await setupEngine({
       host: [
-        { match: { promptIncludes: SPLIT }, output: { subtasks: [node('T02', 2, ['T09']), node('T09', 1)], sizeJustification: '' } }
+        { match: { promptIncludes: SPLIT }, output: { subtasks: [node('T02', 2, ['T09']), node('T09', 1)], sizeJustification: '', manualWork: [] } }
       ]
     })
     const old = path.join(t.taskDir, 'tasks/01-old.md')
@@ -1182,7 +1266,7 @@ describe('split sizing', () => {
   })
 
   it.each(['T1', 'task-1', '../T01'])('rejects the subtask ID %s before writing files', async (id) => {
-    const output = { subtasks: [node(id, 1)], sizeJustification: '' }
+    const output = { subtasks: [node(id, 1)], sizeJustification: '', manualWork: [] }
     const t = await setupEngine({ host: [{ output, repeat: true }] })
     const listing = () => fs.readdirSync(t.taskDir, { recursive: true }).map(String).filter((f) => f.endsWith('.md')).sort()
     const graphFile = path.join(t.taskDir, 'data/03-task-graph.json')

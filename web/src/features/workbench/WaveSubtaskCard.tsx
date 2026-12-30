@@ -10,6 +10,7 @@ import {
   MenuTrigger,
   StatusPill
 } from '../../ui'
+import { ActivityLine, FlakyWarnings } from './ActivityLine'
 
 export function GateChips({
   audit,
@@ -97,6 +98,8 @@ export function WaveSubtaskCard({
           </p>
         )}
 
+        {card.activity && <ActivityLine activity={card.activity} />}
+        <FlakyWarnings flaky={card.flakyChecks} />
         <GateChips audit={card.audit} checks={card.checks} passes={card.passes} />
         {card.unsandboxed && <StatusPill label="Built on this machine" tone="neutral" />}
         {facts.length > 0 && <p className="text-[11px] text-fg-muted">{facts.join(' · ')}</p>}

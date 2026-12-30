@@ -11,6 +11,7 @@ import type {
   StopReason
 } from '../../schemas/implementation'
 import { sha256Text } from '../utils'
+import type { ActivitySink } from './activity'
 import { auditTree, hasCheckpoint, writeBuildWithCheckpoint } from './candidates'
 import { combineCheckCommands } from './checks'
 import { listOpenCodeFindings, nextPassToRun, verifyCodeFindingsLedger } from './codeReview'
@@ -27,7 +28,9 @@ import type {
   WorkItem
 } from './contracts'
 import { raiseEscalation, selectOpenEscalations } from './escalation'
+import { parseRawDiff } from './diffAudit'
 import type { HardenedGit } from './gitPlumbing'
+import { computeFinalGateConfigHash } from './hashing'
 import type { IntegrationTarget } from './integrationBranch'
 import {
   loadImplementationRecords,
@@ -56,6 +59,8 @@ export interface CreateSubtaskRunnerOptions {
   checks: CheckRunner
   reviewer: ReviewInvoker
   lander: Lander
+  /** Display only. */
+  activity?: ActivitySink
 }
 
 export interface SubtaskRunRequest {
@@ -69,7 +74,16 @@ export interface SubtaskRunRequest {
   note?: string
   builderOverride?: string
   /** Only for a wave fix: what the wave gate found. */
-  fix?: { feedback: string; openFindings: CodeFinding[]; passId?: string }
+  fix?: {
+    feedback: string
+    openFindings: CodeFinding[]
+    passId?: string
+    /** Failed command to its fingerprint in the red round that led to this fix. */
+    fingerprints?: Record<string, string>
+    /** Start of the waves the fix covers, for the paths the wave changed. */
+    changedSinceTreeSha?: string
+    cleanupFindingIds?: string[]
+  }
   /** Shared by several requests, such as the fixes of one wave. Default: a new budget. */
   repairs?: { used: number }
   /** Asked between steps. A reason ends the run there and keeps the last checkpoint. */
@@ -112,6 +126,35 @@ const REPAIR_CAUSE: Partial<Record<GateFailure['reason'], BuildCause>> = {
   'scope-violation': 'scope-repair',
   'hook-blocked': 'hook-repair',
   'checks-failed': 'check-repair'
+}
+
+/** What a gate failure looked like, to notice when a repair changed nothing. */
+export interface FailureMark {
+  /** Failed command to its fingerprint. */
+  commands?: Record<string, string>
+  /** For failures without fingerprints of their own commands. */
+  fingerprint?: string
+}
+
+/**
+ * True when every command that failed before fails again in the same way. The gate and a fix
+ * run different command lists, so a fingerprint over a whole record cannot be compared.
+ */
+export function repeatsFailure(before: FailureMark, now: FailureMark): boolean {
+  const commands = Object.entries(before.commands ?? {})
+  if (commands.length > 0 && Object.keys(now.commands ?? {}).length > 0) {
+    return commands.every(([command, fingerprint]) => now.commands![command] === fingerprint)
+  }
+  return before.fingerprint !== undefined && before.fingerprint === now.fingerprint
+}
+
+/** Paths that differ between two trees. */
+export async function changedPathsBetween(
+  git: HardenedGit,
+  fromTreeSha: string,
+  toTreeSha: string
+): Promise<string[]> {
+  return parseRawDiff(await git.rawDiff(fromTreeSha, toTreeSha)).map((e) => e.path)
 }
 
 const joinText = (...parts: Array<string | null | undefined>): string =>
@@ -157,6 +200,8 @@ export function createSubtaskRunner(opts: CreateSubtaskRunnerOptions): SubtaskRu
             evidencePaths: []
           }
         }
+      } finally {
+        opts.activity?.clear(req.item.scopeId)
       }
     }
   }
@@ -174,11 +219,16 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
   // Budgets of this invocation.
   const repairs = req.repairs ?? { used: 0 }
   const roundsUsed = new Map<string, number>()
-  let lastFingerprint: string | null = null
+  const redRound = req.fix?.fingerprints
+  let lastFailure: FailureMark | null =
+    redRound && Object.keys(redRound).length > 0 ? { commands: redRound } : null
   let ledgerRetried = false
+  /** A resumed clean-up keeps the findings it started with. */
+  let cleanupFindingIds = req.fix?.cleanupFindingIds
 
   const load = (): ImplementationRecords => loadImplementationRecords(taskDir)
-  const openFindings = (): CodeFinding[] => listOpenCodeFindings(load(), scopeId)
+  const openFindings = (): CodeFinding[] =>
+    listOpenCodeFindings(load(), scopeId, cleanupFindingIds)
 
   // ── Ending ───────────────────────────────────────────────────────────
 
@@ -222,15 +272,18 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
   const repair = (c: Candidate, failure: GateFailure, cause?: BuildCause): Action => {
     if (signal.aborted || !failure.repairable) return pause(failure, [c.path])
     const feedback = failure.repairMessage ?? failure.message
-    const fingerprint = failure.fingerprint ?? sha256Text(`${failure.reason}\n${feedback}`)
-    if (fingerprint === lastFingerprint) {
+    const mark: FailureMark = {
+      commands: failure.fingerprints,
+      fingerprint: failure.fingerprint ?? sha256Text(`${failure.reason}\n${feedback}`)
+    }
+    if (lastFailure && repeatsFailure(lastFailure, mark)) {
       return pause(failure, [c.path], 'The last repair ended with the same failure, so repairs stopped.')
     }
     if (repairs.used >= autoRepairRounds) {
       return pause(failure, [c.path], `All ${autoRepairRounds} repair round(s) are used.`)
     }
     repairs.used += 1
-    lastFingerprint = fingerprint
+    lastFailure = mark
     return buildFrom(c.build, { cause: cause ?? REPAIR_CAUSE[failure.reason] ?? 'resume', feedback })
   }
 
@@ -301,6 +354,8 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
     let found: BuildRecord | null = null
     for (const build of req.fresh ? [] : unlanded.reverse()) {
       if (build.subtaskSpecSha256 !== item.subtaskSpecSha256) break
+      // A clean-up and a normal fix never continue each other's work.
+      if (Boolean(build.cleanupFindingIds) !== Boolean(cleanupFindingIds)) continue
       // An attempt that changed nothing would only hide the reason of the one before it.
       if (build.status !== 'completed' && build.treeSha === build.startTreeSha) continue
       if (!(await hasCheckpoint(git, build))) continue
@@ -310,6 +365,9 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
     }
 
     const note = req.note && `Guidance from a human:\n\n${req.note}`
+    // A build left over from an earlier run gets one repair before it counts as repeated.
+    if (found) lastFailure = null
+    if (found?.cleanupFindingIds) cleanupFindingIds = found.cleanupFindingIds
     if (!found) {
       const baseTreeSha = await git.treeOf(tipSha)
       return {
@@ -320,7 +378,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
           base: { baseCommitSha: tipSha, baseTreeSha },
           startTreeSha: baseTreeSha,
           feedback: joinText(req.fix?.feedback, note) || undefined,
-          openFindings: req.fix?.openFindings ?? []
+          openFindings: cleanupFindingIds ? openFindings() : (req.fix?.openFindings ?? [])
         }
       }
     }
@@ -352,6 +410,16 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
         feedback: joinText(found.errorMessage ?? 'The last attempt did not finish.', note)
       })
     }
+    const refused = found.cleanupFindingIds && planProblem(found)
+    if (refused) {
+      return buildFrom(found, {
+        cause: 'resume',
+        feedback: joinText(
+          `A clean-up cannot change the plan, so \`escalation\` and \`plan_invalidated\` are not accepted. Fix that finding, or reject it with evidence. You reported:\n\n${refused}`,
+          note
+        )
+      })
+    }
     if (note) return buildFrom(found, { cause: 'resume', feedback: note })
     return {
       do: 'gates',
@@ -374,6 +442,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       cause: plan.cause,
       ...(plan.passId ? { passId: plan.passId } : {}),
       ...(req.builderOverride ? { builderOverride: req.builderOverride } : {}),
+      ...(cleanupFindingIds ? { cleanupFindingIds } : {}),
       baseCommitSha,
       baseTreeSha,
       startTreeSha: plan.startTreeSha,
@@ -463,7 +532,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       c.findingsLedgerVerified ||
       reviews.some((r) => r.buildId === build.id) ||
       records['findings-ledger'].some((l) => l.scopeId === scopeId && l.buildId === build.id)
-    if (accepted || !hasFindings) return null
+    if (accepted || (!hasFindings && !build.cleanupFindingIds)) return null
 
     const verified = await verifyCodeFindingsLedger({
       git,
@@ -473,7 +542,8 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       baseTreeSha: build.baseTreeSha,
       treeSha: build.treeSha,
       codeTreeSha: build.codeTreeSha,
-      entries: build.report?.findingsLedgerEntries ?? []
+      entries: build.report?.findingsLedgerEntries ?? [],
+      ...(build.cleanupFindingIds ? { cleanupFindingIds: build.cleanupFindingIds } : {})
     })
     if (!verified.ok) {
       if (ledgerRetried || !chargePass(build.passId)) {
@@ -490,10 +560,19 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
   const runChecks = async (
     build: BuildRecord,
     tree: { treeSha: string; codeTreeSha: string },
-    audited: DiffAuditResult
+    audited: DiffAuditResult,
+    baseTreeSha: string
   ): Promise<GateOutcome> => {
     const { status } = evaluateChecks(load(), scopeId, { ...ctx, codeTreeSha: tree.codeTreeSha })
     if (status === 'passed') return { ok: true }
+    // A clean-up that left the code as the final gate verified it has nothing new to check.
+    if (build.cleanupFindingIds) {
+      const configHash = computeFinalGateConfigHash(config.implementation)
+      const verified = evaluateChecks(load(), scopeId, {
+        ...ctx, configHash, codeTreeSha: tree.codeTreeSha
+      })
+      if (verified.status === 'passed') return { ok: true }
+    }
     return opts.checks.run({
       ctx,
       scopeId,
@@ -502,6 +581,11 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       ...tree,
       commands,
       audit: audited,
+      changedPaths: await changedPathsBetween(
+        git,
+        req.fix?.changedSinceTreeSha ?? baseTreeSha,
+        tree.treeSha
+      ),
       signal
     })
   }
@@ -596,6 +680,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
   const landingGates = (build: BuildRecord, message: string): LandingGates => ({
     async recheck({ baseTreeSha, treeSha, setupChanged }) {
       if (setupChanged) {
+        opts.activity?.set(scopeId, 'setup')
         const refreshed = await setup.refreshLockfile({ treeSha, signal })
         if (!refreshed.ok) return refreshed
         treeSha = refreshed.treeSha
@@ -603,6 +688,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       let audited = await audit(baseTreeSha, treeSha)
       let blocked = auditFailure(audited)
       if (blocked) return blocked
+      opts.activity?.set(scopeId, 'hooks')
       const hooked = await opts.hooks.runCommitHooks({ baseTreeSha, treeSha, message, signal })
       if (!hooked.ok) return hooked
       if (hooked.treeSha !== treeSha) {
@@ -612,7 +698,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
         if (blocked) return blocked
       }
       const codeTreeSha = await git.computeCodeTreeSha(treeSha, tasksDir)
-      const checked = await runChecks(build, { treeSha, codeTreeSha }, audited)
+      const checked = await runChecks(build, { treeSha, codeTreeSha }, audited, baseTreeSha)
       return checked.ok ? { ok: true, treeSha } : checked
     },
     async rereview({ baseTreeSha, treeSha }) {
@@ -662,6 +748,20 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
 
   const runGates = async (c: Candidate): Promise<Action> => {
     const { report } = c.build
+    const refused = c.build.cleanupFindingIds && planProblem(c.build)
+    // No escalation record: it would block a branch that is ready to merge.
+    if (refused) {
+      return pause(
+        {
+          ok: false,
+          reason: 'review-blocked',
+          message: `The clean-up reported a problem with the plan, which it cannot change: ${refused}`,
+          evidencePaths: [],
+          repairable: false
+        },
+        [c.path]
+      )
+    }
     if (report?.escalation) {
       return escalate(c, report.escalation, { kind: 'build', recordPath: c.path })
     }
@@ -683,6 +783,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       return repair(c, failure, 'resume')
     }
 
+    opts.activity?.set(scopeId, 'setup')
     const refreshed = await setup.refreshLockfile({ treeSha: c.build.treeSha, signal })
     if (!refreshed.ok) return repair(c, refreshed)
     if (refreshed.treeChanged) c = await adoptTree(c, 'lockfile-refresh', refreshed.treeSha)
@@ -693,6 +794,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
 
     let stop = interrupted()
     if (stop) return stop
+    opts.activity?.set(scopeId, 'hooks')
     const hooked = await opts.hooks.runCommitHooks({
       baseTreeSha: c.build.baseTreeSha,
       treeSha: c.build.treeSha,
@@ -709,9 +811,9 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
 
     stop = interrupted()
     if (stop) return stop
-    const checked = await runChecks(c.build, c.build, audited)
+    const checked = await runChecks(c.build, c.build, audited, c.build.baseTreeSha)
     if (!checked.ok) return repair(c, checked)
-    lastFingerprint = null
+    lastFailure = null
 
     return (await runReviews(c)) ?? interrupted() ?? land(c, hooked.message)
   }
@@ -723,6 +825,17 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       (action.do === 'build' ? await build(action.plan) : await runGates(action.candidate))
   }
   return action.outcome
+}
+
+/** What a builder said is wrong with the plan, or null. */
+function planProblem(build: BuildRecord): string | null {
+  const said = [
+    build.report?.escalation?.evidence,
+    ...(build.report?.findingsLedgerEntries ?? [])
+      .filter((e) => e.resolution === 'plan_invalidated')
+      .map((e) => `${e.findingId}: ${e.rationale ?? e.title}`)
+  ].filter(Boolean)
+  return said.length > 0 ? said.join('\n') : null
 }
 
 function latestByReviewer<T extends { reviewerAgentId: string }>(reviews: T[]): T[] {

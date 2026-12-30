@@ -36,6 +36,8 @@ export interface Step {
   status?: BuildRecord['status']
   fail?: GateFailure
   before?: () => void
+  /** Default: `claude-opus`. */
+  agent?: { id: string; family: BuildRecord['family'] }
 }
 export type Verdict = 'approve' | CodeFinding['severity'] | GateFailure
 
@@ -151,8 +153,8 @@ export async function setupRunner(
           ...(req.passId ? { passId: req.passId } : {}),
           status,
           requestedAgentId: 'claude-opus',
-          agentId: 'claude-opus',
-          family: 'anthropic',
+          agentId: step.agent?.id ?? 'claude-opus',
+          family: step.agent?.family ?? 'anthropic',
           configuredModel: 'm',
           baseCommitSha: req.baseCommitSha,
           baseTreeSha: req.baseTreeSha,
@@ -207,10 +209,21 @@ export async function setupRunner(
         treeSha: input.treeSha,
         codeTreeSha: input.codeTreeSha,
         graphSha256: ctx.graphSha256,
-        configHash: ctx.configHash,
+        configHash: input.configHash ?? ctx.configHash,
         imageDigest: null,
         audit: input.audit ?? null,
-        results: [],
+        ...(input.final ? { final: true } : {}),
+        results: input.commands.map((command) => {
+          const failureFingerprint = next === true ? undefined : next.fingerprints?.[command]
+          return {
+            command,
+            status: failureFingerprint ? ('failed' as const) : ('passed' as const),
+            exitCode: failureFingerprint ? 1 : 0,
+            durationMs: 1,
+            outputTail: '',
+            ...(failureFingerprint ? { failureFingerprint } : {})
+          }
+        }),
         passed: next === true,
         failureFingerprint: null
       })

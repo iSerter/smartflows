@@ -7,6 +7,7 @@ import type { CliAgentRegistry } from '@iserter/cli-agents'
 import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
+import { buildId, version } from '../buildInfo'
 import { isClarifyAnsweredForCurrentBrief } from '../engine/clarifyGate'
 import {
   loadProjectConfig,
@@ -103,7 +104,7 @@ export interface CreateSmartFlowsAppOptions {
   gitSync?: GitExecSync
   ghAuthProbe?: () => Promise<GhAuthStatus>
   headlessProbe?: () => Promise<HeadlessProbeResult>
-  sandbox?: Pick<SmartFlowsEngineOptions, 'sandboxRegistry' | 'credentialBridge'>
+  sandbox?: Pick<SmartFlowsEngineOptions, 'sandboxRegistry' | 'credentialBridge' | 'keepAwake'>
   /** How long a request waits for the start of its work. Default: 3 seconds. */
   startLimitMs?: number
   /** Report changes that other programs make on disk. Default: true. */
@@ -416,7 +417,7 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
 
   // ── Public Health & Session Bootstrap ───────────────────────────────
   app.get('/api/health', (c) => {
-    return c.json({ ok: true, service: 'smartflows', version: '0.3.0' })
+    return c.json({ ok: true, service: 'smartflows', version, buildId })
   })
 
   app.post('/api/session', async (c) => {
@@ -805,7 +806,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
                 wave: body.wave,
                 subtaskId: body.subtaskId,
                 builder: body.builder,
-                sandbox: body.sandbox
+                sandbox: body.sandbox,
+                cleanup: body.cleanup
               }
             })
           : {}
@@ -824,7 +826,9 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       const { graph, landedSubtaskIds, wave, subtaskId } = implementation
       if (action === 'implement' && graph && landedSubtaskIds) {
         preview.notes.push(
-          ...(await collectPreviewNotes({ engine, graph, landedSubtaskIds, wave, subtaskId }))
+          ...(await collectPreviewNotes({
+            engine, graph, landedSubtaskIds, wave, subtaskId, cleanup: body.cleanup
+          }))
         )
       }
       const localConsent =

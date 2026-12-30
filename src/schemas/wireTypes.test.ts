@@ -87,8 +87,8 @@ describe('wireTypes compile-time parity', () => {
     expect(_errorCodes).toBe(true)
   })
 
-  it('has no imports in wireTypes, workflowLayers and githubSafety, because the browser loads them', () => {
-    for (const file of ['./wireTypes.ts', './workflowLayers.ts', './githubSafety.ts']) {
+  it('has no imports in wireTypes, workflowLayers, githubSafety and waves, because the browser loads them', () => {
+    for (const file of ['./wireTypes.ts', './workflowLayers.ts', './githubSafety.ts', './waves.ts']) {
       const source = fs.readFileSync(new URL(file, import.meta.url), 'utf-8')
       expect(source, file).not.toMatch(/^\s*(import|export\s[^\n]*\sfrom)\b|\brequire\(|\bimport\(/m)
     }

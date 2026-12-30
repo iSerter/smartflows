@@ -98,6 +98,7 @@ describe('implementation config', () => {
       enabled: false,
       builder: { agent: 'claude-opus', perWave: {}, perSubtask: {}, autoRepairRounds: 2 },
       checks: [],
+      finalChecks: [],
       worktreeSetupCmd: null,
       setup: {
         timeoutMinutes: 15,
@@ -165,6 +166,21 @@ describe('implementation config', () => {
     expect(slots.integration.reviewWaves).toBe('every')
     expect(slots.codeReviewPasses).toEqual([])
     expect(slots.integrationReviewPasses).toEqual(preset.integrationReviewPasses)
+  })
+
+  it('accepts finalChecks and multi-and-final, also on a named workflow', () => {
+    const raw = RawSmartFlowsConfigSchema.parse({
+      implementation: { finalChecks: ['pnpm e2e'], integration: { reviewWaves: 'multi-and-final' } },
+      workflows: {
+        mine: {
+          extends: 'full-factory',
+          implementation: { finalChecks: [], integration: { reviewWaves: 'multi-and-final' } }
+        }
+      }
+    })
+    const resolved = resolveEffectiveConfig(raw).implementation
+    expect(resolved.finalChecks).toEqual(['pnpm e2e'])
+    expect(resolved.integration.reviewWaves).toBe('multi-and-final')
   })
 
   it('checks agent references only when enabled', () => {

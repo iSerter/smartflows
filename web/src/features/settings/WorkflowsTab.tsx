@@ -733,7 +733,10 @@ export function WorkflowsTab({
                     <dd className="font-medium text-fg">
                       {selectedEffective?.implementation?.integration?.reviewWaves === 'final'
                         ? 'Only after the last wave'
-                        : 'After every wave'}
+                        : selectedEffective?.implementation?.integration?.reviewWaves ===
+                            'multi-and-final'
+                          ? 'After waves with several subtasks, and the last wave'
+                          : 'After every wave'}
                     </dd>
                   </div>
                 </dl>
@@ -899,6 +902,11 @@ export function WorkflowsTab({
                     enabled: getWorkflowSlotSource(raw, effectiveSelected, 'implementation.enabled'),
                     builder: getWorkflowSlotSource(raw, effectiveSelected, 'implementation.builder'),
                     checks: getWorkflowSlotSource(raw, effectiveSelected, 'implementation.checks'),
+                    finalChecks: getWorkflowSlotSource(
+                      raw,
+                      effectiveSelected,
+                      'implementation.finalChecks'
+                    ),
                     codeReviewPasses: getWorkflowSlotSource(
                       raw,
                       effectiveSelected,

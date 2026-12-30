@@ -190,3 +190,28 @@ describe('applyAmendSplit', () => {
     expect(error).not.toBeInstanceOf(AmendSplitError)
   })
 })
+
+describe('applyAmendSplit manual work', () => {
+  const entry = (path: string, instructions: string) => ({ path, instructions })
+  const unchangedIds = ['T01', 'T03', 'T04']
+
+  it('replaces a returned path, keeps a missing one and adds a new one', () => {
+    const graph = {
+      ...currentGraph(),
+      manualWork: [entry('.mcp.json', 'old'), entry('opencode.json', 'keep')]
+    }
+    const result = amend({ unchangedIds, manualWork: [entry('.mcp.json', 'new'), entry('.codex/a', 'add')] }, graph)
+    expect(result.graph.manualWork).toEqual([
+      entry('.mcp.json', 'new'),
+      entry('opencode.json', 'keep'),
+      entry('.codex/a', 'add')
+    ])
+  })
+
+  it('works on a graph without a list', () => {
+    expect(amend({ unchangedIds }).graph.manualWork).toEqual([])
+    expect(amend({ unchangedIds, manualWork: [entry('.mcp.json', 'add')] }).graph.manualWork).toEqual([
+      entry('.mcp.json', 'add')
+    ])
+  })
+})

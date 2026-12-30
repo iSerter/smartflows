@@ -20,6 +20,8 @@ export interface LiveAgentRunSummary {
   tokensIn?: number
   tokensOut?: number
   errorMessage?: string
+  /** When the agent last reported something. */
+  lastActivityAt?: string
   recentEvents: CliEvent[]
 }
 
@@ -35,11 +37,14 @@ export class LiveRuns {
       this.running.set(agentRunId, {
         agentRunId, projectId, taskSlug, command, agentId, provider, model, startedAt,
         status: 'running',
+        lastActivityAt: startedAt,
         recentEvents: []
       })
     } else if (ev.type === 'agent-cli-event') {
-      const events = this.running.get(ev.agentRunId)?.recentEvents
-      if (!events) return
+      const run = this.running.get(ev.agentRunId)
+      if (!run) return
+      run.lastActivityAt = new Date().toISOString()
+      const events = run.recentEvents
       events.push(ev.event)
       if (events.length > MAX_EVENTS_PER_RUN) events.shift()
     } else if (ev.type === 'agent-run-finished') {

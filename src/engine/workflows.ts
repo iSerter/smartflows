@@ -22,6 +22,7 @@ import {
   ProposalReviewArtifactSchema,
   TaskGraphArtifactSchema,
   SubtaskNodeSchema,
+  ManualWorkSchema,
   type ClarificationsArtifact,
   type DecisionsArtifact,
   type HumanNote,
@@ -74,6 +75,7 @@ import { AmendSplitPayloadSchema, type DecisionRecord } from '../schemas/impleme
 import { isClarifyAnsweredForCurrentBrief } from './clarifyGate'
 import { loadProjectConfig, runDoctor, type DoctorReport } from './configLoader'
 import { applyTaskGitignorePolicy, maybeAutoCommitTask } from './gitPolicy'
+import { findAgentSettingsPaths } from './implementation/agentSettingsPaths'
 import { AmendSplitError, applyAmendSplit } from './implementation/amendSplit'
 import type {
   CheckOptions,
@@ -109,6 +111,8 @@ import {
   type ImplementationEnv,
   type ImplementResult
 } from './implementation/service'
+import { overlayActivity } from './implementation/activity'
+import type { ImplementationState } from './implementation/contracts'
 import { parseMarkdownHeadings, validateRequiredPlanHeadings } from './headings'
 import { buildDeterministicContext } from './inventory'
 import {
@@ -227,6 +231,27 @@ export type SmartFlowsLiveEvent =
   | { type: 'project-updated' }
   | { type: 'projects-updated' }
 
+/**
+ * Remarks that did not block the approved plan: notes, and `MODERATE` or `MINOR` findings.
+ * Reviews of other versions of the plan do not count.
+ */
+function collectPlanReviewNotes(
+  taskDir: string,
+  reviews: ReadonlyArray<{ jsonPath: string; targetSha256: string }>,
+  approvedSha256: string
+): string[] {
+  return reviews
+    .filter((r) => r.targetSha256 === approvedSha256)
+    .flatMap((r) => {
+      const review = readJsonIfExists(path.join(taskDir, r.jsonPath), MasterReviewArtifactSchema)
+      if (!review) return []
+      const findings = review.blockingIssues
+        .filter((f) => f.severity === 'MODERATE' || f.severity === 'MINOR')
+        .map((f) => `${review.id} ${f.severity}: ${f.title}. ${f.evidence} Suggested: ${f.suggestedFix}`)
+      return [...findings, ...review.nonBlockingNotes.map((n) => `${review.id} note: ${n}`)]
+    })
+}
+
 export class CasConflictError extends Error {
   readonly code = 'CAS_CONFLICT' as const
   readonly currentSha256: string | null
@@ -292,6 +317,8 @@ export interface SmartFlowsEngineOptions {
   registry?: CliAgentRegistry
   lockDir?: string
   workRootDir?: string
+  /** How a build keeps the machine awake. Tests inject a launcher. */
+  keepAwake?: ImplementationEnv['keepAwake']
   onEvent?: (event: SmartFlowsLiveEvent) => void
   /** Internal flag marking a per-worktree delegate engine (never resolves nested delegates). */
   isWorktreeDelegate?: boolean
@@ -323,6 +350,7 @@ export class SmartFlowsEngine {
   readonly workRootDir: string
   private readonly isWorktreeDelegate: boolean
   private readonly onEvent?: (event: SmartFlowsLiveEvent) => void
+  private readonly keepAwake?: SmartFlowsEngineOptions['keepAwake']
   private readonly activeAborts = new Map<string, AbortController>()
   private readonly activeAbortsBySlug = new Map<string, Set<string>>()
   private readonly delegates = new Map<string, SmartFlowsEngine>()
@@ -347,6 +375,7 @@ export class SmartFlowsEngine {
     this.lockDir = opts.lockDir ?? path.join(this.homeDir, 'locks')
     this.workRootDir = opts.workRootDir ?? path.join(this.homeDir, 'work')
     this.onEvent = opts.onEvent
+    this.keepAwake = opts.keepAwake
     this.isWorktreeDelegate = Boolean(opts.isWorktreeDelegate)
     this.injectedSandbox = opts.sandboxRegistry
     this.credentialBridge = opts.credentialBridge
@@ -637,6 +666,7 @@ export class SmartFlowsEngine {
         lockDir: this.lockDir,
         workRootDir: this.workRootDir,
         onEvent: this.onEvent,
+        keepAwake: this.keepAwake,
         isWorktreeDelegate: true,
         credentialBridge: this.credentialBridge
       },
@@ -857,6 +887,10 @@ export class SmartFlowsEngine {
       implementation: implementation?.state,
       workflowIssue: issue
     })
+    // Added after the evaluation, so that nothing is decided from it.
+    if (state.implementation) {
+      state.implementation = this.withActivity(state.implementation, taskDir)
+    }
     return { manifest, state, config, workflow, taskDir }
   }
 
@@ -3165,7 +3199,12 @@ export class SmartFlowsEngine {
       }
 
       const { targetSubtasks } = config.planning.synthesis
-      let graph: Pick<TaskGraphArtifact, 'subtasks' | 'autoSerializedOverlaps'>
+      const planReviewNotes = collectPlanReviewNotes(
+        taskDir,
+        curManifest.masterReviews,
+        curManifest.approval.approvedSha256
+      )
+      let graph: Pick<TaskGraphArtifact, 'subtasks' | 'autoSerializedOverlaps' | 'manualWork'>
       let sizeJustification: string | undefined
       if (landedSubtaskIds.size > 0) {
         const currentGraph = readJsonFile(
@@ -3181,7 +3220,8 @@ export class SmartFlowsEngine {
               landedSubtaskIds: [...landedSubtaskIds],
               hotFiles,
               targetSubtasks,
-              retryError
+              retryError,
+              planReviewNotes
             }),
             AMEND_SPLIT_OUTPUT_JSON_SCHEMA,
             AmendSplitPayloadSchema
@@ -3196,15 +3236,25 @@ export class SmartFlowsEngine {
         }))
       } else {
         const payload = await decompose(
-          buildSplitTaskGraphPrompt({ slug, tasksDir: config.tasksDir, hotFiles, targetSubtasks }),
+          buildSplitTaskGraphPrompt({
+            slug,
+            tasksDir: config.tasksDir,
+            hotFiles,
+            targetSubtasks,
+            planReviewNotes
+          }),
           TASK_GRAPH_OUTPUT_JSON_SCHEMA,
           TaskGraphArtifactSchema.pick({ subtasks: true }).extend({
-            sizeJustification: z.string().optional()
+            sizeJustification: z.string().optional(),
+            manualWork: z.array(ManualWorkSchema).default([])
           })
         ).catch((err) => {
           throw err instanceof AmendSplitError ? new Error(err.problems[0]) : err
         })
-        graph = validateAndNormalizeTaskGraph(payload.subtasks.map((t) => SubtaskNodeSchema.parse(t)))
+        graph = {
+          ...validateAndNormalizeTaskGraph(payload.subtasks.map((t) => SubtaskNodeSchema.parse(t))),
+          manualWork: payload.manualWork
+        }
         sizeJustification = payload.sizeJustification
       }
 
@@ -3218,6 +3268,7 @@ export class SmartFlowsEngine {
         approvedMasterSha256: approvedMasterSha,
         autoSerializedOverlaps: graph.autoSerializedOverlaps,
         sizing: { targetSubtasks, ...(justification ? { justification } : {}) },
+        manualWork: graph.manualWork,
         subtasks: graph.subtasks
       })
 
@@ -3261,11 +3312,20 @@ export class SmartFlowsEngine {
         tokensOut
       })
 
+      const settingsOwners = taskGraph.subtasks.flatMap((t) => {
+        const paths = findAgentSettingsPaths(t.ownedPaths)
+        return paths.length > 0 ? [`${t.id} (${paths.join(', ')})`] : []
+      })
+      const warning =
+        settingsOwners.length > 0
+          ? `. Warning: agent settings cannot be built locally, but are owned by ${settingsOwners.join('; ')}`
+          : ''
+
       const { state } = await this.getTaskStatus(slug)
       this.emitTaskUpdated(
         slug,
         state.badge,
-        `Split into ${renderedPaths.length} subtasks${overTarget ? ` (target ${targetSubtasks.min}–${targetSubtasks.max})` : ''}`
+        `Split into ${renderedPaths.length} subtasks${overTarget ? ` (target ${targetSubtasks.min}–${targetSubtasks.max})` : ''}${warning}`
       )
       return { taskGraph, renderedFiles: renderedPaths, state }
     } catch (err: any) {
@@ -3579,6 +3639,7 @@ export class SmartFlowsEngine {
       homeDir: this.homeDir,
       lockDir: this.lockDir,
       workRootDir: this.workRootDir,
+      keepAwake: this.keepAwake,
       onEvent: this.onEvent
     }
   }
@@ -3819,9 +3880,21 @@ export class SmartFlowsEngine {
   async getImplementation(slug: string): Promise<ImplementationDetail> {
     const { env } = await this.getImplementationOwner(slug, 'lenient')
     await reapStaleInFlightRuns(env.taskDir)
-    return describeRecords(
+    const detail = describeRecords(
       await readImplementationState(env, loadManifest(env.taskDir), loadLiveRuns(env.taskDir))
     )
+    return detail.state
+      ? { ...detail, state: this.withActivity(detail.state, env.taskDir) }
+      : detail
+  }
+
+  /** What only the CLI and the local UI show. */
+  private withActivity(state: ImplementationState, taskDir: string): ImplementationState {
+    return overlayActivity(state, {
+      taskDir,
+      leases: loadLiveRuns(taskDir),
+      workDir: path.join(this.workRootDir, computeRepoId(this.configRoot))
+    })
   }
 
   async getImplementationDiff(

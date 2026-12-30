@@ -24,8 +24,9 @@ import { AgentUnavailableError, resolveCallableAgentId } from '../pairing'
 import { renderNotesMarkdown } from '../renderers'
 import { readJsonIfExists, sha256Text } from '../utils'
 import type { SmartFlowsLiveEvent } from '../workflows'
+import type { ActivitySink } from './activity'
 import { captureTree, checkoutTreeInto, createOwnedDir, exportGuestBase, removeTree } from './buildTrees'
-import { writeBuildWithCheckpoint } from './candidates'
+import { currentAcknowledgements, writeBuildWithCheckpoint } from './candidates'
 import {
   AGENT_SETTINGS_GLOBS,
   PROTECTED_PATH_GLOBS,
@@ -68,6 +69,8 @@ export interface CreateBuilderInvokerOptions {
   createRegistry: (openSession: SandboxedProviderOptions['openSession']) => CliAgentRegistry
   provisionDependencies?: DependencyProvisioner
   onEvent?: (event: SmartFlowsLiveEvent) => void
+  /** Display only. */
+  activity?: ActivitySink
   /** Provider lock directory, when it is not the default. */
   lockDir?: string
   workRootDir?: string
@@ -326,6 +329,7 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
             files: Object.keys(params.contextFiles) as ContextFileKey[]
           },
           tasksDir: config.tasksDir,
+          ...(req.cleanupFindingIds ? { cleanup: true } : {}),
           hotFiles: integration.hotFiles,
           protectedPaths: [...PROTECTED_PATH_GLOBS],
           feedback: req.feedback,
@@ -357,6 +361,7 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
     let result: CliRunResult | null = null
     let problem: string | null = null
     attempts.set(tree, attempt)
+    opts.activity?.set(item.scopeId, 'building', { agentId, agentRunId })
     try {
       result = await queue.enqueue(agent.provider, cliRequest, { runId: agentRunId })
       if (attempt.teardownError) throw attempt.teardownError
@@ -430,6 +435,7 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
         treeSha,
         codeTreeSha,
         subtaskSpecSha256: item.subtaskSpecSha256,
+        ...(req.cleanupFindingIds ? { cleanupFindingIds: req.cleanupFindingIds } : {}),
         audit,
         report: problem ? null : (result.structuredOutput as BuilderReport),
         ...(problem ? { errorMessage: `Builder '${agentId}' ${problem}` } : {}),
@@ -483,6 +489,8 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
         dir: path.join(owned.dir, 'base')
       })
       const context = writeContext(path.join(owned.dir, 'context'), params.contextFiles)
+      // Not inside `fill`, which also runs while the agent is at work.
+      opts.activity?.set(req.item.scopeId, 'setup')
       await fill()
 
       const feedback = [
@@ -525,9 +533,9 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
     const { item, startTreeSha, baseTreeSha } = req
     if (startTreeSha === baseTreeSha) return req
     const accepted = new Set(
-      loadImplementationRecords(taskDir).decision.flatMap((d) =>
-        d.kind === 'ack-protected-paths' && d.subtaskId === item.scopeId ? d.paths : []
-      )
+      currentAcknowledgements(loadImplementationRecords(taskDir))
+        .filter((a) => a.subtaskId === item.scopeId)
+        .map((a) => a.path)
     )
     const restored = await git.restorePaths(
       startTreeSha,

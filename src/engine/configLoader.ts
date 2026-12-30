@@ -20,6 +20,8 @@ import type { SandboxRegistry } from '../sandbox/registry'
 import { selectSandbox } from '../sandbox/select'
 import type { CredentialBridge, SandboxDriverId, SandboxReadiness } from '../sandbox/types'
 import type { TaskGraphArtifact } from '../schemas/artifacts'
+import type { CheckRecord } from '../schemas/implementation'
+import { coveredWaves, longestChain, shouldReviewWave } from '../schemas/waves'
 import {
   RawSmartFlowsConfigSchema,
   type AgentConfig,
@@ -45,7 +47,11 @@ import { toIssues } from '../schemas/zodIssues'
 import { collectAuthAlerts, requiredAgentIds, type WorkflowAlertInput } from './alerts'
 import { checkCodexAuthFilePerms, probeHeadless, type HeadlessProbeResult } from './headless'
 import { checkGitVersion, type GitVersionCheck } from './implementation/gitPlumbing'
+import { combineCheckCommands, requiredCheckCommands } from './implementation/checks'
+import { computeFinalGateConfigHash, computeGateConfigHash } from './implementation/hashing'
 import { findMissingAgent } from './implementation/preflight'
+import { recordRelPath, type ImplementationRecords } from './implementation/records'
+import { assignReviewers, authorRules, collectLandedAuthors } from './implementation/reviewerAssignment'
 import { listDependencyCaches } from './implementation/setup'
 import {
   AgentUnavailableError,
@@ -54,7 +60,6 @@ import {
   NoReviewerAvailableError,
   resolveCallableAgentId,
   selectMasterPassReviewers,
-  selectPassReviewers,
   type ProposalForCrossReview
 } from './pairing'
 import { pruneOrphanedSnapshots } from './snapshots'
@@ -953,6 +958,32 @@ export interface BatchCostPreview {
   byAgent: Record<string, number>
   byProvider: Partial<Record<CliProviderId, number>>
   notes: string[]
+  /** The remaining fields are only for `implement`. */
+  builders?: BuilderPreview[]
+  /** Subtask IDs, the first dependency first. */
+  longestChain?: string[]
+  /** Measured time of one check run, never an estimate of the build. */
+  checkDuration?: { checksMs: number; finalChecksMs?: number; recordPath: string }
+  place?: BuildPlace
+  cleanupFindingCount?: number
+}
+
+export interface BuilderPreview {
+  scopeId: string
+  wave: number
+  agentId: string
+  model: string
+  effort?: string
+  source: 'default' | 'wave' | 'subtask' | 'override'
+  /** The configured agent, when another one builds in its place. */
+  fallbackFor?: string
+}
+
+export interface BuildPlace {
+  backend: string
+  branch: string
+  /** The folder that holds the copies the builders work in. */
+  workDir: string
 }
 
 /** Providers that a sandbox can never run in a phase, whatever this machine has installed. */
@@ -978,6 +1009,42 @@ interface ImplementPreviewInput {
   builder?: string
   /** Backend that overrides the configured one. */
   sandbox?: SandboxBackend
+  /** Landed authors and measured check times. The caller loads them. */
+  records?: Pick<ImplementationRecords, 'build' | 'landing' | 'check'>
+  place?: BuildPlace
+  /** Set for a clean-up: the open findings that it would answer. */
+  cleanupFindingCount?: number
+}
+
+/** The newest baseline that ran exactly these commands under the current settings. */
+function measureChecks(
+  params: ImplementPreviewInput
+): BatchCostPreview['checkDuration'] {
+  const impl = params.config.implementation
+  const local = (params.sandbox ?? impl.sandbox.backend) === 'local'
+  const newest = (final: boolean): { ms: number; record: CheckRecord } | null => {
+    const commands = combineCheckCommands(final ? impl.finalChecks : impl.checks)
+    if (commands.length === 0) return null
+    const configHash = final ? computeFinalGateConfigHash(impl) : computeGateConfigHash(impl)
+    const record = params.records?.check.findLast(
+      (c) =>
+        c.scopeId === 'baseline' &&
+        (c.final ?? false) === final &&
+        c.configHash === configHash &&
+        (c.unsandboxed === true) === local &&
+        // A run that stopped early did not time every command.
+        commands.every((command) => c.results.some((r) => r.command === command))
+    )
+    return record ? { ms: record.results.reduce((sum, r) => sum + r.durationMs, 0), record } : null
+  }
+  const normal = newest(false)
+  if (!normal) return undefined
+  const final = newest(true)
+  return {
+    checksMs: normal.ms,
+    ...(final ? { finalChecksMs: final.ms } : {}),
+    recordPath: recordRelPath('check', normal.record)
+  }
 }
 
 /** Counts runs in the order of the pipeline: subtasks, then the gate of each finished wave. */
@@ -985,7 +1052,7 @@ function previewImplement(
   params: ImplementPreviewInput,
   addRun: (agentId: string, count: number) => void,
   notes: string[]
-): { minRuns: number; maxRuns: number } {
+): { minRuns: number; maxRuns: number; builders: BuilderPreview[] } {
   const { config, graph, wave, subtaskId } = params
   const impl = config.implementation
   const backend = params.sandbox ?? impl.sandbox.backend
@@ -999,9 +1066,11 @@ function previewImplement(
     throw new Error(`The task graph has no wave ${wave}`)
   }
 
+  const cleanup = params.cleanupFindingCount !== undefined
   const landed = new Set(params.landedSubtaskIds)
   const remaining = graph.subtasks.filter(
     (t) =>
+      !cleanup &&
       !landed.has(t.id) &&
       (wave === undefined || t.wave === wave) &&
       (subtaskId === undefined || t.id === subtaskId)
@@ -1038,45 +1107,22 @@ function previewImplement(
     }
   }
 
-  const reviewersFor = (pass: ReviewPassConfig, authors: string[]): string[] => {
-    const authorAgentId = authors[0]!
-    const pick = (over: Partial<ReviewPassConfig>, avoid: string[]): string[] => {
-      try {
-        return selectPassReviewers({
-          pass: { ...pass, ...over },
-          authorAgentId,
-          authorFamily: config.agents[authorAgentId]!.family,
-          config,
-          detections: sandboxDetections('review', backend),
-          context: { subject: 'code', authorRole: 'builder' },
-          avoidAgentIds: [...authors, ...avoid]
-        }).map((r) => r.agentId)
-      } catch (err) {
-        if (err instanceof NoReviewerAvailableError) return []
-        throw err
-      }
-    }
-    const chosen: string[] = []
-    if (Array.isArray(pass.reviewers)) {
-      for (const id of pass.reviewers) {
-        const others = [...chosen, ...pass.reviewers].filter((x) => x !== id)
-        const [found] = [...pick({ reviewers: [id] }, others), ...pick({ reviewers: [id] }, [])]
-        if (found && !chosen.includes(found)) chosen.push(found)
-      }
-    } else if (pass.reviewers === 'all-peers') {
-      chosen.push(...pick({}, []))
-    } else {
-      const wanted = pass.count ?? 1
-      while (chosen.length < wanted) {
-        const more = pick({ count: wanted - chosen.length }, chosen)
-        if (more.length === 0) break
-        chosen.push(...more)
-      }
-    }
-    if (chosen.length === 0) {
+  const reviewersFor = (pass: ReviewPassConfig, authors: string[], subject: string): string[] => {
+    try {
+      return assignReviewers({
+        config,
+        detections: sandboxDetections('review', backend),
+        pass,
+        rules: authorRules(config, params.records ?? { build: [] }, authors),
+        authorAgentIds: authors,
+        standing: [],
+        subject
+      }).map((a) => a.agentId)
+    } catch (err) {
+      if (!(err instanceof NoReviewerAvailableError)) throw err
       note(`No configured agent can review pass '${pass.id}' ${place}, so a run would pause there.`)
+      return []
     }
-    return chosen
   }
 
   const reviseRounds = (passes: ReviewPassConfig[]): number =>
@@ -1090,7 +1136,7 @@ function previewImplement(
     for (const [i, pass] of impl.codeReviewPasses.entries()) {
       const last = i === impl.codeReviewPasses.length - 1
       const rounds = 1 + pass.defaultReviseRounds + (last ? rebase : 0)
-      for (const reviewer of reviewersFor(pass, [builder])) count(reviewer, 1, rounds)
+      for (const reviewer of reviewersFor(pass, [builder], 'code')) count(reviewer, 1, rounds)
     }
   }
 
@@ -1099,35 +1145,84 @@ function previewImplement(
   for (const w of waves) {
     const subtasks = graph.subtasks.filter((t) => t.wave === w)
     if (!subtasks.every((t) => landed.has(t.id) || remainingIds.has(t.id))) continue
-    const finishesNow = subtasks.some((t) => remainingIds.has(t.id))
+    // A clean-up is an integration fix of the last wave, reviewed by every pass.
+    const cleansUp = cleanup && w === waves.at(-1)
+    const finishesNow = cleansUp || subtasks.some((t) => remainingIds.has(t.id))
     // A later landing proves that this gate has passed. Otherwise it may still be open.
     const mayBeOpen =
       w <= lastSelectedWave && !graph.subtasks.some((t) => t.wave > w && landed.has(t.id))
     if (!finishesNow && !mayBeOpen) continue
-    const passes =
-      impl.integration.reviewWaves === 'every' || w === waves.at(-1)
-        ? impl.integrationReviewPasses
-        : []
+    const passes = shouldReviewWave(impl, graph, w) ? impl.integrationReviewPasses : []
 
     const fixer = builderFor(`W${w}`, w)
-    const authors = [...new Set([fixer, ...subtasks.map((t) => builderFor(t.id, w))])]
+    // The review also covers the waves before this one that had none.
+    const covered = new Set(coveredWaves(impl, graph, w))
+    const nodes = graph.subtasks.filter((t) => covered.has(t.wave))
+    const records = params.records ?? { build: [], landing: [] }
+    const real = nodes
+      .filter((t) => landed.has(t.id))
+      .map((t) => ({ t, authors: collectLandedAuthors(records, [t.id]) }))
+    const known = new Set(real.filter((r) => r.authors.length > 0).map((r) => r.t.id))
+    const authors = [
+      ...new Set([
+        ...nodes.filter((t) => !known.has(t.id)).map((t) => builderFor(t.id, t.wave)),
+        ...real.flatMap((r) => r.authors),
+        ...(cleansUp ? [fixer] : []),
+        ...collectLandedAuthors(records, [...covered].map((n) => `W${n}`))
+      ])
+    ]
     for (const pass of passes) {
-      for (const reviewer of reviewersFor(pass, authors)) {
+      for (const reviewer of reviewersFor(pass, authors, `W${w}`)) {
         count(reviewer, finishesNow ? 1 : 0, 1 + pass.defaultReviseRounds)
       }
     }
+    if (cleansUp) count(fixer, 1, 1 + impl.builder.autoRepairRounds)
     // Red wave checks need a fix as well, paid from the wave's repair rounds.
     const revisions = reviseRounds(passes)
-    if (revisions > 0 || impl.checks.length > 0) {
+    if (revisions > 0 || requiredCheckCommands(impl, w === waves.at(-1)).length > 0) {
       count(fixer, 0, revisions + impl.builder.autoRepairRounds)
     }
   }
 
   notes.push(
-    `${remaining.length} subtask(s) to build. Between ${minRuns} and ${maxRuns} runs, depending on repairs and revisions.`,
+    `${cleanup ? `A clean-up of ${params.cleanupFindingCount} open finding(s)` : `${remaining.length} subtask(s) to build`}. Between ${minRuns} and ${maxRuns} runs, depending on repairs and revisions.`,
     'Repeats after a quota or login failure are not counted.'
   )
-  return { minRuns, maxRuns }
+
+  const builders = remaining.map((t): BuilderPreview => {
+    const perSubtask = impl.builder.perSubtask[t.id]
+    const perWave = impl.builder.perWave[String(t.wave)]
+    const requested = params.builder ?? perSubtask ?? perWave ?? impl.builder.agent
+    const agentId = builderFor(t.id, t.wave)
+    const agent = config.agents[agentId]!
+    return {
+      scopeId: t.id,
+      wave: t.wave,
+      agentId,
+      model: agent.model,
+      ...(agent.effort ? { effort: agent.effort } : {}),
+      source: params.builder ? 'override' : perSubtask ? 'subtask' : perWave ? 'wave' : 'default',
+      ...(agentId === requested ? {} : { fallbackFor: requested })
+    }
+  })
+  if (cleanup) {
+    const wave = waves.at(-1)!
+    const perSubtask = impl.builder.perSubtask[`W${wave}`]
+    const perWave = impl.builder.perWave[String(wave)]
+    const requested = params.builder ?? perSubtask ?? perWave ?? impl.builder.agent
+    const agentId = builderFor(`W${wave}`, wave)
+    const agent = config.agents[agentId]!
+    builders.push({
+      scopeId: `W${wave}`,
+      wave,
+      agentId,
+      model: agent.model,
+      ...(agent.effort ? { effort: agent.effort } : {}),
+      source: params.builder ? 'override' : perSubtask ? 'subtask' : perWave ? 'wave' : 'default',
+      ...(agentId === requested ? {} : { fallbackFor: requested })
+    })
+  }
+  return { minRuns, maxRuns, builders }
 }
 
 /**
@@ -1151,6 +1246,9 @@ export function previewBatchCost(params: {
   builder?: string
   /** Backend that overrides the configured one. */
   sandbox?: SandboxBackend
+  records?: ImplementPreviewInput['records']
+  place?: BuildPlace
+  cleanupFindingCount?: number
 }): BatchCostPreview {
   const { config } = params
   const detections = params.detections ?? {}
@@ -1158,6 +1256,7 @@ export function previewBatchCost(params: {
   const byProvider: Partial<Record<CliProviderId, number>> = {}
   const notes: string[] = []
   let range: { minRuns: number; maxRuns: number } | null = null
+  let details: Partial<BatchCostPreview> = {}
 
   const addRun = (agentId: string, count = 1): void => {
     byAgent[agentId] = (byAgent[agentId] ?? 0) + count
@@ -1283,7 +1382,19 @@ export function previewBatchCost(params: {
     notes.push('Implementation is disabled. Set `implementation.enabled` to true in smartflows.json.')
     if (params.action === 'implement') range = { minRuns: 0, maxRuns: 0 }
   } else if (params.action === 'implement') {
-    range = previewImplement(params, addRun, notes)
+    const { builders, ...runs } = previewImplement(params, addRun, notes)
+    range = runs
+    const checkDuration = measureChecks(params)
+    details = {
+      builders,
+      // `previewImplement` has already refused a missing graph.
+      longestChain: longestChain(params.graph!.subtasks),
+      ...(checkDuration ? { checkDuration } : {}),
+      ...(params.place ? { place: params.place } : {}),
+      ...(params.cleanupFindingCount === undefined
+        ? {}
+        : { cleanupFindingCount: params.cleanupFindingCount })
+    }
   } else {
     notes.push('Checks use no AI runs.')
   }
@@ -1299,6 +1410,7 @@ export function previewBatchCost(params: {
     confirmThreshold,
     byAgent,
     byProvider,
-    notes
+    notes,
+    ...details
   }
 }

@@ -18,7 +18,11 @@ import {
   type SandboxSpec
 } from '../../../sandbox/types'
 import type { BuilderReport, CodeFinding } from '../../../schemas/implementation'
-import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../../workflows'
+import {
+  SmartFlowsEngine,
+  type SmartFlowsEngineOptions,
+  type SmartFlowsLiveEvent
+} from '../../workflows'
 
 /** The parts of the engine fixture that a child process can load, so nothing from vitest. */
 
@@ -93,7 +97,9 @@ export function createGuestDriver(script: GuestScript, log: string[]): FakeSandb
       if (spec.phase === 'review') {
         const findings = (await script.review?.({ scopeId, attempt, prompt, spec })) ?? []
         const structuredOutput = {
-          approved: findings.length === 0, summary: 'Checked.', findings, nonBlockingNotes: []
+          // Smaller findings do not block an approval.
+          approved: findings.every((f) => f.severity === 'MODERATE' || f.severity === 'MINOR'),
+          summary: 'Checked.', findings, nonBlockingNotes: []
         }
         return { frames: [fakeAgentResult({ structuredOutput })] }
       }
@@ -154,6 +160,8 @@ export interface CreateEngineOptions {
   /** Sees each planning run on the host while its snapshot still exists. */
   onHostRun?: (req: CliRunRequest) => void
   maxConcurrent?: number
+  /** Default: a launcher that does nothing. */
+  keepAwake?: SmartFlowsEngineOptions['keepAwake']
 }
 
 export function createEngineAt(
@@ -181,6 +189,11 @@ export function createEngineAt(
       ownership: new SandboxOwnership({ homeDir })
     }),
     credentialBridge: bridge,
+    // Stands for the sleep inhibitor, which no test may start.
+    keepAwake: over.keepAwake ?? {
+      platform: 'darwin',
+      launch: () => ({ on: () => undefined, kill: () => undefined, stdin: null })
+    },
     onEvent: (e) => events.push(e)
   })
   return { engine, host, events, homeDir }

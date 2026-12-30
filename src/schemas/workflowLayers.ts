@@ -8,13 +8,14 @@ export type WorkflowChoice = string | null
 export interface WorkflowLayerIntegration {
   branchPrefix?: string
   hotFiles?: string[]
-  reviewWaves?: 'every' | 'final'
+  reviewWaves?: 'every' | 'final' | 'multi-and-final'
 }
 
 export interface WorkflowLayerImplementation {
   enabled?: boolean
   builder?: object
   checks?: string[]
+  finalChecks?: string[]
   worktreeSetupCmd?: string | null
   setup?: object
   codeReviewPasses?: unknown[]
@@ -41,10 +42,11 @@ export interface WorkflowLayerDefinition {
     enabled?: boolean
     builder?: object
     checks?: string[]
+    finalChecks?: string[]
     codeReviewPasses?: unknown[]
     integrationReviewPasses?: unknown[]
     integration?: {
-      reviewWaves: 'every' | 'final'
+      reviewWaves: 'every' | 'final' | 'multi-and-final'
     }
   }
 }
@@ -225,6 +227,12 @@ export function flattenWorkflow(
   const checks = wfImpl?.checks !== undefined ? wfImpl.checks : rawImpl?.checks
   if (checks !== undefined) {
     nextImpl.checks = structuredClone(checks)
+    hasImpl = true
+  }
+  const finalChecks =
+    wfImpl?.finalChecks !== undefined ? wfImpl.finalChecks : rawImpl?.finalChecks
+  if (finalChecks !== undefined) {
+    nextImpl.finalChecks = structuredClone(finalChecks)
     hasImpl = true
   }
 

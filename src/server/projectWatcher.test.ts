@@ -85,6 +85,8 @@ describe('the allowlist', () => {
     ['data/manifest.json', true],
     ['subtasks/T01.md', true],
     ['.smartflows/runtime.json', true],
+    ['.smartflows/implement-activity.json', true],
+    ['.smartflows/logs/implement-claude-abc123.jsonl', false],
     ['.smartflows/task.lock', false],
     ['.smartflows/logs/run.json', false],
     ['.smartflows/staging/plan.md', false],

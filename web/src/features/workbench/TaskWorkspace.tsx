@@ -63,6 +63,8 @@ import {
   pushToast
 } from '../../ui'
 import { useTaskAction, type ActionOutcome } from '../../state/actions'
+import { manualWorkOf, protectedPathsScope, wavePaths } from '../../model/buildActivity'
+import { BuildStatus } from './BuildStatus'
 import { ClarifySheet } from '../clarify/ClarifySheet'
 import { DocumentBar } from './DocumentBar'
 import { EscalationBanner } from './EscalationBanner'
@@ -524,10 +526,8 @@ export function TaskWorkspace({
         openBoard()
         break
       case 'ack-protected-paths': {
-        const subtaskId =
-          implementation?.subtasks.find((t) => t.subtaskId === implementation.pause?.scopeId)?.subtaskId ??
-          implementation?.subtasks.find((t) => t.unacknowledgedProtectedPaths.length > 0)?.subtaskId
-        if (subtaskId) setAcknowledging({ kind: 'protected-paths', subtaskId })
+        const scopeId = implementation ? protectedPathsScope(implementation) : null
+        if (scopeId) setAcknowledging({ kind: 'protected-paths', subtaskId: scopeId })
         else openBoard()
         break
       }
@@ -636,11 +636,17 @@ export function TaskWorkspace({
   }
 
   // Read from the live state, so the sheet always lists what the server would accept.
+  const waitingWave =
+    acknowledging?.kind === 'protected-paths' ? /^W(\d+)$/.exec(acknowledging.subtaskId) : null
   const waitingPaths =
-    acknowledging?.kind === 'protected-paths'
-      ? (implementation?.subtasks.find((t) => t.subtaskId === acknowledging.subtaskId)
-          ?.unacknowledgedProtectedPaths ?? [])
-      : []
+    acknowledging?.kind !== 'protected-paths'
+      ? []
+      : waitingWave
+        ? implementation
+          ? wavePaths(implementation, Number(waitingWave[1]))
+          : []
+        : (implementation?.subtasks.find((t) => t.subtaskId === acknowledging.subtaskId)
+            ?.unacknowledgedProtectedPaths ?? [])
   const acknowledgement: Acknowledgement | null =
     acknowledging?.kind === 'protected-paths' && waitingPaths.length > 0
       ? { ...acknowledging, paths: waitingPaths }
@@ -761,6 +767,18 @@ export function TaskWorkspace({
             detail={detail}
             busy={busyAction}
             onTriggerNextAction={handleNextAction}
+          />
+
+          <BuildStatus
+            projectId={route.projectId}
+            slug={route.slug}
+            state={implementation}
+            manualWork={manualWorkOf(implementation, detail.records?.taskGraph)}
+            canImplement={Boolean(detail.state.canImplement)}
+            stale={error !== null}
+            busy={busyAction}
+            onCleanUp={() => setBuildScope({ cleanup: true })}
+            onReviewPaths={(subtaskId) => setAcknowledging({ kind: 'protected-paths', subtaskId })}
           />
 
           {escalations.length > 0 && (
@@ -1128,7 +1146,7 @@ export function TaskWorkspace({
         busy={busyAction}
         onLaunch={async (payload, allowLocal) => {
           if (allowLocal && (await startAction('allow-local', {})) !== 'accepted') return
-          await runAction('implement', payload, 'Build started')
+          await runAction('implement', payload, payload.cleanup ? 'Clean-up started' : 'Build started')
         }}
       />
 

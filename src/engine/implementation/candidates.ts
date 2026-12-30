@@ -5,6 +5,7 @@ import { HardenedGit } from './gitPlumbing'
 import {
   loadImplementationRecords,
   writeImplementationRecordWithId,
+  type ImplementationRecords,
   type RecordDraft,
   type WrittenRecord
 } from './records'
@@ -36,9 +37,24 @@ export async function auditTree(params: {
     config: params.config,
     trackedHooksDir: params.trackedHooksDir,
     readSymlinkTarget: (entry) => links.get(entry.newSha) ?? null,
-    acknowledgements: loadImplementationRecords(params.taskDir).decision.flatMap((d) =>
-      d.kind === 'ack-protected-paths' ? d.paths.map((path) => ({ subtaskId: d.subtaskId, path })) : []
-    )
+    acknowledgements: currentAcknowledgements(loadImplementationRecords(params.taskDir))
+  })
+}
+
+/**
+ * Accepted protected paths. For a wave scope, an acceptance from before its latest landing
+ * does not count: the human has not seen what came after.
+ */
+export function currentAcknowledgements(
+  records: Pick<ImplementationRecords, 'decision' | 'landing'>
+): Array<{ subtaskId: string; path: string }> {
+  return records.decision.flatMap((d) => {
+    if (d.kind !== 'ack-protected-paths') return []
+    const landed = /^W\d+$/.test(d.subtaskId)
+      ? records.landing.findLast((l) => l.scopeId === d.subtaskId)
+      : undefined
+    if (landed && Date.parse(d.createdAt) < Date.parse(landed.createdAt)) return []
+    return d.paths.map((path) => ({ subtaskId: d.subtaskId, path }))
   })
 }
 

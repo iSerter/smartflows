@@ -43,6 +43,7 @@ export function filtersForEvent(ev: LiveEventWire): QueryFilters[] {
  */
 export class LiveSync {
   private readonly followUps = new Map<string, Promise<void>>()
+  private readonly silences = new Map<string, Promise<void>>()
   private pending: QueryFilters[] = []
   private flushTimer: ReturnType<typeof setTimeout> | null = null
   private resyncTimer: ReturnType<typeof setTimeout> | null = null
@@ -97,6 +98,23 @@ export class LiveSync {
     )
   }
 
+  /**
+   * Loads a task once before the page warns that an agent is silent, because output causes no
+   * reload and the data may be stale. `silence` names one stretch without output.
+   */
+  checkSilence(pid: string, slug: string, silence: string): Promise<void> {
+    const key = JSON.stringify([pid, slug, silence])
+    let check = this.silences.get(key)
+    if (!check) {
+      // The query hands its data to the page on a timer, which has to run first.
+      check = this.refetchTask(pid, slug).then(
+        () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+      )
+      this.silences.set(key, check)
+    }
+    return check
+  }
+
   refetchProject(pid: string): Promise<void> {
     return this.refetch({ queryKey: queryKeys.project(pid) })
   }
@@ -110,6 +128,7 @@ export class LiveSync {
     if (this.resyncTimer !== null) clearTimeout(this.resyncTimer)
     this.flushTimer = this.resyncTimer = null
     this.pending = []
+    this.silences.clear()
   }
 
   /** Returns false in a hidden tab, which only marks its data and loads it when it is shown. */

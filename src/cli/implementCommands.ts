@@ -5,21 +5,40 @@ import path from 'node:path'
 import type { Command } from 'commander'
 import { previewBatchCost, type BatchCostPreview, type DoctorReport } from '../engine/configLoader'
 import { HardenedGit } from '../engine/implementation/gitPlumbing'
+import {
+  openBranchResult,
+  openSubtaskResult,
+  removeOpenedResult,
+  type OpenResult
+} from '../engine/implementation/openResult'
 import { findUncommittedOwnedPaths, requireApprovedGraph } from '../engine/implementation/preflight'
-import { recordRelPath } from '../engine/implementation/records'
+import { loadImplementationRecords, recordRelPath } from '../engine/implementation/records'
 import { selectSubtasks } from '../engine/implementation/scheduler'
-import type { CheckResult, ImplementResult } from '../engine/implementation/service'
+import {
+  requireCleanupPossible,
+  type CheckResult,
+  type ImplementResult
+} from '../engine/implementation/service'
 import type { EvaluatedTaskState } from '../engine/state'
 import { SmartFlowsEngine, type SmartFlowsLiveEvent } from '../engine/workflows'
+import { loadImplementationPreview } from '../server/implementationRoutes'
 import { DEFAULT_DOCKER_IMAGE } from '../sandbox/drivers/docker'
 import { DEFAULT_TART_IMAGE } from '../sandbox/drivers/tart'
 import { SandboxBackendSchema, type EffectiveSmartFlowsConfig, type SandboxBackend } from '../schemas/config'
 import type { StopReason } from '../schemas/implementation'
-import type { ImplementationStateWire } from '../schemas/wireTypes'
+import type {
+  ImplementationActivityWire,
+  ImplementationStateWire,
+  ManualWorkWire,
+  MinorFindingWire
+} from '../schemas/wireTypes'
+import { longestChain } from '../schemas/waves'
+import { detachAndWait } from './detach'
 import {
   delegateActionToServer,
-  isLocalServerOnline,
+  OUTDATED_SERVER_MESSAGE,
   postToServer,
+  probeLocalServer,
   readLocalServerToken
 } from './serverClient'
 
@@ -27,8 +46,7 @@ export const EXIT_PAUSED = 42
 /** The terminal let go of a run that a server still owns. */
 export const EXIT_DETACHED = 130
 
-const START_TIMEOUT_MS = 180_000
-const LOG_TAIL_BYTES = 4_000
+const SILENCE_WARNING_MS = 5 * 60_000
 
 export interface SignalSource {
   on(signal: 'SIGINT' | 'SIGTERM', listener: () => void): unknown
@@ -108,20 +126,46 @@ function command(ref: Pick<TaskRef, 'repoRoot'>, ...args: string[]): string {
 const evidence = (ref: TaskRef, relPath: string): string =>
   path.join(ref.taskDir, 'data', '04-implementation', relPath)
 
+/** True for a clean-up that stopped before landing, next to a branch that is still ready. */
+function hasStoppedCleanup(state: { implementation?: unknown } | undefined): boolean {
+  const impl = state?.implementation as ImplementationStateWire | undefined
+  return Boolean(impl?.readyToMerge && impl.cleanup)
+}
+
+/** Names the backend of the last run, because a clean-up has to run where the build did. */
+function cleanupCommandFor(ref: TaskRef, state: { implementation?: unknown } | undefined): string {
+  const backend = (state?.implementation as ImplementationStateWire | undefined)?.backend
+  return command(ref, 'implement', ref.slug, '--cleanup', ...(backend ? ['--sandbox', backend] : []))
+}
+
+/** The command that continues after a pause. */
+const againCommand = (
+  ref: TaskRef,
+  state: { implementation?: unknown } | undefined,
+  cleanup: boolean
+): string =>
+  cleanup ? cleanupCommandFor(ref, state) : command(ref, 'implement', ref.slug, '--resume')
+
 /** The single most useful command after a pause. */
 export function nextCommand(
   ref: TaskRef,
   reason: Pick<StopReason, 'reason' | 'scopeId' | 'message'>,
-  state?: Pick<EvaluatedTaskState, 'resolution' | 'canImplement'>
+  state?: Pick<EvaluatedTaskState, 'resolution' | 'canImplement'> &
+    Partial<Pick<EvaluatedTaskState, 'implementation'>>,
+  /** The pause is that of a clean-up. */
+  cleanup = hasStoppedCleanup(state)
 ): string {
   const { slug } = ref
   const { message, scopeId } = reason
   const isSubtask = scopeId !== undefined && scopeId !== 'baseline' && !/^W\d+$/.test(scopeId)
-  const resume = command(ref, 'implement', slug, '--resume')
+  // `--resume` would return at once after a clean-up, because the task is ready.
+  const resume = againCommand(ref, state, cleanup)
   if (state?.resolution) return command(ref, 'reopen', slug)
   switch (reason.reason) {
     case 'protected-path':
-      return isSubtask ? command(ref, 'ack-protected-paths', slug, '--subtask', scopeId) : resume
+      return isSubtask || /^W\d+$/.test(scopeId ?? '')
+        ? command(ref, 'ack-protected-paths', slug, '--subtask', scopeId!)
+        : resume
     case 'baseline-red':
       return command(ref, 'ack-baseline', slug)
     case 'approval-changed':
@@ -145,19 +189,40 @@ export function nextCommand(
   }
 }
 
+type PauseState = Pick<EvaluatedTaskState, 'resolution' | 'canImplement'> &
+  Partial<Pick<EvaluatedTaskState, 'implementation'>>
+
+/** The `open` command for what a pause left behind, or null when there is nothing to look at. */
+function openCommandFor(ref: TaskRef, scopeId: string | undefined, state?: PauseState): string | null {
+  const impl = state?.implementation as ImplementationStateWire | undefined
+  if (!scopeId || !impl) return null
+  if (impl.subtasks.some((t) => t.subtaskId === scopeId && t.latestBuildId)) {
+    return command(ref, 'open', ref.slug, '--subtask', scopeId)
+  }
+  return /^W\d+$/.test(scopeId) && impl.tipSha ? command(ref, 'open', ref.slug) : null
+}
+
 function pauseLines(
   ref: TaskRef,
   reasons: Array<Pick<StopReason, 'reason' | 'scopeId' | 'message' | 'evidencePaths'>>,
-  state?: Pick<EvaluatedTaskState, 'resolution' | 'canImplement'>
+  state?: PauseState,
+  cleanup = hasStoppedCleanup(state),
+  heading = 'Paused'
 ): string[] {
   const [first, ...rest] = reasons
-  if (!first) return [`Next: ${command(ref, 'implement', ref.slug, '--resume')}`]
+  const again = againCommand(ref, state, cleanup)
+  if (!first) return [`Next: ${again}`]
+  // A wave has to be acknowledged and then continued.
+  const then = first.reason === 'protected-path' && /^W\d+$/.test(first.scopeId ?? '')
   const label = (r: typeof first): string => (r.scopeId ? `${r.reason}, ${r.scopeId}` : r.reason)
+  const open = openCommandFor(ref, first.scopeId, state)
   return [
-    `Paused (${label(first)}): ${indent(first.message)}`,
+    `${heading} (${label(first)}): ${indent(first.message)}`,
     ...first.evidencePaths.map((p) => `  Evidence: ${plain(evidence(ref, p))}`),
     ...rest.map((r) => `  Also (${label(r)}): ${indent(r.message, '    ')}`),
-    `Next: ${nextCommand(ref, first, state)}`
+    ...(open ? [`Look at the files: ${open}`] : []),
+    `Next: ${nextCommand(ref, first, state, cleanup)}`,
+    ...(then ? [`Then: ${again}`] : [])
   ]
 }
 
@@ -181,7 +246,18 @@ export function mergeLines(params: {
   branch: string
   sha: string
   github: boolean
+  /** The command that puts the result into a folder to try it. */
+  openCommand?: string
+  manualWork?: ManualWorkWire[]
+  minorFindings?: MinorFindingWire[]
+  /** The command that cleans up the findings. */
+  cleanupCommand?: string
 }): string[] {
+  const extra = [
+    ...(params.openCommand ? [`  To try it first: ${params.openCommand}`] : []),
+    ...minorFindingLines(params.minorFindings, params.cleanupCommand),
+    ...manualWorkLines(params.manualWork)
+  ]
   const repo = shellQuote(params.repoRoot)
   const branch = shellQuote(params.branch)
   const header = [`Ready to merge: ${params.branch}`, `  Commit: ${params.sha}`]
@@ -191,24 +267,97 @@ export function mergeLines(params: {
       '  SmartFlows does not merge. `smartflows serve` keeps the pull request up to date.',
       '  Check that it holds this commit, then merge it on GitHub or run:',
       `    cd ${repo} && gh pr view ${branch}`,
-      `    cd ${repo} && gh pr merge ${branch} --merge`
+      `    cd ${repo} && gh pr merge ${branch} --merge`,
+      ...extra
     ]
   }
   // The commit and not the branch, because the branch could move after the last gate.
   return [
     ...header,
     '  SmartFlows does not merge. To do it, check out the receiving branch and run:',
-    `    git -C ${repo} merge --no-ff -m ${shellQuote(`Merge ${params.branch}`)} ${shellQuote(params.sha)}`
+    `    git -C ${repo} merge --no-ff -m ${shellQuote(`Merge ${params.branch}`)} ${shellQuote(params.sha)}`,
+    ...extra
+  ]
+}
+
+/** All of it comes from a model. */
+function minorFindingLines(
+  findings: MinorFindingWire[] | undefined,
+  cleanupCommand: string | undefined
+): string[] {
+  if (!findings?.length) return []
+  return [
+    'Open findings, which do not block the merge:',
+    ...findings.map((f) => {
+      const at = `${f.file}${f.startLine ? `:${f.startLine}` : ''}`
+      const fixed = f.maybeFixed ? ' (may already be fixed)' : ''
+      return `  - ${indent(f.id, '    ')} ${f.severity} ${indent(at, '    ')}: ${indent(f.title, '    ')}${fixed}`
+    }),
+    ...(cleanupCommand ? [`  Optional clean-up: ${cleanupCommand}`] : [])
+  ]
+}
+
+/** All of it comes from a model. */
+function manualWorkLines(manualWork: ManualWorkWire[] | undefined): string[] {
+  if (!manualWork?.length) return []
+  return [
+    'To be done by hand, because the build cannot change these files:',
+    ...manualWork.map((w) => `  - ${indent(w.path, '    ')}: ${indent(w.instructions, '    ')}`)
+  ]
+}
+
+/** What `split` adds about a new task graph. */
+export function describeSplit(graph: {
+  subtasks?: ReadonlyArray<{ id: string; dependsOn?: readonly string[] }>
+  manualWork?: ManualWorkWire[]
+}): string[] {
+  const subtasks = graph.subtasks ?? []
+  const chain = longestChain(subtasks.map((t) => ({ id: t.id, dependsOn: t.dependsOn ?? [] })))
+  return [
+    ...(chain.length > 0
+      ? [`Longest dependency chain: ${plain(chain.join(' → '))} (${chain.length} of ${subtasks.length} subtask(s))`]
+      : []),
+    ...manualWorkLines(graph.manualWork)
   ]
 }
 
 type ImplementOutcome = Pick<
   ImplementResult,
   'outcome' | 'reasons' | 'escalations' | 'warnings' | 'branch' | 'tipSha'
-> & { state?: Pick<EvaluatedTaskState, 'resolution' | 'canImplement'> }
+> &
+  Partial<Pick<ImplementResult, 'runId'>> & {
+    state?: PauseState
+    /** The command asked for a clean-up. */
+    cleanup?: boolean
+  }
 
-const isGithubTask = async (engine: SmartFlowsEngine, slug: string): Promise<boolean> =>
-  (await engine.getTaskStatus(slug)).origin?.kind === 'github'
+async function readyLines(
+  engine: SmartFlowsEngine,
+  ref: TaskRef,
+  branch: string,
+  sha: string
+): Promise<string[]> {
+  const { origin, state } = await engine.getTaskStatus(ref.slug)
+  const impl = state.implementation as ImplementationStateWire | undefined
+  return mergeLines({
+    repoRoot: ref.repoRoot,
+    branch,
+    sha,
+    github: origin?.kind === 'github',
+    openCommand: command(ref, 'open', ref.slug),
+    manualWork: impl?.manualWork,
+    minorFindings: impl?.minorFindings,
+    cleanupCommand: cleanupCommandFor(ref, state)
+  })
+}
+
+/** A warning next to the ready state. */
+function stoppedCleanupLines(ref: TaskRef, state: PauseState): string[] {
+  const impl = state.implementation as ImplementationStateWire
+  const { wave, reason, message, evidencePaths } = impl.cleanup!
+  const pause = { reason, scopeId: `W${wave}`, message, evidencePaths }
+  return pauseLines(ref, [pause], state, true, '⚠ The clean-up stopped')
+}
 
 /** Prints how a run ended and returns the exit code. */
 async function reportOutcome(
@@ -223,20 +372,89 @@ async function reportOutcome(
     if (!result.branch || !result.tipSha) {
       throw new Error('The run is ready to merge, but its branch is unknown. Run `smartflows status`.')
     }
-    const github = await isGithubTask(engine, ref.slug)
-    print(mergeLines({ repoRoot: ref.repoRoot, branch: result.branch, sha: result.tipSha, github }))
+    print(await readyLines(engine, ref, result.branch, result.tipSha))
+    return 0
+  }
+  // Stopped before landing: nothing moved, and the branch can still be merged.
+  if (
+    result.outcome === 'paused' &&
+    result.runId &&
+    hasStoppedCleanup(result.state) &&
+    result.branch &&
+    result.tipSha
+  ) {
+    print(await readyLines(engine, ref, result.branch, result.tipSha))
+    print(stoppedCleanupLines(ref, result.state!))
     return 0
   }
   if (result.outcome === 'escalated') {
     print(escalationLines(ref, result.escalations))
   } else if (result.outcome === 'cancelled') {
     ctx.out('Cancelled. Finished steps are kept.')
-    const again = result.state?.resolution ? ['reopen', ref.slug] : ['implement', ref.slug, '--resume']
-    ctx.out(`Next: ${command(ref, ...again)}`)
+    const cleanup = Boolean(result.cleanup) && hasStoppedCleanup(result.state)
+    const next = result.state?.resolution
+      ? command(ref, 'reopen', ref.slug)
+      : againCommand(ref, result.state, cleanup)
+    ctx.out(`Next: ${next}`)
   } else {
-    print(pauseLines(ref, result.reasons, result.state))
+    const impl = result.state?.implementation as ImplementationStateWire | undefined
+    const cleanup = Boolean(result.cleanup && impl?.readyToMerge)
+    print(pauseLines(ref, result.reasons, result.state, cleanup || hasStoppedCleanup(result.state)))
   }
   return EXIT_PAUSED
+}
+
+function duration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  return minutes < 60
+    ? `${minutes}m ${seconds % 60}s`
+    : `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+}
+
+function activityLines(scopeId: string, activity: ImplementationActivityWire): string[] {
+  const since = (at: string): number => Date.now() - Date.parse(at)
+  const { phase, agentId, agentRunId, startedAt, lastActivityAt } = activity
+  // Only an agent writes output. An agent that has written none yet is silent from the start.
+  const heard = lastActivityAt ?? (agentRunId ? startedAt : undefined)
+  const parts = [
+    phase,
+    ...(agentId ? [plain(agentId)] : []),
+    `for ${duration(since(startedAt))}`,
+    ...(lastActivityAt ? [`last output ${duration(since(lastActivityAt))} ago`] : [])
+  ]
+  const lines = [`  ${plain(scopeId)}: ${parts.join(' · ')}`]
+  if (heard && since(heard) >= SILENCE_WARNING_MS) {
+    lines.push(
+      `  ⚠ No output from ${plain(scopeId)} for ${duration(since(heard))}. The agent may be thinking, or the machine may have slept.`
+    )
+  }
+  return lines
+}
+
+/** What a running or unfinished build is doing, and what it found on the way. */
+function progressLines(ref: TaskRef, impl: ImplementationStateWire): string[] {
+  const scopes = [
+    ...impl.subtasks.map((t) => ({ ...t, scopeId: t.subtaskId })),
+    ...impl.waves.map((w) => ({ ...w, scopeId: `W${w.wave}` }))
+  ]
+  const lines = scopes.flatMap((s) => (s.activity ? activityLines(s.scopeId, s.activity) : []))
+  if (impl.activeBuilder) lines.push(`  Builder: ${plain(impl.activeBuilder)}`)
+  if (impl.workDir) {
+    lines.push(`  Builders work in copies under ${plain(impl.workDir)}. Your checkout does not change.`)
+  }
+  for (const flaky of scopes.flatMap((s) => s.flakyChecks ?? [])) {
+    const files = flaky.files.length > 0 ? ` (${flaky.files.join(', ')})` : ''
+    lines.push(
+      `  ⚠ Flaky check in ${plain(flaky.scopeId)}: \`${indent(flaky.command, '    ')}\` failed once and passed when repeated${plain(files)}`,
+      `    Evidence: ${plain(evidence(ref, flaky.recordPath))}`
+    )
+  }
+  if (!impl.readyToMerge && impl.lastVerifiedCommitSha) {
+    lines.push(`  Last verified commit, which can still be merged: ${plain(impl.lastVerifiedCommitSha)}`)
+  }
+  return lines
 }
 
 /** Wave progress and the reason of a pause, for `status`, `run` and `wait`. */
@@ -245,7 +463,7 @@ export function describeImplementation(
   state: EvaluatedTaskState,
   part: 'all' | 'pause' = 'all'
 ): string[] {
-  const impl = state.implementation
+  const impl = state.implementation as ImplementationStateWire | undefined
   if (!impl?.started) return []
   const lines: string[] = []
   if (part === 'all') {
@@ -257,8 +475,21 @@ export function describeImplementation(
       const subtasks = w.subtaskIds.map((id) => `${id}:${byId.get(id)?.status ?? 'unknown'}`).join(', ')
       lines.push(`  Wave ${w.wave} [${w.status}] ${subtasks}`)
     }
+    lines.push(...progressLines(ref, impl))
     if (impl.subtasks.some((t) => t.unsandboxed)) lines.push('  Some work was done on this machine, without a sandbox.')
     lines.push(...impl.warnings.map((w) => `  ⚠ ${indent(w)}`))
+  }
+  if (impl.readyToMerge && !state.resolution) {
+    if (part === 'all') {
+      lines.push(
+        ...minorFindingLines(
+          impl.minorFindings,
+          cleanupCommandFor(ref, state)
+        ),
+        ...manualWorkLines(impl.manualWork)
+      )
+    }
+    if (impl.cleanup) lines.push(...stoppedCleanupLines(ref, state))
   }
   if (impl.openEscalations.length > 0) lines.push(...escalationLines(ref, impl.openEscalations))
   else if (impl.pause && !state.resolution) lines.push(...pauseLines(ref, [impl.pause], state))
@@ -404,7 +635,10 @@ export async function delegateLongAction<T>(
 ): Promise<Delegated<T>> {
   const { config, repoRoot, slug, action } = params
   const token = readLocalServerToken()
-  if (!token || !(await isLocalServerOnline(config))) return { delegated: false }
+  if (!token) return { delegated: false }
+  const probe = await probeLocalServer(config)
+  if (probe === 'offline') return { delegated: false }
+  if (probe === 'outdated') throw new Error(OUTDATED_SERVER_MESSAGE)
   const serverUrl = `http://${config.server.host}:${config.server.port}`
   await postToServer({ path: '/api/projects', body: { path: repoRoot }, serverUrl })
 
@@ -459,20 +693,23 @@ export async function delegateLongAction<T>(
 async function runDelegated<T>(
   ctx: CliContext,
   params: DelegateParams,
-  canStop: boolean
+  /** Writes the stop request from here. Null when the action has no steps to stop. */
+  stopHere: (() => Promise<{ stopping: boolean }>) | null
 ): Promise<Delegated<T>> {
   const connection = new AbortController()
   return withInterrupts(
     ctx.signals,
     {
       async first() {
-        if (!canStop) return false
+        if (!stopHere) return false
         try {
           const res = await delegateActionToServer<{ stopping: boolean }>({
             ...params, action: 'stop-implementation', payload: {}
           })
+          // Not delegated: the server was rebuilt meanwhile. Its runner reads the request.
+          const { stopping } = res.delegated ? res.data : await stopHere()
           ctx.warn(
-            res.delegated && res.data.stopping
+            stopping
               ? 'The server stops the run after its current step. Interrupt again to stop watching.'
               : 'The server has no run to stop yet. Interrupt again to stop watching.'
           )
@@ -533,6 +770,7 @@ interface ImplementCliOptions {
   resume?: boolean
   fresh?: boolean
   note?: string
+  cleanup?: boolean
   detach?: boolean
   yes?: boolean
 }
@@ -552,6 +790,29 @@ type Prepared =
   | { ready: true; ref: TaskRef; config: EffectiveSmartFlowsConfig; previousRunId?: string }
   | { ready: false; exitCode: number }
 
+function startLines(ref: TaskRef, where: string, preview: BatchCostPreview): string[] {
+  const { builders = [], longestChain: chain = [], checkDuration, place } = preview
+  const lines = [`Implementation (experimental) of '${ref.slug}' ${where}`]
+  if (place) {
+    lines.push(`  Branch: ${plain(place.branch)} · copies under ${plain(place.workDir)}`)
+  }
+  lines.push(`  Runs: at least ${preview.minRuns ?? 0}, at worst ${preview.maxRuns ?? preview.totalPlannedRuns}`)
+  if (builders.length > 0) lines.push('  Builders:')
+  for (const b of builders) {
+    const model = [b.model, b.effort && `effort ${b.effort}`].filter(Boolean).join(', ')
+    const fallback = b.fallbackFor ? `, as fallback for ${b.fallbackFor}` : ''
+    const source = b.source === 'default' ? 'default' : `set by ${b.source}`
+    lines.push(`    ${plain(`${b.scopeId} (wave ${b.wave}): ${b.agentId} (${model}) · ${source}${fallback}`)}`)
+  }
+  if (chain.length > 0) lines.push(`  Longest dependency chain: ${plain(chain.join(' → '))}`)
+  if (checkDuration) {
+    const { checksMs, finalChecksMs } = checkDuration
+    const final = finalChecksMs === undefined ? '' : `, the final checks ${duration(finalChecksMs)}`
+    lines.push(`  Measured: one run of the checks took ${duration(checksMs)}${final}. This is not the time of the build.`)
+  }
+  return lines
+}
+
 /** Validates the request, shows what it may cost and asks. Starts nothing. */
 async function prepareImplement(
   ctx: CliContext,
@@ -563,6 +824,10 @@ async function prepareImplement(
   const { wave, subtask: subtaskId, builder } = opts
   if (opts.fresh && subtaskId === undefined) throw new Error('--fresh needs --subtask <TXX>.')
   if (opts.fresh && opts.resume) throw new Error('Use either --fresh or --resume, not both.')
+  const { cleanup } = opts
+  if (cleanup && (wave !== undefined || subtaskId !== undefined || opts.fresh)) {
+    throw new Error('--cleanup cannot be combined with --wave, --subtask or --fresh.')
+  }
   const { config } = await engine.requireTaskConfig(slug)
   if (builder !== undefined && !Object.hasOwn(config.agents, builder)) {
     throw new Error(`Unknown agent '${builder}'. Known: ${Object.keys(config.agents).join(', ')}`)
@@ -577,7 +842,7 @@ async function prepareImplement(
     ready: false,
     exitCode: await reportOutcome(ctx, engine, ref, {
       reasons: [], escalations: [], warnings: [],
-      branch: impl.branch ?? null, tipSha: impl.tipSha ?? null, state,
+      branch: impl.branch ?? null, tipSha: impl.tipSha ?? null, state, cleanup,
       ...result
     })
   })
@@ -594,13 +859,27 @@ async function prepareImplement(
   // `backend` is the one of the last run. Asked for the other environment, the gate runs again.
   const sameBackend =
     opts.sandbox === undefined || (opts.sandbox === 'local') === (impl.backend === 'local')
-  if (impl.readyToMerge && sameBackend && wave === undefined && subtaskId === undefined) {
+  if (cleanup) {
+    requireCleanupPossible(ref.slug, impl, {
+      configured: config.implementation.sandbox.backend,
+      sandbox: opts.sandbox
+    })
+  } else if (impl.readyToMerge && sameBackend && wave === undefined && subtaskId === undefined) {
     return finish({ outcome: 'ready-to-merge' })
   }
-  const subtasks = selectSubtasks(graph.subtasks, impl, { wave, subtaskId })
+  // A clean-up may change the files of every subtask.
+  const subtasks = cleanup ? graph.subtasks : selectSubtasks(graph.subtasks, impl, { wave, subtaskId })
+  // Loaded like the API does it, so that both show the same preview.
   const preview = previewBatchCost({
-    action: 'implement', config, graph, landedSubtaskIds: impl.landedSubtaskIds, wave, subtaskId, builder,
-    sandbox: opts.sandbox
+    ...(await loadImplementationPreview({
+      engine,
+      slug: ref.slug,
+      action: 'implement',
+      config,
+      options: { wave, subtaskId, builder, sandbox: opts.sandbox, cleanup }
+    })),
+    action: 'implement',
+    config
   })
 
   const selection = await engine
@@ -613,6 +892,9 @@ async function prepareImplement(
       reasons: [{ reason: 'sandbox-unavailable', message, evidencePaths: [] }]
     })
   }
+  // Before the consent text, so that the human knows what they agree to.
+  const place = selection.unsandboxed ? 'on this machine' : `in the ${selection.driverId} sandbox`
+  startLines(ref, place, preview).forEach((l) => ctx.warn(l))
   const missing = engine.getMissingLocalConsent(ref.slug, opts.sandbox)
   if (missing) {
     const pause = { reason: 'local-consent' as const, message: missing.text, evidencePaths: [] }
@@ -624,9 +906,6 @@ async function prepareImplement(
     if (!agreed) return finish({ outcome: 'paused', reasons: [pause] })
     await engine.allowLocalBuild({ slug: ref.slug })
   }
-  const place = selection.unsandboxed ? 'on this machine' : `in the ${selection.driverId} sandbox`
-  ctx.warn(`Implementation (experimental) of '${ref.slug}' ${place}`)
-  ctx.warn(`  Runs: at least ${preview.minRuns ?? 0}, at worst ${preview.maxRuns ?? preview.totalPlannedRuns}`)
   const dirty = await findUncommittedOwnedPaths(await HardenedGit.open(repoRoot), subtasks)
   if (dirty.length > 0) {
     const more = dirty.length > 5 ? ` and ${dirty.length - 5} more` : ''
@@ -638,70 +917,27 @@ async function prepareImplement(
   return { ready: true, ref, config, previousRunId: impl.latestRunId }
 }
 
-function logTail(logFile: string): string {
-  try {
-    return plain(fs.readFileSync(logFile, 'utf-8').slice(-LOG_TAIL_BYTES)).trim()
-  } catch {
-    return ''
-  }
-}
-
 /**
  * Returns once the background run has recorded its start. Otherwise a `wait` right after
  * this command would see an idle task and report that everything is fine.
  */
-async function startDetached(
+function startDetached(
   ctx: CliContext,
   engine: SmartFlowsEngine,
   ref: TaskRef,
   previousRunId: string | undefined
 ): Promise<void> {
-  const logDir = path.join(ref.taskDir, '.smartflows', 'logs')
-  fs.mkdirSync(logDir, { recursive: true })
-  const logFile = path.join(logDir, `implement-detached-${Date.now()}.log`)
-  const child = ctx.spawnDetached(logFile)
-  let exitCode: number | undefined
-  const exited = new Promise<void>((resolve) => {
-    const settle = (code: number): void => {
-      exitCode ??= code
-      resolve()
+  return detachAndWait(ctx, {
+    slug: ref.slug,
+    taskDir: ref.taskDir,
+    name: 'implement',
+    waitCommand: `${command(ref, 'wait', ref.slug)} --until-pause`,
+    async isRegistered() {
+      const { state } = await engine.getTaskStatus(ref.slug)
+      const runId = state.implementation?.latestRunId
+      return runId !== undefined && runId !== previousRunId
     }
-    child.once('exit', (code) => settle(code ?? 1))
-    child.once('error', () => settle(1))
   })
-  const deadline = Date.now() + START_TIMEOUT_MS
-  let started = false
-  while (!started && exitCode === undefined && Date.now() < deadline) {
-    let timer: NodeJS.Timeout | undefined
-    const pause = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, ctx.pollMs)
-    })
-    await Promise.race([exited, pause])
-    clearTimeout(timer)
-    const { state } = await engine.getTaskStatus(ref.slug)
-    const runId = state.implementation?.latestRunId
-    started = runId !== undefined && runId !== previousRunId
-  }
-  if (exitCode !== undefined) {
-    ctx.out(logTail(logFile))
-    ctx.warn(`The background run has already ended. Log: ${logFile}`)
-    ctx.setExitCode(exitCode)
-    return
-  }
-  if (!started) ctx.warn('⚠ The background run has not started building yet. Check its log.')
-  ctx.out(
-    JSON.stringify(
-      {
-        detached: true,
-        pid: child.pid,
-        slug: ref.slug,
-        logFile,
-        waitCommand: `${command(ref, 'wait', ref.slug)} --until-pause`
-      },
-      null,
-      2
-    )
-  )
 }
 
 async function implementAction(
@@ -723,13 +959,14 @@ async function implementAction(
     sandbox: opts.sandbox,
     resume: opts.resume,
     fresh: opts.fresh,
-    note: opts.note
+    note: opts.note,
+    ...(opts.cleanup ? { cleanup: true } : {})
   }
   type Result = Awaited<ReturnType<SmartFlowsEngine['runImplement']>>
   let result: Result | undefined
   if (!ctx.direct()) {
     const params = { config: engine.getProjectConfig(), repoRoot, slug: ref.slug, action: 'implement', payload }
-    const delegated = await runDelegated<Result>(ctx, params, true)
+    const delegated = await runDelegated<Result>(ctx, params, () => engine.stopImplementation(ref.slug))
     if (delegated.delegated) result = delegated.data
   }
   result ??= await runDirect(
@@ -738,7 +975,7 @@ async function implementAction(
     () => engine.stopImplementation(ref.slug),
     () => engine.runImplement({ slug: ref.slug, ...payload })
   )
-  ctx.setExitCode(await reportOutcome(ctx, engine, ref, result))
+  ctx.setExitCode(await reportOutcome(ctx, engine, ref, { ...result, cleanup: opts.cleanup }))
 }
 
 /** `smartflows run`: builds only what was confirmed here. */
@@ -746,10 +983,12 @@ export async function runAction(
   ctx: CliContext,
   slug: string,
   opts: { detach?: boolean; yes?: boolean },
-  detachPlanning: (slug: string) => void
+  detachPlanning: (slug: string) => void | Promise<void>
 ): Promise<void> {
   const repoRoot = ctx.repoRoot()
   const engine = ctx.createEngine(repoRoot)
+  // Reading the status of an unknown task would create its folder.
+  await engine.requireTask(slug)
   const { state } = await engine.getTaskStatus(slug)
   const report = async (res: Awaited<ReturnType<SmartFlowsEngine['runUntilPause']>>): Promise<void> => {
     ctx.out(`[${res.state.badge}] ${indent(res.reason)}`)
@@ -759,8 +998,7 @@ export async function runAction(
     const ref = { repoRoot, slug: res.state.slug, taskDir: engine.getTaskDir(slug) }
     let lines: string[] = []
     if (impl.readyToMerge && impl.branch && impl.tipSha) {
-      const github = await isGithubTask(engine, slug)
-      lines = mergeLines({ repoRoot, branch: impl.branch, sha: impl.tipSha, github })
+      lines = await readyLines(engine, ref, impl.branch, impl.tipSha)
     } else if (impl.openEscalations.length > 0 || impl.pause?.message === res.reason) {
       // Any other reason left no record, and the recorded pause is then from an older run.
       lines = describeImplementation(ref, res.state, 'pause')
@@ -805,7 +1043,7 @@ async function checkAction(
   let result: CheckResult | undefined
   if (!ctx.direct()) {
     const params = { config: engine.getProjectConfig(), repoRoot, slug, action: 'check', payload }
-    const delegated = await runDelegated<CheckResult>(ctx, params, false)
+    const delegated = await runDelegated<CheckResult>(ctx, params, null)
     if (delegated.delegated) result = delegated.data
   }
   result ??= await runDirect(ctx, engine, null, () => engine.runCheck({ slug, ...payload }))
@@ -821,6 +1059,81 @@ async function checkAction(
   if (result.message) ctx.out(`  ${indent(result.message)}`)
   if (result.recordPath) ctx.out(`  Evidence: ${plain(evidence(ref, result.recordPath))}`)
   ctx.setExitCode(result.passed ? 0 : 1)
+}
+
+// ── open ───────────────────────────────────────────────────────────────
+
+interface OpenCliOptions {
+  subtask?: string
+  path?: string
+  remove?: boolean
+}
+
+function openedLines(result: OpenResult): string[] {
+  const dir = shellQuote(result.path)
+  const what = {
+    branch: 'Opened the integration branch',
+    subtask: 'Opened the unlanded work as uncommitted changes',
+    'task-worktree': 'The task already has a worktree'
+  }[result.kind]
+  return [
+    `${what}: ${plain(result.path)}`,
+    ...(result.kind === 'subtask' ? [`  See the changes: git -C ${dir} diff HEAD`] : []),
+    ...(result.setupCommand
+      ? [`  Set it up with: cd ${dir} && ${indent(result.setupCommand, '    ')}`]
+      : []),
+    ...(result.failedChecks.length > 0 ? ['  Failed checks:'] : []),
+    ...result.failedChecks.map(
+      (c) =>
+        `    $ ${indent(c.command, '      ')} (${c.status}${c.exitCode === null ? '' : `, exit ${c.exitCode}`})`
+    ),
+    '⚠ A model wrote this code. Whatever you run there runs on this machine, without a sandbox. Read it first.'
+  ]
+}
+
+async function openAction(ctx: CliContext, slug: string, opts: OpenCliOptions): Promise<void> {
+  const repoRoot = ctx.repoRoot()
+  const engine = ctx.createEngine(repoRoot)
+  const scopeId = opts.subtask
+  if (opts.remove) {
+    const removed = await removeOpenedResult({
+      repoRoot, slug, homeDir: engine.homeDir, scopeId, targetPath: opts.path
+    })
+    return ctx.out(`Removed ${plain(removed.path)}`)
+  }
+  await engine.requireTask(slug)
+  const { config } = await engine.requireTaskConfig(slug)
+  const { state, taskDir, origin } = await engine.getTaskStatus(slug)
+  const ref: TaskRef = { repoRoot, slug: state.slug, taskDir }
+  const params = {
+    repoRoot,
+    slug: ref.slug,
+    taskDir,
+    homeDir: engine.homeDir,
+    targetPath: opts.path,
+    setupCommand: config.implementation.worktreeSetupCmd
+  }
+  const impl = state.implementation as ImplementationStateWire | undefined
+  let result: OpenResult
+  if (scopeId !== undefined) {
+    const build = loadImplementationRecords(taskDir).build.findLast((b) => b.scopeId === scopeId)
+    if (!build) throw new Error(`Nothing was built for '${scopeId}' yet.`)
+    result = await openSubtaskResult({ ...params, build })
+  } else {
+    // A GitHub task has its worktree before anything is built.
+    const branch = impl?.branch ?? origin?.branch
+    const tipSha =
+      impl?.tipSha ??
+      (origin && (await (await HardenedGit.open(repoRoot)).resolveCommit(`refs/heads/${origin.branch}`)))
+    if (!branch || !tipSha) {
+      throw new Error(
+        `'${ref.slug}' has no integration branch yet. To look at a paused subtask, add --subtask <TXX>.`
+      )
+    }
+    if (!impl?.readyToMerge) ctx.warn('⚠ The task is not ready to merge. This is what has landed so far.')
+    result = await openBranchResult({ ...params, branch, tipSha })
+  }
+  openedLines(result).forEach((l) => ctx.out(l))
 }
 
 // ── Registration ───────────────────────────────────────────────────────
@@ -849,6 +1162,7 @@ export function registerImplementCommands(program: Command, ctx: CliContext): vo
     .option('--resume', 'Continue all remaining work, or that of --subtask or --wave', false)
     .option('--fresh', 'Discard the unlanded work of --subtask and build it again', false)
     .option('--note <text>', 'Guidance for the builders of this run')
+    .option('--cleanup', 'Fix or reject the open smaller findings of a task that is ready to merge')
     .option('--detach', 'Run in background and return once it has started', false)
     .option('-y, --yes', 'Confirm large batches automatically', false)
     .action((slug: string, opts: ImplementCliOptions) => guarded(implementAction(ctx, slug, opts)))
@@ -862,6 +1176,14 @@ export function registerImplementCommands(program: Command, ctx: CliContext): vo
     .action((slug: string, opts: { wave?: number; subtask?: string; sandbox?: SandboxBackend }) =>
       guarded(checkAction(ctx, slug, opts))
     )
+
+  program
+    .command('open <slug>')
+    .description('Put a built result into a folder you can run. Runs no code itself')
+    .option('--subtask <id>', 'The unlanded work of this subtask, instead of the branch')
+    .option('--path <dir>', 'Folder to open into (default: under ~/.smartflows/open)')
+    .option('--remove', 'Remove the folder again, unless it has changes', false)
+    .action((slug: string, opts: OpenCliOptions) => openAction(ctx, slug, opts))
 
   program
     .command('allow-local <slug>')
@@ -906,7 +1228,7 @@ export function registerImplementCommands(program: Command, ctx: CliContext): vo
       const { decision } = result
       const paths = decision.kind === 'ack-protected-paths' ? decision.paths : []
       ctx.out(`Accepted for ${opts.subtask}: ${plain(paths.join(', '))}`)
-      ctx.out(`Next: ${command(ref, 'implement', slug, '--resume')}`)
+      ctx.out(`Next: ${againCommand(ref, result, hasStoppedCleanup(result))}`)
     })
 
   program

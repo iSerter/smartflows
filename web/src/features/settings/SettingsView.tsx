@@ -423,6 +423,10 @@ export function SettingsView({
               enabled: getDefaultWorkflowOverrideForSlot(rawDraft, 'implementation.enabled'),
               builder: getDefaultWorkflowOverrideForSlot(rawDraft, 'implementation.builder'),
               checks: getDefaultWorkflowOverrideForSlot(rawDraft, 'implementation.checks'),
+              finalChecks: getDefaultWorkflowOverrideForSlot(
+                rawDraft,
+                'implementation.finalChecks'
+              ),
               codeReviewPasses: getDefaultWorkflowOverrideForSlot(
                 rawDraft,
                 'implementation.codeReviewPasses'

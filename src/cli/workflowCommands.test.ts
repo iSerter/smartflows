@@ -14,6 +14,7 @@ import {
 } from '@iserter/cli-agents'
 import { Command } from 'commander'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildId } from '../buildInfo'
 import { saveProjectConfig } from '../engine/configLoader'
 import { loadManifest, saveManifestUnsafe } from '../engine/locks'
 import { REQUIRED_PLAN_HEADINGS } from '../index'
@@ -267,7 +268,7 @@ describe('CLI workflow commands, --workflow, and task config previews', () => {
         const url = req.url ?? ''
         if (url === '/api/health') {
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ ok: true, service: 'smartflows' }))
+          res.end(JSON.stringify({ ok: true, service: 'smartflows', buildId }))
           return
         }
         const raw = Buffer.concat(chunks).toString('utf-8')

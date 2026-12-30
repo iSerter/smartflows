@@ -3,6 +3,7 @@ import type { TaskGraphArtifact } from '../../schemas/artifacts'
 import type { LandingRecord } from '../../schemas/implementation'
 import { loadManifest, withTaskLock } from '../locks'
 import { sha256FileIfExists } from '../utils'
+import type { ActivitySink } from './activity'
 import type { GateFailure, GateOutcome, Lander, LandingRequest, RunContext } from './contracts'
 import { matchPathGlob } from './diffAudit'
 import { GitSigningError, type HardenedGit, type TrailerCommit } from './gitPlumbing'
@@ -34,6 +35,8 @@ export interface CreateLanderOptions {
   /** Manifests and lockfiles (paths or globs), from `implementation.setup.cacheKeyFiles`. */
   keyFiles: string[]
   onStep?: (step: LandingStep) => void
+  /** Display only. */
+  activity?: ActivitySink
 }
 
 /** Reads approval, task graph and stop request from disk, as they are right now. */
@@ -90,6 +93,7 @@ async function landLocked(opts: CreateLanderOptions, req: LandingRequest): Promi
 
   for (let attempt = 0; attempt < MAX_TIP_MOVES; attempt++) {
     ctx.signal.throwIfAborted()
+    opts.activity?.set(item.scopeId, 'landing')
     const before = await checkRunIsCurrent(taskDir, ctx)
     if (!before.ok) return before
 
@@ -114,6 +118,33 @@ async function landLocked(opts: CreateLanderOptions, req: LandingRequest): Promi
     const after = await checkRunIsCurrent(taskDir, ctx)
     if (!after.ok) return after
     ctx.signal.throwIfAborted()
+    opts.activity?.set(item.scopeId, 'landing')
+
+    const writeRecord = async (commitSha: string, noOp: boolean): Promise<Landed> => {
+      const written = await writeImplementationRecord(taskDir, 'landing', {
+        scopeId: item.scopeId,
+        kind: item.kind,
+        runId: ctx.runId,
+        buildId: build.id,
+        parentSha: tipSha,
+        commitSha,
+        treeSha,
+        codeTreeSha,
+        patchId: noOp ? null : await git.stablePatchId(tipTreeSha, treeSha),
+        subtaskSpecSha256: item.subtaskSpecSha256,
+        rebased,
+        reviewCarriedOver,
+        hotFiles: build.audit?.hot ?? [],
+        ...(noOp ? { noOp: true } : {}),
+        ...(build.unsandboxed ? { unsandboxed: true } : {})
+      })
+      return { ok: true, record: written.record, recordPath: written.path }
+    }
+    // A subtask always gets its commit, because state and recovery read its trailers.
+    if (item.kind === 'integration-fix' && treeSha === tipTreeSha) {
+      opts.onStep?.('worktree-updated')
+      return writeRecord(tipSha, true)
+    }
 
     let commitSha: string
     try {
@@ -151,23 +182,7 @@ async function landLocked(opts: CreateLanderOptions, req: LandingRequest): Promi
     await worktree?.fastForward(tipSha, commitSha)
     opts.onStep?.('worktree-updated')
 
-    const written = await writeImplementationRecord(taskDir, 'landing', {
-      scopeId: item.scopeId,
-      kind: item.kind,
-      runId: ctx.runId,
-      buildId: build.id,
-      parentSha: tipSha,
-      commitSha,
-      treeSha,
-      codeTreeSha,
-      patchId: await git.stablePatchId(tipTreeSha, treeSha),
-      subtaskSpecSha256: item.subtaskSpecSha256,
-      rebased,
-      reviewCarriedOver,
-      hotFiles: build.audit?.hot ?? [],
-      ...(build.unsandboxed ? { unsandboxed: true } : {})
-    })
-    return { ok: true, record: written.record, recordPath: written.path }
+    return writeRecord(commitSha, false)
   }
   return branchDiverged(`Branch '${target.branch}' kept moving while ${item.scopeId} was landing.`)
 }
@@ -250,13 +265,16 @@ async function findLandedBuild(
   const { git, target } = opts
   const tipSha = await git.resolveCommit(target.ref)
   if (!tipSha || !(await git.isAncestor(target.baseSha, tipSha))) return null
+  const records = loadImplementationRecords(opts.taskDir)
+  // A landing without a commit leaves only its record.
+  const known = records.landing.findLast((l) => l.scopeId === scopeId && l.buildId === buildId)
+  if (known && (await git.isAncestor(known.commitSha, tipSha))) {
+    return { ok: true, record: known, recordPath: recordRelPath('landing', known) }
+  }
   const commit = (await git.listTrailerCommits(target.baseSha, tipSha)).findLast(
     (c) => c.scopeId === scopeId && c.buildId === buildId
   )
   if (!commit) return null
-  const records = loadImplementationRecords(opts.taskDir)
-  const record = records.landing.find((l) => l.commitSha === commit.commitSha)
-  if (record) return { ok: true, record, recordPath: recordRelPath('landing', record) }
   const written = await recoverCommit(opts, records, commit)
   if (typeof written === 'string') return branchDiverged(written)
   return { ok: true, record: written.record, recordPath: written.path }
@@ -314,7 +332,14 @@ export async function recoverLandings(
     const specs = new Map(opts.graph.subtasks.map((t) => [t.id, computeSubtaskSpecSha256(t)]))
     const records = loadImplementationRecords(taskDir)
     for (const commit of await git.listTrailerCommits(target.baseSha, tipSha)) {
-      if (records.landing.some((l) => l.commitSha === commit.commitSha)) continue
+      // A landing without a commit names this commit too, but another build.
+      const recorded = records.landing.some(
+        (l) =>
+          l.commitSha === commit.commitSha &&
+          l.scopeId === commit.scopeId &&
+          l.buildId === commit.buildId
+      )
+      if (recorded) continue
       if (commit.subtaskSpecSha256 && specs.get(commit.scopeId) !== commit.subtaskSpecSha256) {
         warnings.push(
           `Commit ${commit.commitSha} landed an earlier version of ${commit.scopeId}, so it was not counted.`

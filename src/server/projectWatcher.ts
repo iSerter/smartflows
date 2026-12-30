@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadProjectConfig } from '../engine/configLoader'
+import { ACTIVITY_FILE } from '../engine/implementation/activity'
 import { indexPath, validateIndex } from '../engine/taskWorktrees'
 import { computeRepoId } from '../engine/utils'
 
@@ -46,6 +47,8 @@ const CONFIG_FILE = 'smartflows.json'
 const BRIEF_FILE = '00-task-brief.md'
 const MANIFEST_FILE = path.join('data', 'manifest.json')
 const RUNTIME_DIR = '.smartflows'
+/** The only runtime files that say something a page shows. */
+const RUNTIME_FILES = new Set(['runtime.json', ACTIVITY_FILE])
 const TASK_SUBDIRS = ['data', 'subtasks', RUNTIME_DIR]
 /** The platform cannot watch recursively, or has no watchers or file handles left. */
 const NO_RECURSION = new Set(['ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'ENOSPC', 'EMFILE'])
@@ -54,7 +57,7 @@ const splitPath = (rel: string): string[] => rel.split(/[\\/]/).filter(Boolean)
 
 /** Whether a change of this file says something about the task. `parts` starts below the task. */
 export function isTaskFile(parts: string[]): boolean {
-  if (parts[0] === RUNTIME_DIR) return parts.length === 2 && parts[1] === 'runtime.json'
+  if (parts[0] === RUNTIME_DIR) return parts.length === 2 && RUNTIME_FILES.has(parts[1]!)
   return (
     parts.length > 0 && !parts.some((p) => p.startsWith('.')) && /\.(md|json)$/.test(parts.at(-1)!)
   )

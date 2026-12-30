@@ -2,9 +2,17 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildId } from '../buildInfo'
 import { resolveEffectiveConfig } from '../schemas/presets'
-import { delegateActionToServer, postToServer } from './serverClient'
+import {
+  delegateActionToServer,
+  delegateSetWorkflowToServer,
+  delegateWorkflowPreviewToServer,
+  OUTDATED_SERVER_MESSAGE,
+  postToServer,
+  probeLocalServer
+} from './serverClient'
 
 describe('serverClient postToServer and delegateActionToServer', () => {
   let tmpHome: string
@@ -13,6 +21,8 @@ describe('serverClient postToServer and delegateActionToServer', () => {
   let lastAuthHeader = ''
   let nextStatus = 202
   let nextBody: unknown = { queued: true, deduplicated: false }
+  let health: Record<string, unknown> = {}
+  let requests: string[] = []
 
   beforeEach(async () => {
     tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-client-test-'))
@@ -20,11 +30,14 @@ describe('serverClient postToServer and delegateActionToServer', () => {
       mode: 0o600
     })
 
+    health = { ok: true, service: 'smartflows', buildId }
+    requests = []
     server = http.createServer((req, res) => {
+      if (req.url !== '/api/health') requests.push(req.url ?? '')
       lastAuthHeader = String(req.headers['authorization'] ?? '')
       if (req.url === '/api/health') {
         res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ ok: true, service: 'smartflows' }))
+        res.end(JSON.stringify(health))
         return
       }
       if (req.url === '/api/projects') {
@@ -144,5 +157,63 @@ describe('serverClient postToServer and delegateActionToServer', () => {
         homeDir: tmpHome
       })
     ).rejects.toThrow('conflict in flight')
+  })
+
+  const config = () => resolveEffectiveConfig({ version: 1, server: { host: '127.0.0.1', port } })
+  const target = () => ({ config: config(), repoRoot: '/tmp/repo', slug: '01-task', homeDir: tmpHome })
+  const act = (action: string) => delegateActionToServer({ ...target(), action, payload: {} })
+
+  describe.each([
+    ['a different', { ok: true, service: 'smartflows', buildId: 'other' }],
+    ['no', { ok: true, service: 'smartflows' }]
+  ])('a server with %s build ID', (_name, answer) => {
+    beforeEach(() => {
+      health = answer
+      nextStatus = 200
+      nextBody = { ok: true, result: {} }
+    })
+
+    it('is refused every action that starts or changes work', async () => {
+      expect(await probeLocalServer(config())).toBe('outdated')
+      for (const action of ['plan', 'approve', 'implement', 'complete', 'reopen', 'allow-local']) {
+        await expect(act(action)).rejects.toThrow(OUTDATED_SERVER_MESSAGE)
+      }
+      await expect(
+        delegateWorkflowPreviewToServer({ ...target(), workflow: null })
+      ).rejects.toThrow(OUTDATED_SERVER_MESSAGE)
+      await expect(
+        delegateSetWorkflowToServer({ ...target(), workflow: null, token: 't' })
+      ).rejects.toThrow(OUTDATED_SERVER_MESSAGE)
+      expect(requests).toEqual([])
+    })
+
+    it('leaves stop to the caller', async () => {
+      expect(await act('stop-implementation')).toEqual({ delegated: false })
+      expect(requests).toEqual([])
+    })
+
+    it('still gets cancel, with a warning, and a failure says to restart it', async () => {
+      const warn = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        expect(await act('cancel')).toEqual({ delegated: true, data: {} })
+        expect(requests).toContain('/api/tasks/01-task/actions/cancel')
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('from another build'))
+        nextStatus = 400
+        nextBody = { ok: false, error: 'bad request' }
+        await expect(act('cancel')).rejects.toThrow(/bad request.*Restart it/)
+      } finally {
+        warn.mockRestore()
+      }
+    })
+  })
+
+  it('reaches a matching server with stop, cancel and the workflow helpers', async () => {
+    expect(await probeLocalServer(config())).toBe('current')
+    nextStatus = 200
+    nextBody = { ok: true, result: {}, preview: {}, state: {} }
+    expect((await act('stop-implementation')).delegated).toBe(true)
+    expect((await act('cancel')).delegated).toBe(true)
+    expect((await delegateWorkflowPreviewToServer({ ...target(), workflow: null })).delegated).toBe(true)
+    expect((await delegateSetWorkflowToServer({ ...target(), workflow: null, token: 't' })).delegated).toBe(true)
   })
 })

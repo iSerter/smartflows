@@ -5,7 +5,13 @@ import type { previewBatchCost } from '../engine/configLoader'
 import type { CheckOptions, ImplementOptions } from '../engine/implementation/contracts'
 import { HardenedGit } from '../engine/implementation/gitPlumbing'
 import { ImplementRefusedError, findUncommittedOwnedPaths, requireApprovedGraph } from '../engine/implementation/preflight'
-import type { CheckResult, ImplementResult } from '../engine/implementation/service'
+import { loadImplementationRecords } from '../engine/implementation/records'
+import {
+  requireCleanupPossible,
+  requireCleanupSandbox,
+  type CheckResult,
+  type ImplementResult
+} from '../engine/implementation/service'
 import {
   CommandConflictError,
   evaluateCommandConflict,
@@ -13,7 +19,7 @@ import {
   loadManifest,
   reapStaleInFlightRuns
 } from '../engine/locks'
-import { readJsonIfExists } from '../engine/utils'
+import { computeRepoId, readJsonIfExists } from '../engine/utils'
 import type { SmartFlowsEngine, SmartFlowsLiveEvent, StartHook } from '../engine/workflows'
 import { TaskGraphArtifactSchema, type TaskGraphArtifact } from '../schemas/artifacts'
 import {
@@ -67,7 +73,8 @@ const ImplementBodySchema = CheckBodySchema.extend({
   builder: z.string().min(1).optional(),
   resume: z.boolean().optional(),
   fresh: z.boolean().optional(),
-  note: z.string().optional()
+  note: z.string().optional(),
+  cleanup: z.boolean().optional()
 }).strict()
 const DismissBodySchema = z.object({ escalationId: z.string().min(1), rationale: z.string() })
 const AckPathsBodySchema = z.object({
@@ -87,7 +94,8 @@ export const PreviewRequestSchema = ScopeSchema.extend({
   autoReview: z.boolean().optional(),
   skipInitialSynthesis: z.boolean().optional(),
   builder: z.string().min(1).optional(),
-  sandbox: SandboxBackendSchema.optional()
+  sandbox: SandboxBackendSchema.optional(),
+  cleanup: z.boolean().optional()
 }).strict()
 export type PreviewRequest = z.output<typeof PreviewRequestSchema>
 
@@ -128,8 +136,12 @@ async function refuseEarly(
   const { config } = await engine.requireTaskConfig(options.slug)
   const { graph } = requireApprovedGraph(taskDir, config)
   const { wave, subtaskId } = options
+  const { cleanup } = options as ImplementOptions
   if (command === 'implement') {
     const { builder, fresh } = options as ImplementOptions
+    if (cleanup && (wave !== undefined || subtaskId !== undefined || fresh)) {
+      throw new ImplementRefusedError('A clean-up cannot be combined with a wave, a subtask or a fresh build.')
+    }
     requireKnownAgent(config, builder)
     if (fresh && subtaskId === undefined) {
       throw new ImplementRefusedError('A fresh build needs a subtask ID.')
@@ -146,6 +158,13 @@ async function refuseEarly(
   await reapStaleInFlightRuns(taskDir)
   const conflict = evaluateCommandConflict(command, loadLiveRuns(taskDir))
   if (conflict.decision === 'block') throw new CommandConflictError(conflict.reason)
+  if (cleanup) {
+    const { state } = await engine.getTaskStatus(options.slug)
+    requireCleanupPossible(options.slug, state.implementation, {
+      configured: config.implementation.sandbox.backend,
+      sandbox: (options as ImplementOptions).sandbox
+    })
+  }
 }
 
 // ── Preview ────────────────────────────────────────────────────────────
@@ -156,21 +175,40 @@ export async function loadImplementationPreview(params: {
   slug: string
   action: 'implement' | 'check'
   config?: EffectiveSmartFlowsConfig
-  options: Pick<PreviewRequest, 'wave' | 'subtaskId' | 'builder' | 'sandbox'>
+  options: Pick<PreviewRequest, 'wave' | 'subtaskId' | 'builder' | 'sandbox' | 'cleanup'>
 }): Promise<Partial<Parameters<typeof previewBatchCost>[0]>> {
   const { engine, slug, options } = params
   const config = params.config ?? (await engine.requireTaskConfig(slug)).config
   if (params.action === 'check' || !config.implementation.enabled) return options
   requireKnownAgent(config, options.builder)
-  const taskDir = await engine.requireTask(slug)
+  // Also the right folder for a GitHub task, whose files are in its own worktree.
+  const { state, origin, taskDir } = await engine.getTaskStatus(slug)
   const { taskGraph } = loadManifest(taskDir)
   const graph =
     taskGraph && readJsonIfExists(path.join(taskDir, taskGraph.path), TaskGraphArtifactSchema)
-  const { state } = await engine.getTaskStatus(slug)
+  if (options.cleanup) {
+    requireCleanupSandbox(slug, state.implementation?.backend, {
+      configured: config.implementation.sandbox.backend,
+      sandbox: options.sandbox
+    })
+  }
   return {
     ...options,
     graph: graph ?? undefined,
-    landedSubtaskIds: state.implementation?.landedSubtaskIds ?? []
+    landedSubtaskIds: state.implementation?.landedSubtaskIds ?? [],
+    records: loadImplementationRecords(taskDir),
+    ...(options.cleanup
+      ? { cleanupFindingCount: state.implementation?.minorFindings?.length ?? 0 }
+      : {}),
+    place: {
+      backend: options.sandbox ?? config.implementation.sandbox.backend,
+      branch:
+        state.implementation?.branch ??
+        origin?.branch ??
+        `${config.implementation.integration.branchPrefix}${state.slug}`,
+      // The engine files the copies under the main repository, also for a task with a worktree.
+      workDir: path.join(engine.workRootDir, computeRepoId(engine.configRoot))
+    }
   }
 }
 
@@ -181,11 +219,13 @@ export async function collectPreviewNotes(params: {
   landedSubtaskIds: string[]
   wave?: number
   subtaskId?: string
+  cleanup?: boolean
 }): Promise<string[]> {
-  const { wave, subtaskId } = params
+  const { wave, subtaskId, cleanup } = params
   const subtasks = params.graph.subtasks.filter(
     (t) =>
-      !params.landedSubtaskIds.includes(t.id) &&
+      // A clean-up may change the files of every subtask.
+      (cleanup || !params.landedSubtaskIds.includes(t.id)) &&
       (wave === undefined || t.wave === wave) &&
       (subtaskId === undefined || t.id === subtaskId)
   )

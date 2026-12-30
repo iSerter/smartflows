@@ -352,6 +352,7 @@ export async function reapStaleInFlightRuns(taskDir: string): Promise<string[]> 
           finishedAt: now,
           durationMs: Math.max(0, Date.now() - Date.parse(run.startedAt)),
           status: 'interrupted',
+          pid: run.pid,
           errorMessage: `Process ${run.pid} exited unexpectedly; staged outputs preserved in .smartflows/staging/.`
         })
       }
@@ -447,6 +448,7 @@ export async function registerInFlightCommand(params: {
             finishedAt: new Date().toISOString(),
             durationMs: Math.max(0, Date.now() - startedMs),
             status: outcome.status,
+            pid: process.pid,
             ...(outcome.tokensIn ? { tokensIn: outcome.tokensIn } : {}),
             ...(outcome.tokensOut ? { tokensOut: outcome.tokensOut } : {}),
             ...(outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {})

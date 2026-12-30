@@ -190,6 +190,39 @@ describe('implementation records', () => {
     expect(IMPLEMENTATION_RECORD_SCHEMAS[kind].parse(json)).toEqual(samples[kind])
   })
 
+  it('round-trips the optional fields of newer records', () => {
+    const result = { command: 'pnpm test', status: 'passed' as const, exitCode: 0, durationMs: 1, outputTail: '' }
+    const newer = {
+      run: { ...samples.run, selection: { builder: 'codex', cleanup: true } },
+      build: { ...samples.build, cleanupFindingIds: ['F1'] },
+      check: {
+        ...samples.check,
+        results: [{ ...result, failureFingerprint: 'fp' }],
+        passed: true,
+        failureFingerprint: null,
+        final: true,
+        reused: [{ scopeId: 'T01', checkId: 'check-02', commands: ['pnpm test'] }],
+        flaky: [
+          {
+            command: 'pnpm test',
+            files: ['src/a.test.ts'],
+            firstResult: { ...result, status: 'failed' as const, exitCode: 1 }
+          }
+        ]
+      },
+      landing: { ...samples.landing, patchId: null, noOp: true }
+    }
+    for (const [kind, record] of Object.entries(newer)) {
+      const schema = IMPLEMENTATION_RECORD_SCHEMAS[kind as ImplementationRecordKind]
+      expect(schema.parse(record), kind).toEqual(record)
+    }
+  })
+
+  it('still allows no failed command in a passed check record', () => {
+    const failed = { ...samples.check, passed: true }
+    expect(IMPLEMENTATION_RECORD_SCHEMAS.check.safeParse(failed).success).toBe(false)
+  })
+
   it.each(kinds)('rejects malformed SHAs in a %s record', (kind) => {
     for (const [key, value] of Object.entries(samples[kind])) {
       if (value !== git && value !== sha) continue
@@ -243,7 +276,8 @@ describe('implementation records', () => {
       changed: [],
       added: [],
       removedIds: [],
-      unchangedIds: []
+      unchangedIds: [],
+      manualWork: []
     })
   })
 

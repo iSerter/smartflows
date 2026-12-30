@@ -167,6 +167,22 @@ export interface BatchCostPreviewDto {
   byAgent: Record<string, number>
   byProvider: Record<string, number>
   notes: string[]
+  /** The remaining fields are only for `implement`. */
+  builders?: Array<{
+    scopeId: string
+    wave: number
+    agentId: string
+    model: string
+    effort?: string
+    source: 'default' | 'wave' | 'subtask' | 'override'
+    fallbackFor?: string
+  }>
+  /** Subtask IDs, the first dependency first. */
+  longestChain?: string[]
+  /** Measured time of one check run, never an estimate of the build. */
+  checkDuration?: { checksMs: number; finalChecksMs?: number; recordPath: string }
+  place?: { backend: string; branch: string; workDir: string }
+  cleanupFindingCount?: number
 }
 
 export type ImplementationRecordKindDto =
@@ -488,6 +504,7 @@ export async function previewBatchApi(
     wave?: number
     subtaskId?: string
     builder?: string
+    cleanup?: boolean
   },
   signal?: AbortSignal
 ): Promise<{ preview: BatchCostPreviewDto }> {

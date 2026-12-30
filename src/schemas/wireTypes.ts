@@ -159,6 +159,48 @@ export interface ImplementationPauseWire {
   evidencePaths: string[]
 }
 
+export interface ImplementationActivityWire {
+  phase: 'setup' | 'building' | 'hooks' | 'checking' | 'reviewing' | 'landing'
+  agentId?: string
+  agentRunId?: string
+  startedAt: string
+  lastActivityAt?: string
+}
+
+export interface FlakyCheckWire {
+  scopeId: string
+  command: string
+  files: string[]
+  recordPath: string
+}
+
+export interface MinorFindingWire {
+  id: string
+  sourceId: string
+  scopeId: string
+  severity: 'MODERATE' | 'MINOR'
+  title: string
+  evidence: string
+  suggestedFix: string
+  file: string
+  startLine?: number
+  endLine?: number
+  maybeFixed: boolean
+}
+
+export interface ManualWorkWire {
+  path: string
+  instructions: string
+}
+
+export interface CleanupStateWire {
+  wave: number
+  buildId?: string
+  reason: PauseReasonWire
+  message: string
+  evidencePaths: string[]
+}
+
 export interface ImplementationSubtaskStateWire {
   subtaskId: string
   title: string
@@ -175,6 +217,8 @@ export interface ImplementationSubtaskStateWire {
   unacknowledgedProtectedPaths: string[]
   landedCommitSha?: string
   unsandboxed: boolean
+  flakyChecks?: FlakyCheckWire[]
+  activity?: ImplementationActivityWire
 }
 
 export interface ImplementationWaveStateWire {
@@ -184,6 +228,9 @@ export interface ImplementationWaveStateWire {
   subtaskIds: string[]
   checks: GateStatusWire
   passes: PassBadgeWire[]
+  unacknowledgedProtectedPaths?: string[]
+  flakyChecks?: FlakyCheckWire[]
+  activity?: ImplementationActivityWire
 }
 
 export interface ImplementationEscalationWire {
@@ -216,6 +263,15 @@ export interface ImplementationStateWire {
   pause: ImplementationPauseWire | null
   openEscalations: ImplementationEscalationWire[]
   warnings: string[]
+  /** Agent ID of the builder at work. */
+  activeBuilder?: string
+  minorFindings?: MinorFindingWire[]
+  manualWork?: ManualWorkWire[]
+  cleanup?: CleanupStateWire
+  /** Tip of the newest passed final gate. */
+  lastVerifiedCommitSha?: string
+  /** Local path, added only for the CLI and the local UI. */
+  workDir?: string
 }
 
 export interface LiveRunSummaryWire {
@@ -233,6 +289,7 @@ export interface LiveRunSummaryWire {
   tokensIn?: number
   tokensOut?: number
   errorMessage?: string
+  lastActivityAt?: string
   recentEvents: WireCliEvent[]
 }
 

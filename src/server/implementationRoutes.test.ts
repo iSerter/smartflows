@@ -1,8 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { Command } from 'commander'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { registerImplementCommands, type CliContext } from '../cli/implementCommands'
+import type { BatchCostPreview } from '../engine/configLoader'
 import { finding, node, setupEngine, writeConfig, type EngineFixtureOptions } from '../engine/implementation/testing/fixtures'
 import { SLUG as slug, installLandingFixture, put, repo, sh, tmp } from '../engine/implementation/testing/landingFixture'
+import { computeRepoId } from '../engine/utils'
 import { SmartFlowsEngine } from '../engine/workflows'
 import { createSmartFlowsApp, type CreateSmartFlowsAppOptions } from './app'
 import { ProjectsRegistry } from './projectsRegistry'
@@ -27,7 +31,9 @@ function start(t: Awaited<ReturnType<typeof setupEngine>>, over: Partial<CreateS
     registry: t.engine.registry,
     sandbox: {
       sandboxRegistry: t.engine.getSandboxRegistry(),
-      credentialBridge: t.engine['credentialBridge']
+      credentialBridge: t.engine['credentialBridge'],
+      // The launcher of the test engine does nothing, so no sleep inhibitor starts.
+      keepAwake: t.engine['keepAwake']
     },
     ...over
   })
@@ -239,6 +245,19 @@ describe('implement and check', () => {
   })
 })
 
+describe('preview place', () => {
+  it.each([false, true])('names the folder a build really uses (task worktree: %s)', async (worktree) => {
+    const t = await setup({ worktree })
+    const { json } = await t.preview({ action: 'implement' })
+    const workDir = path.join(t.engine.workRootDir, computeRepoId(repo))
+    expect(json.preview.place.workDir).toBe(workDir)
+    expect((await t.engine.getTaskStatus(slug)).state.implementation?.workDir).toBe(workDir)
+
+    await t.act('implement', { wait: true })
+    expect(fs.readdirSync(t.engine.workRootDir).map((d) => path.join(t.engine.workRootDir, d))).toEqual([workDir])
+  })
+})
+
 describe('stopping', () => {
   it('stops the run, refuses a second one, and leaves the task open', async () => {
     let during: (() => Promise<void>) | undefined
@@ -411,6 +430,60 @@ describe('preview', () => {
   })
 })
 
+describe('preview of CLI and API', () => {
+  /** Runs `implement` up to the confirmation, and returns what it showed. */
+  async function cliPreview(t: Awaited<ReturnType<typeof setup>>): Promise<BatchCostPreview> {
+    let shown: BatchCostPreview | undefined
+    const program = new Command().exitOverride().option('--direct', '', false)
+    const ctx: CliContext = {
+      repoRoot: () => repo,
+      direct: () => true,
+      createEngine: () => t.engine,
+      confirm: async (preview) => {
+        shown = preview
+        throw new Error('enough')
+      },
+      ask: async () => null,
+      spawnDetached: () => {
+        throw new Error('Must not detach')
+      },
+      signals: { on: () => {}, off: () => {} },
+      out: () => {},
+      warn: () => {},
+      setExitCode: () => {},
+      pollMs: 5
+    }
+    registerImplementCommands(program, ctx)
+    await expect(program.parseAsync(['node', 'smartflows', 'implement', slug])).rejects.toThrow('enough')
+    return shown!
+  }
+
+  it('is the same, with place, builders, chain and measured check time', async () => {
+    const t = await setup({
+      subtasks: [node('T01', 0), node('T02', 1, ['T01'])],
+      implementation: { checks: ['lint'] }
+    })
+    const fresh = (await t.preview({ action: 'implement' })).json.preview
+    expect(fresh).not.toHaveProperty('checkDuration')
+    expect(fresh.longestChain).toEqual(['T01', 'T02'])
+    expect(fresh.place).toMatchObject({ branch: `smartflows/${slug}`, workDir: expect.stringContaining('work') })
+    expect(fresh.builders.map((b: Json) => [b.scopeId, b.wave, b.source])).toEqual([
+      ['T01', 0, 'default'],
+      ['T02', 1, 'default']
+    ])
+    expect(await cliPreview(t)).toEqual(fresh)
+
+    await t.act('implement', { wait: true, wave: 0 })
+    const later = (await t.preview({ action: 'implement' })).json.preview
+    expect(later.checkDuration).toMatchObject({
+      checksMs: expect.any(Number),
+      recordPath: expect.stringMatching(/^baseline\/check-/)
+    })
+    expect(later.builders.map((b: Json) => b.scopeId)).toEqual(['T02'])
+    expect(await cliPreview(t)).toEqual(later)
+  })
+})
+
 describe('safety of a build started from the browser', () => {
   it('names uncommitted files that the build will not contain', async () => {
     const t = await setup()
@@ -475,5 +548,36 @@ describe('startup', () => {
     await finished
     expect(roots.sort()).toEqual([repo, last].sort())
     expect(errors).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('clean-up bodies', () => {
+  it('accepts `cleanup` in both bodies, refuses it where it cannot work, and stays strict', async () => {
+    const t = await setup()
+    expect((await t.preview({ action: 'implement', cleanup: true })).status).toBe(200)
+    expect((await t.preview({ action: 'implement', cleanUp: true })).status).toBe(400)
+    const scoped = await t.act('implement', { cleanup: true, wave: 0 })
+    expect(scoped.json.error).toContain('cannot be combined')
+    const early = await t.act('implement', { cleanup: true })
+    expect(early.json.error).toContain('ready to merge')
+    expect(t.log).toEqual([])
+  })
+
+  it('refuses a `sandbox` of the other environment at once, also without `wait`', async () => {
+    const t = await setup({
+      review: ({ scopeId, attempt }) =>
+        scopeId === 'T01' && attempt === 1
+          ? [{ ...finding('F-1', 'src/T01.ts'), severity: 'MINOR' }]
+          : []
+    })
+    expect((await t.act('implement', { wait: true })).status).toBe(200)
+    const body = { cleanup: true, sandbox: 'local' }
+    for (const res of [
+      await t.preview({ action: 'implement', ...body }),
+      await t.act('implement', body)
+    ]) {
+      expect(res.status).toBe(409)
+      expect(res.json.error).toContain("the request selects 'local'")
+    }
   })
 })

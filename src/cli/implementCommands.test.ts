@@ -5,14 +5,17 @@ import http from 'node:http'
 import path from 'node:path'
 import { Command } from 'commander'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildId } from '../buildInfo'
 import type { BatchCostPreview } from '../engine/configLoader'
-import { node, setupEngine, writeConfig } from '../engine/implementation/testing/fixtures'
+import { createEngine, node, setupEngine, writeConfig } from '../engine/implementation/testing/fixtures'
 import { SLUG, installLandingFixture, put, repo, sh, tmp } from '../engine/implementation/testing/landingFixture'
 import { loadManifest, saveManifestUnsafe } from '../engine/locks'
 import { runCli } from './bin'
 import {
   delegateLongAction,
+  describeImplementation,
   describeSandbox,
+  describeSplit,
   mergeLines,
   nextCommand,
   registerImplementCommands,
@@ -67,7 +70,8 @@ function harness(t: Pick<Fixture, 'engine'>, over: Partial<CliContext> = {}) {
 
 /** A server that records requests. `reply` decides on the answer. */
 async function startServer(
-  reply: (action: string, body: any, res: http.ServerResponse) => unknown
+  reply: (action: string, body: any, res: http.ServerResponse) => unknown,
+  serverBuildId: string = buildId
 ): Promise<{ requests: Array<{ action: string; body: any }>; close: () => void }> {
   const requests: Array<{ action: string; body: any }> = []
   const server = http.createServer((req, res) => {
@@ -75,7 +79,7 @@ async function startServer(
     req.on('data', (c) => chunks.push(c))
     req.on('end', () => {
       const action = /\/actions\/([^/]+)$/.exec(req.url ?? '')?.[1]
-      if (!action) return void res.end(JSON.stringify({ ok: true, service: 'smartflows' }))
+      if (!action) return void res.end(JSON.stringify({ ok: true, service: 'smartflows', buildId: serverBuildId }))
       const body = JSON.parse(Buffer.concat(chunks).toString('utf-8'))
       requests.push({ action, body })
       const result = reply(action, body, res)
@@ -381,6 +385,56 @@ describe('delegation', () => {
     ).toEqual({ delegated: false })
   })
 
+  it('refuses a server with another or no build ID, and only that one', async () => {
+    const t = await setupEngine()
+    const send = () =>
+      delegateLongAction({
+        config: t.engine.getProjectConfig(), repoRoot: repo, slug: SLUG, action: 'implement', payload: {}
+      })
+    const current = await startServer(() => ({ ok: true, result: 'done' }))
+    expect(await send()).toEqual({ delegated: true, data: 'done' })
+    current.close()
+    for (const id of ['other', null]) {
+      const server = await startServer(() => ({ ok: true, result: 'done' }), id as never)
+      await expect(send()).rejects.toThrow(/from another build/)
+      await expect(harness(t).run('check', SLUG)).rejects.toThrow(/from another build/)
+      expect(server.requests).toEqual([])
+      server.close()
+    }
+  })
+
+  it('writes the stop request itself when the server was rebuilt during the run', async () => {
+    const t = await setupEngine()
+    const h = harness(t)
+    const stop = vi.spyOn(t.engine, 'stopImplementation').mockResolvedValue({ stopping: true } as never)
+    let health = buildId
+    const requests: string[] = []
+    const server = http.createServer((req, res) => {
+      const action = /\/actions\/([^/]+)$/.exec(req.url ?? '')?.[1]
+      req.resume()
+      if (!action) return void res.end(JSON.stringify({ ok: true, service: 'smartflows', buildId: health }))
+      requests.push(action)
+      health = 'rebuilt'
+      h.signals.emit('SIGINT')
+      setTimeout(() => h.signals.emit('SIGINT'), 100)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    closers.push(() => {
+      server.closeAllConnections()
+      server.close()
+    })
+    put('.smartflows/server.token', 'token-1234567890\n', path.join(tmp, 'home'))
+    writeConfig({})
+    const file = path.join(repo, 'smartflows.json')
+    const config = JSON.parse(fs.readFileSync(file, 'utf-8'))
+    const { port } = server.address() as { port: number }
+    fs.writeFileSync(file, JSON.stringify({ ...config, server: { host: '127.0.0.1', port } }))
+    expect(await h.run('implement', SLUG)).toBe(130)
+    expect(requests).toEqual(['implement'])
+    expect(stop).toHaveBeenCalledWith(SLUG)
+    expect(h.warn.join('\n')).toContain('stops the run after its current step')
+  })
+
   it('asks the server to stop first, then only lets go', async () => {
     const t = await setupEngine()
     const h = harness(t)
@@ -439,6 +493,23 @@ describe('--detach', () => {
     await background
   })
 
+  it('waits for a new run record, not for the one of an earlier run', async () => {
+    const t = await setupEngine({ subtasks: [node('T01', 0), node('T02', 1, ['T01'])] })
+    await t.engine.runImplement({ slug: SLUG, wave: 0 })
+    let background: Promise<unknown> | undefined
+    const h = harness(t, {
+      spawnDetached: () => {
+        setTimeout(() => {
+          background = t.engine.runImplement({ slug: SLUG })
+        }, 100)
+        return child() as never
+      }
+    })
+    expect(await h.run('implement', SLUG, '--detach', '--yes')).toBe(0)
+    expect(t.records().run).toHaveLength(2)
+    await background
+  })
+
   it('passes on the exit code and log of a run that ends at once', async () => {
     const t = await setupEngine()
     const h = harness(t, {
@@ -481,6 +552,16 @@ describe('check, stop and run', () => {
     expect(fs.existsSync(path.join(repo, 'tasks', 'unknown'))).toBe(false)
   })
 
+  it('stops directly when the server is from another build', async () => {
+    const t = await setupEngine()
+    const server = await startServer(() => ({ ok: true, result: { stopping: true } }), 'other')
+    const stop = vi.spyOn(t.engine, 'stopImplementation')
+    const h = harness(t)
+    expect(await h.run('stop', SLUG)).toBe(0)
+    expect(stop).toHaveBeenCalledWith(SLUG)
+    expect(server.requests).toEqual([])
+  })
+
   it('confirms before `run` builds, and builds only then', async () => {
     const t = await setupEngine({ subtasks: [node('T01', 0)] })
     const refused = harness(t, {
@@ -497,6 +578,142 @@ describe('check, stop and run', () => {
     expect(h.state.exitCode).toBe(0)
     expect(h.text()).toContain('[READY_TO_MERGE]')
     expect(h.text()).toContain('merge --no-ff')
+  })
+})
+
+describe('start text', () => {
+  it('shows place, runs, builders and chain before the consent, also without a terminal', async () => {
+    const t = await setupEngine({ subtasks: [node('T01', 0), node('T02', 1, ['T01'])] })
+    const lines: string[] = []
+    const h = harness(t, { out: (l) => lines.push(l), warn: (l) => lines.push(l) })
+    expect(await h.run('--direct', 'implement', SLUG, '--sandbox', 'local', '--yes')).toBe(42)
+    const text = lines.join('\n')
+    const order = [
+      /on this machine/, /Branch: smartflows\/demo · copies under /, /Runs: at least \d+, at worst \d+/,
+      /T01 \(wave 0\): \S+ \(.+\) · default/, /Longest dependency chain: T01 → T02/, /Paused \(local-consent\)/
+    ].map((pattern) => text.search(pattern))
+    expect(order).not.toContain(-1)
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+    expect(t.log).toEqual([])
+
+    const asked: number[] = []
+    const prompted = harness(t, {
+      warn: (l) => lines.push(l),
+      ask: async () => {
+        asked.push(lines.length)
+        return false
+      }
+    })
+    lines.length = 0
+    await prompted.run('--direct', 'implement', SLUG, '--sandbox', 'local')
+    expect(lines.slice(0, asked[0]).join('\n')).toContain('Longest dependency chain')
+  })
+})
+
+describe('status text', () => {
+  const ref = { repoRoot: process.cwd(), slug: SLUG, taskDir: '/tmp/task' }
+  const ago = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString()
+
+  it('shows activity, silence, builder, folder, flaky checks and the verified commit', () => {
+    const activity = (lastActivityAt: string) => ({
+      phase: 'building', agentId: 'opus', agentRunId: 'r1', startedAt: ago(20), lastActivityAt
+    })
+    const subtask = (subtaskId: string, last: string) => ({
+      subtaskId, status: 'in-progress', activity: activity(last)
+    })
+    const state = {
+      implementation: {
+        started: true,
+        readyToMerge: false,
+        branch: 'smartflows/demo',
+        landedSubtaskIds: [],
+        subtasks: [subtask('T01', ago(1)), subtask('T02', ago(6))],
+        waves: [{
+          wave: 0, status: 'open', subtaskIds: ['T01', 'T02'],
+          flakyChecks: [{ scopeId: 'W0', command: 'pnpm test\u001b[2J', files: ['a.test.ts'], recordPath: 'checks/c.json' }]
+        }],
+        openEscalations: [],
+        pause: null,
+        warnings: [],
+        activeBuilder: 'opus',
+        workDir: '/home/work/abc',
+        lastVerifiedCommitSha: 'f'.repeat(40)
+      }
+    }
+    const text = describeImplementation(ref, state as never).join('\n')
+    expect(text).toMatch(/T01: building · opus · for 20m \d+s · last output 1m \d+s ago/)
+    expect(text).toMatch(/No output from T02 for 6m/)
+    expect(text).not.toMatch(/No output from T01/)
+    expect(text).toContain('may be thinking, or the machine may have slept')
+    expect(text).toContain('Builder: opus')
+    expect(text).toContain('copies under /home/work/abc')
+    expect(text).toContain('Flaky check in W0: `pnpm test[2J`')
+    expect(text).toContain(`can still be merged: ${'f'.repeat(40)}`)
+    const ready = { implementation: { ...state.implementation, readyToMerge: true } }
+    expect(describeImplementation(ref, ready as never).join('\n')).not.toContain('can still be merged')
+  })
+
+  it('lists the chain and the manual work, without control codes', () => {
+    const manualWork = [{ path: '.claude/x\u001b[31m', instructions: 'Add it.\nThen check.' }]
+    const split = describeSplit({
+      subtasks: [{ id: 'T01', dependsOn: [] }, { id: 'T02', dependsOn: ['T01'] }],
+      manualWork
+    }).join('\n')
+    expect(split).toContain('Longest dependency chain: T01 → T02 (2 of 2 subtask(s))')
+    expect(split).toContain('.claude/x[31m: Add it.\n    Then check.')
+    const merge = mergeLines({ repoRoot: '/r', branch: 'b', sha: 's', github: false, manualWork })
+    expect(merge.join('\n')).toContain('To be done by hand')
+  })
+})
+
+describe('open', () => {
+  it('opens paused work and the finished branch, and leaves `implement --resume` working', async () => {
+    let red = true
+    const built: string[][] = []
+    // Green for the baseline, which runs before the first build.
+    const t: Fixture = await setupEngine({
+      subtasks: [node('T01', 0)],
+      shell: () => (red && built[0]!.some((l) => l.startsWith('build:')) ? 1 : 0)
+    })
+    built.push(t.log)
+    // Each direct run ends with a shutdown, and this test runs several on one engine.
+    vi.spyOn(t.engine, 'shutdown').mockResolvedValue(true)
+    const h = harness(t)
+    await expect(h.run('open', SLUG)).rejects.toThrow(/no integration branch yet/)
+    await expect(h.run('open', SLUG, '--subtask', 'T01')).rejects.toThrow(/Nothing was built/)
+    expect(await h.run('--direct', 'implement', SLUG)).toBe(42)
+    red = false
+    expect(h.text()).toContain(`open ${SLUG} --subtask T01`)
+
+    expect(await h.run('open', SLUG, '--subtask', 'T01')).toBe(0)
+    expect(h.text()).toContain('A model wrote this code')
+    const copy = /uncommitted changes: (.+)/.exec(h.text())![1]!
+    expect(fs.existsSync(path.join(copy, 'src/T01.ts'))).toBe(true)
+    expect(await h.run('open', SLUG, '--subtask', 'T01', '--remove')).toBe(0)
+    expect(fs.existsSync(copy)).toBe(false)
+    await h.run('open', SLUG, '--subtask', 'T01')
+
+    const code = await h.run('--direct', 'implement', SLUG, '--resume')
+    expect(code).toBe(0)
+    expect(h.text()).toContain(`To try it first: smartflows -C`)
+    const target = path.join(tmp, 'opened')
+    expect(await h.run('open', SLUG, '--path', target)).toBe(0)
+    expect(h.text()).toContain('Opened the integration branch')
+    expect(fs.existsSync(path.join(target, 'src/T01.ts'))).toBe(true)
+    expect(await h.run('--direct', 'implement', SLUG, '--resume')).toBe(0)
+    expect(await h.run('open', SLUG, '--path', target, '--remove')).toBe(0)
+    expect(fs.existsSync(target)).toBe(false)
+  })
+
+  it('prints the existing worktree of a GitHub task', async () => {
+    const t = await setupEngine({ worktree: true, subtasks: [node('T01', 0)] })
+    const h = harness(t)
+    // Before the first build there is no run record, but the worktree is already there.
+    expect(await h.run('open', SLUG)).toBe(0)
+    expect(h.text()).toContain(`already has a worktree: ${t.root}`)
+    expect(await h.run('--direct', 'implement', SLUG)).toBe(0)
+    expect(await h.run('open', SLUG)).toBe(0)
+    expect(h.text()).toContain(`already has a worktree: ${t.root}`)
   })
 })
 
@@ -597,6 +814,24 @@ describe('bin', () => {
     expect(ready.text).toContain('[READY_TO_MERGE]')
   })
 
+  it('warns in doctor about a server from another build, without calling it unhealthy', async () => {
+    await setupEngine()
+    const { SmartFlowsEngine } = await import('../engine/workflows')
+    vi.spyOn(SmartFlowsEngine.prototype, 'doctor').mockImplementation(
+      async () => ({ overallHealthy: true, warnings: [] }) as never
+    )
+    const doctor = async (id: string) => {
+      const server = await startServer(() => ({}), id)
+      const report = JSON.parse((await cli('doctor', '--json')).text)
+      server.close()
+      return report
+    }
+    expect(await doctor(buildId)).toEqual({ overallHealthy: true, warnings: [] })
+    const outdated = await doctor('other')
+    expect(outdated.overallHealthy).toBe(true)
+    expect(outdated.warnings).toEqual([expect.stringContaining('another build')])
+  })
+
   it('passes --from-escalation to the server', async () => {
     await setupEngine()
     const server = await startServer(() => ({ ok: true, result: {} }))
@@ -630,5 +865,73 @@ describe('bin', () => {
     await setupEngine()
     writeConfig({ implementation: { enabled: false } })
     await expect(cli('implement', SLUG)).rejects.toThrow(/`implementation.enabled`/)
+  })
+})
+
+describe('clean-up', () => {
+  const minor = {
+    id: 'F-1', category: 'style', severity: 'MINOR' as const, title: 'Small thing',
+    evidence: 'e', suggestedFix: 'f', anchor: { kind: 'code_location' as const, file: 'src/T01.ts' }
+  }
+
+  it('lists findings, and exits 0 with --cleanup as the next command when it stops early', async () => {
+    const t = await setupEngine({
+      subtasks: [node('T01', 0, [], { ownedPaths: ['src/T01.ts', 'AGENTS.md'] })],
+      build: ({ scopeId, write }) =>
+        void write(scopeId === 'T01' ? 'src/T01.ts' : 'AGENTS.md', `${scopeId}\n`),
+      review: ({ scopeId, attempt }) => (scopeId === 'T01' && attempt === 1 ? [minor] : [])
+    })
+    // Every command shuts its engine down.
+    const h = harness(t, { createEngine: () => createEngine(t.driver).engine })
+    expect(await h.run('--direct', 'implement', SLUG)).toBe(0)
+    expect(h.text()).toContain('MINOR src/T01.ts: Small thing')
+    expect(h.text()).toContain(`implement ${SLUG} --cleanup`)
+
+    h.confirmed.length = 0
+    expect(await h.run('--direct', 'implement', SLUG, '--cleanup', '--yes')).toBe(0)
+    expect(h.confirmed).toMatchObject([{ preview: { cleanupFindingCount: 1 }, autoYes: true }])
+    expect(h.text()).toContain('Ready to merge')
+    expect(h.text()).toContain('⚠ The clean-up stopped (protected-path, W0)')
+    expect(h.text()).toMatch(
+      /Next: .*ack-protected-paths demo --subtask W0\nThen: .*implement demo --cleanup/
+    )
+    expect(t.records().decision).toEqual([])
+
+    expect(await h.run('--direct', 'ack-protected-paths', SLUG, '--subtask', 'W0')).toBe(0)
+    expect(h.text().trim().split('\n').at(-1)).toMatch(
+      /^Next: .*implement demo --cleanup --sandbox \w+$/
+    )
+
+    await expect(
+      h.run('--direct', 'implement', SLUG, '--cleanup', '--sandbox', 'local')
+    ).rejects.toThrow(/add --sandbox/)
+    expect(t.records().decision.map((d) => d.kind)).toEqual(['ack-protected-paths'])
+  })
+
+  it('refuses a clean-up with a scope', async () => {
+    const t = await setupEngine()
+    const h = harness(t)
+    await expect(h.run('--direct', 'implement', SLUG, '--cleanup', '--wave', '0')).rejects.toThrow(
+      /cannot be combined/
+    )
+    await expect(h.run('--direct', 'implement', SLUG, '--cleanup')).rejects.toThrow(/ready to merge/)
+  })
+
+  it('names --resume after the acknowledgement of a normal wave fix', () => {
+    const ref = { repoRoot: repo, slug: SLUG, taskDir: repo }
+    const reason = { reason: 'protected-path' as const, scopeId: 'W1', message: 'm' }
+    expect(nextCommand(ref, reason)).toContain('ack-protected-paths demo --subtask W1')
+    const state = {
+      implementation: {
+        started: true,
+        readyToMerge: false,
+        openEscalations: [],
+        subtasks: [],
+        pause: { ...reason, evidencePaths: [] }
+      }
+    } as never
+    expect(describeImplementation(ref, state, 'pause').join('\n')).toMatch(
+      /Next: .*ack-protected-paths demo --subtask W1\nThen: .*implement demo --resume/
+    )
   })
 })

@@ -6,6 +6,8 @@ import {
   type ImplementationRunEndRecord,
   type StopReason
 } from '../../schemas/implementation'
+import type { ActivitySink } from './activity'
+import { listMinorFindings } from './codeReview'
 import type {
   CheckRunner,
   ImplementationState,
@@ -20,7 +22,7 @@ import type { HardenedGit } from './gitPlumbing'
 import { computeSubtaskSpecSha256 } from './hashing'
 import type { IntegrationTarget } from './integrationBranch'
 import { checkRunIsCurrent } from './landing'
-import { ImplementRefusedError, checkBaseline } from './preflight'
+import { ImplementRefusedError, checkBaseline, findReachableWaves } from './preflight'
 import {
   readStopRequest,
   recordRelPath,
@@ -28,7 +30,7 @@ import {
   writeImplementationRecord
 } from './records'
 import type { SubtaskRunOutcome, SubtaskRunner } from './subtaskRunner'
-import { evaluateRunState, runWaveGate } from './waveGate'
+import { createFixItem, evaluateRunState, runWaveGate } from './waveGate'
 
 const MAX_MESSAGE_BYTES = 4_096
 
@@ -121,6 +123,8 @@ export interface RunScheduleOptions {
   /** After the run record was written and the integration branch exists. */
   ctx: RunContext
   selection: SubtaskSelection
+  /** Fix or reject the open minor findings of a finished build first. */
+  cleanup?: boolean
   checks: CheckRunner
   reviewer: ReviewInvoker
   /** One runner per subtask. Their landers have to share one `createLandingQueue`. */
@@ -133,6 +137,8 @@ export interface RunScheduleOptions {
   /** Lease ID of this command, for `MilestoneEvent.leaseRunId`. */
   leaseRunId: string
   onMilestone?: OnMilestone
+  /** Display only. */
+  activity?: ActivitySink
   /** Something changed that a viewer may want to see. */
   onProgress?: () => void
   now?: () => number
@@ -295,7 +301,9 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
   // ── Subtasks of one wave ────────────────────────────────────────────────
 
   const selected = new Set(
-    selectSubtasks(ctx.graph.subtasks, (await evaluate()).state, selection).map((n) => n.id)
+    opts.cleanup
+      ? []
+      : selectSubtasks(ctx.graph.subtasks, (await evaluate()).state, selection).map((n) => n.id)
   )
   const attempted = new Set<string>()
   const runSubtasks = async (): Promise<void> => {
@@ -352,23 +360,41 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
   const lastWave =
     selection.wave ?? ctx.graph.subtasks.find((n) => n.id === selection.subtaskId)?.wave ?? Infinity
 
+  /** The normal baseline first, then the one of `finalChecks`. */
   const runBaseline = async (): Promise<void> => {
-    const { state, records, gitFacts } = await evaluate()
-    if (state.landedSubtaskIds.length > 0 || !gitFacts.tipTreeSha || !gitFacts.tipCodeTreeSha) return
-    const outcome = await checkBaseline({
-      ctx,
-      config,
-      records,
-      checks: opts.checks,
-      treeSha: gitFacts.tipTreeSha,
-      codeTreeSha: gitFacts.tipCodeTreeSha
-    })
-    if (outcome.ok) return
-    const { reason, message, evidencePaths } = outcome
-    settle('baseline', {
-      status: 'paused',
-      reason: { reason, scopeId: 'baseline', message, evidencePaths }
-    })
+    for (const final of [false, true]) {
+      const { state, records, gitFacts } = await evaluate()
+      const landed = state.landedSubtaskIds.length > 0
+      if (final) {
+        if (config.implementation.finalChecks.length === 0) return
+        const finalWave = Math.max(...ctx.graph.subtasks.map((n) => n.wave))
+        if (!findReachableWaves(ctx.graph, state, selection).includes(finalWave)) return
+        // Only now: a failed normal baseline ends the run before.
+        if (!(await mayContinue())) return
+      } else if (landed) continue
+      // Once work has landed, the tip no longer shows the repository without it.
+      const treeSha = landed ? await opts.git.treeOf(ctx.baseSha) : gitFacts.tipTreeSha
+      const codeTreeSha = landed
+        ? await opts.git.computeCodeTreeSha(treeSha!, config.tasksDir)
+        : gitFacts.tipCodeTreeSha
+      if (!treeSha || !codeTreeSha) return
+      const outcome = await checkBaseline({
+        ctx,
+        config,
+        records,
+        checks: opts.checks,
+        treeSha,
+        codeTreeSha,
+        final
+      })
+      opts.activity?.clear('baseline')
+      if (outcome.ok) continue
+      const { reason, message, evidencePaths } = outcome
+      return settle('baseline', {
+        status: 'paused',
+        reason: { reason, scopeId: 'baseline', message, evidencePaths }
+      })
+    }
   }
 
   /** Undefined when nothing is left, or an open escalation forbids new work. */
@@ -379,8 +405,38 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
       : state.waves.find((w) => w.wave === state.currentWave)
   }
 
+  // ── Clean-up ─────────────────────────────────────────────────────────
+
+  let cleanupLanded = false
+  /** An integration fix of the last wave. Its gate runs afterwards, as after every landing. */
+  const runCleanup = async (): Promise<void> => {
+    const wave = Math.max(...ctx.graph.subtasks.map((n) => n.wave))
+    const item = createFixItem(ctx, config.implementation, wave, true)
+    const { records } = await evaluate()
+    const outcome = await opts.runnerFor(item).run({
+      ctx,
+      item,
+      passes: [],
+      fix: {
+        feedback: '',
+        openFindings: [],
+        cleanupFindingIds: listMinorFindings(records).map((f) => f.id)
+      },
+      note: opts.note,
+      builderOverride: opts.builderOverride,
+      shouldStop
+    })
+    changed()
+    if (outcome.status === 'landed') cleanupLanded = true
+    else settle(item.scopeId, outcome)
+  }
+
   const runWaves = async (): Promise<void> => {
     if (!(await mayContinue())) return
+    if (opts.cleanup) {
+      await runCleanup()
+      if (!cleanupLanded) return
+    }
     await runBaseline()
     while (await mayContinue()) {
       const wave = (await openWave())?.wave
@@ -441,11 +497,13 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
       evidencePaths: []
     })
   }
+  // The branch has not moved and is still ready, but the reasons must not get lost.
+  const cleanupStopped = Boolean(opts.cleanup) && !cleanupLanded && state.readyToMerge
   const outcome: ScheduleResult['outcome'] = cancelled
     ? 'cancelled'
     : escalations.size > 0
       ? 'escalated'
-      : state.readyToMerge
+      : state.readyToMerge && !cleanupStopped
         ? 'ready-to-merge'
         : 'paused'
   const result: ScheduleResult = {
@@ -472,7 +530,7 @@ export async function runSchedule(opts: RunScheduleOptions): Promise<ScheduleRes
       escalationIds: result.escalations.map((e) => e.id),
       message: `The plan needs a decision: ${result.escalations.map((e) => recordRelPath('escalation', e)).join(', ')}`
     })
-  } else if (outcome === 'paused' && primary) {
+  } else if (outcome === 'paused' && primary && !cleanupStopped) {
     await milestone({ kind: 'paused', pauseReason: primary.reason, message: primary.message })
   }
   return result

@@ -30,10 +30,16 @@ import {
   writeTextAtomic
 } from '../utils'
 import type { SmartFlowsLiveEvent } from '../workflows'
+import { ActivityReporter } from './activity'
 import { hasLandedCode } from './artifactCommit'
 import { createBuilderInvoker } from './builder'
 import { auditTree } from './candidates'
-import { combineCheckCommands, createCheckRunner, resolveCheckTarget } from './checks'
+import {
+  combineCheckCommands,
+  createCheckRunner,
+  requiredCheckCommands,
+  resolveCheckTarget
+} from './checks'
 import { createReviewInvoker, isRestoredPath, listOpenCodeFindings } from './codeReview'
 import type {
   CheckOptions,
@@ -54,9 +60,17 @@ import {
   resolveIntegrationTarget,
   type IntegrationTarget
 } from './integrationBranch'
+import { withKeepAwake, type KeepAwakeOptions } from './keepAwake'
+import { computeFinalGateConfigHash } from './hashing'
 import { createLander, recoverLandings } from './landing'
 import { LocalConsentRequiredError, findMissingLocalConsent } from './localConsent'
-import { ImplementRefusedError, findRedBaseline, requireApprovedGraph, runPreflight } from './preflight'
+import {
+  ImplementRefusedError,
+  findReachableWaves,
+  findRedBaseline,
+  requireApprovedGraph,
+  runPreflight
+} from './preflight'
 import {
   clearStopRequest,
   loadImplementationRecords,
@@ -92,6 +106,8 @@ export interface ImplementationEnv {
   homeDir?: string
   lockDir?: string
   workRootDir?: string
+  /** Tests inject a launcher, so that no real program starts. */
+  keepAwake?: Pick<KeepAwakeOptions, 'launch' | 'platform'>
   onEvent?: (event: SmartFlowsLiveEvent) => void
 }
 
@@ -287,6 +303,38 @@ const detectionOnly: SandboxedProviderOptions['openSession'] = () =>
 
 // ── implement ──────────────────────────────────────────────────────────
 
+/**
+ * A clean-up has to run where the build did. In the other environment the final gate would no
+ * longer count, also when the clean-up lands nothing. `local` is never picked for the caller.
+ */
+export function requireCleanupSandbox(
+  slug: string,
+  lastBackend: string | undefined,
+  choice: { configured: string; sandbox?: string }
+): void {
+  const selected = choice.sandbox ?? choice.configured
+  if (lastBackend === undefined || (lastBackend === 'local') === (selected === 'local')) return
+  const source = choice.sandbox === undefined ? 'the configuration' : 'the request'
+  throw new ImplementRefusedError(
+    `The last build of '${slug}' ran with the sandbox backend '${lastBackend}', but ${source} selects '${selected}'. A clean-up has to run where the build did: add --sandbox ${lastBackend}.`
+  )
+}
+
+/** A clean-up starts only from a finished build that still has something to clean up. */
+export function requireCleanupPossible(
+  slug: string,
+  state: Pick<ImplementationState, 'readyToMerge' | 'minorFindings' | 'backend'> | undefined,
+  choice: { configured: string; sandbox?: string }
+): void {
+  requireCleanupSandbox(slug, state?.backend, choice)
+  if (!state?.readyToMerge) {
+    throw new ImplementRefusedError(`A clean-up needs '${slug}' to be ready to merge.`)
+  }
+  if (!state.minorFindings?.length) {
+    throw new ImplementRefusedError(`'${slug}' has no open findings to clean up.`)
+  }
+}
+
 export interface ImplementResult extends Pick<ScheduleResult, 'outcome' | 'reasons' | 'escalations' | 'warnings'> {
   /** Null when nothing was started, for example because the sandbox is unavailable. */
   runId: string | null
@@ -317,7 +365,10 @@ export async function implementTask(
   const { slug, taskDir, config } = env
   const { tasksDir, implementation } = config
   const { signal } = host
-  const { wave, subtaskId, fresh, note } = options
+  const { wave, subtaskId, fresh, note, cleanup } = options
+  if (cleanup && (wave !== undefined || subtaskId !== undefined || fresh)) {
+    throw new ImplementRefusedError('A clean-up cannot be combined with --wave, --subtask or --fresh.')
+  }
   if (fresh && subtaskId === undefined) {
     throw new ImplementRefusedError('A fresh build needs a subtask ID, such as `--subtask T03 --fresh`.')
   }
@@ -375,10 +426,17 @@ export async function implementTask(
       escalations: records.escalation.filter((e) => open.has(e.id))
     })
   }
-  if (state.readyToMerge && wave === undefined && subtaskId === undefined) {
+  if (cleanup) {
+    requireCleanupPossible(slug, state, {
+      configured: implementation.sandbox.backend,
+      sandbox: sandboxOverride
+    })
+  } else if (state.readyToMerge && wave === undefined && subtaskId === undefined) {
     return finish({ outcome: 'ready-to-merge' })
   }
-  const subtasks = selectSubtasks(approved.graph.subtasks, state, { wave, subtaskId })
+  const subtasks = cleanup
+    ? []
+    : selectSubtasks(approved.graph.subtasks, state, { wave, subtaskId })
 
   const requested = sandboxOverride ?? implementation.sandbox.backend
   const registries = createRegistries(env, requested, (err) => {
@@ -390,6 +448,11 @@ export async function implementTask(
     config,
     graph: approved.graph,
     subtasks,
+    reachableWaves: cleanup
+      ? [Math.max(...approved.graph.subtasks.map((t) => t.wave))]
+      : findReachableWaves(approved.graph, state, { wave, subtaskId }),
+    ...(cleanup ? { cleanup: true } : {}),
+    landed: { subtaskIds: state.landedSubtaskIds, records },
     sandbox: env.sandbox,
     sandboxOverride,
     builderOverride: options.builder,
@@ -424,7 +487,9 @@ export async function implementTask(
     configHash: approved.configHash,
     selection: {
       ...(wave === undefined ? {} : { wave }),
-      ...(subtaskId === undefined ? {} : { subtaskId })
+      ...(subtaskId === undefined ? {} : { subtaskId }),
+      ...(options.builder === undefined ? {} : { builder: options.builder }),
+      ...(cleanup ? { cleanup: true } : {})
     },
     ...(selection.unsandboxed ? { unsandboxed: true as const } : {})
   })
@@ -456,7 +521,10 @@ export async function implementTask(
   const openSession = createOpener(env, selection, () => run.id)
   const setupFor = (scopeId: string) =>
     createSetup({ env, git, target: target!, selection: selection!, openSession, scopeId })
-  const agents = { git, taskDir, config, openSession, onEvent, lockDir: env.lockDir, workRootDir: env.workRootDir }
+  const activity = new ActivityReporter(taskDir, host.leaseRunId)
+  const agents = {
+    git, taskDir, config, openSession, onEvent, activity, lockDir: env.lockDir, workRootDir: env.workRootDir
+  }
   const checksWith = (setup: DependencySetup) =>
     createCheckRunner({
       taskDir,
@@ -464,7 +532,8 @@ export async function implementTask(
       sandbox: implementation.sandbox,
       openSession,
       provisionDependencies: setup.provision,
-      workRootDir: env.workRootDir
+      workRootDir: env.workRootDir,
+      activity
     })
   const { trackedHooksDir } = discovery
   const reviewer = createReviewInvoker({
@@ -472,7 +541,7 @@ export async function implementTask(
   })
   const lander = createLandingQueue(
     createLander({
-      git, taskDir, tasksDir, target, keyFiles: implementation.setup.cacheKeyFiles
+      git, taskDir, tasksDir, target, keyFiles: implementation.setup.cacheKeyFiles, activity
     })
   )
   const runnerFor = (item: WorkItem) => {
@@ -500,18 +569,21 @@ export async function implementTask(
       }),
       checks: checksWith(setup),
       reviewer,
-      lander
+      lander,
+      activity
     })
   }
 
   emitProgress('started')
-  const result = await runSchedule({
+  const schedule = () => runSchedule({
+    activity,
     git,
     taskDir,
     config,
     target,
     ctx,
     selection: { wave, subtaskId },
+    cleanup,
     checks: checksWith(setupFor('integration')),
     reviewer,
     runnerFor,
@@ -527,6 +599,15 @@ export async function implementTask(
     },
     onProgress: () => emitProgress('progress')
   })
+  let result: ScheduleResult
+  try {
+    result = await withKeepAwake(schedule, {
+      ...env.keepAwake,
+      onWarning: (message) => warnings.push(message)
+    })
+  } finally {
+    activity.close()
+  }
   await writeSummary(env, [])
   return finish({ ...result, runId: run.id })
 }
@@ -593,7 +674,11 @@ export async function checkTask(
   if (!checked.ok) throw new ImplementRefusedError(checked.message)
 
   const { checks, sandbox } = config.implementation
-  const commands = combineCheckCommands(checks, node?.verifyCommands ?? [])
+  // The last wave is checked as its gate checks it.
+  const final = !node && scopeId === `W${Math.max(...subtasks.map((t) => t.wave))}`
+  const commands = final
+    ? requiredCheckCommands(config.implementation, true)
+    : combineCheckCommands(checks, node?.verifyCommands ?? [])
   const { build, source, treeSha, codeTreeSha } = checked
   const done = (
     rest: Pick<CheckResult, 'passed' | 'recordPath' | 'message' | 'pause'>
@@ -650,6 +735,9 @@ export async function checkTask(
     codeTreeSha,
     commands,
     audit,
+    ...(final && config.implementation.finalChecks.length > 0
+      ? { configHash: computeFinalGateConfigHash(config.implementation), final: true }
+      : {}),
     signal
   })
   await writeSummary(env, [])
@@ -668,9 +756,13 @@ export async function acknowledgeProtectedPaths(
   input: { subtaskId: string; paths?: string[]; by: string }
 ): Promise<DecisionRecord> {
   const current = await readImplementationState(env, loadManifest(env.taskDir), [])
-  const subtask = current?.state.subtasks.find((t) => t.subtaskId === input.subtaskId)
-  if (!subtask) throw new ImplementRefusedError(`Unknown subtask '${input.subtaskId}'.`)
-  const waiting = subtask.unacknowledgedProtectedPaths
+  // `W<N>` stands for the fixes and the clean-up of a wave.
+  const wave = current?.state.waves.find((w) => `W${w.wave}` === input.subtaskId)
+  const scope =
+    current?.state.subtasks.find((t) => t.subtaskId === input.subtaskId) ??
+    (wave && { unacknowledgedProtectedPaths: wave.unacknowledgedProtectedPaths ?? [] })
+  if (!scope) throw new ImplementRefusedError(`Unknown subtask '${input.subtaskId}'.`)
+  const waiting = scope.unacknowledgedProtectedPaths
   const paths = input.paths ?? waiting
   if (waiting.length === 0) {
     throw new ImplementRefusedError(`${input.subtaskId} has no protected paths waiting for you.`)

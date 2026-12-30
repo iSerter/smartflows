@@ -518,3 +518,22 @@ describe('describeWorkflows catalog', () => {
     expect(broken.summary).toBeUndefined()
   })
 })
+
+describe('flattenWorkflow finalChecks', () => {
+  const raw = {
+    version: 1 as const,
+    implementation: { finalChecks: ['pnpm e2e'] },
+    workflows: {
+      own: { extends: 'full-factory', implementation: { finalChecks: ['pnpm wf-e2e'] } },
+      plain: { extends: 'full-factory' }
+    }
+  }
+
+  it.each([
+    [null, ['pnpm e2e']],
+    ['plain', ['pnpm e2e']],
+    ['own', ['pnpm wf-e2e']]
+  ])('layers it like checks for the choice %s', (choice, expected) => {
+    expect(flattenWorkflow(raw, choice, BUILTIN_PRESETS).implementation?.finalChecks).toEqual(expected)
+  })
+})

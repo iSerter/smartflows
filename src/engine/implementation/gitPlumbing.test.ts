@@ -250,3 +250,29 @@ describe('HardenedGit', () => {
     expect((await checkGitVersion('99.0')).ok).toBe(false)
   })
 })
+
+describe('detached worktrees', () => {
+  it('checks out without hooks, keeps its own index and is removed only when clean', async () => {
+    const git = await HardenedGit.open(repo)
+    const sentinel = path.join(tmp, 'sentinel')
+    const hook = path.join(repo, '.git/hooks/post-checkout')
+    fs.mkdirSync(path.dirname(hook), { recursive: true })
+    fs.writeFileSync(hook, `#!/bin/sh\ntouch '${sentinel}'\n`, { mode: 0o755 })
+    const head = sh(['rev-parse', 'HEAD'])
+    const dir = path.join(tmp, 'wt')
+
+    await git.addDetachedWorktree(dir, head)
+    expect(fs.existsSync(sentinel)).toBe(false)
+    expect(sh(['status', '--porcelain'], dir)).toBe('')
+    expect(await git.detachedHead(dir)).toBe(head)
+    expect(await git.worktreeHasChanges(dir)).toBe(false)
+    expect(git.worktreeGitDir(repo)).toBeNull()
+
+    fs.writeFileSync(path.join(dir, 'untracked'), 'u')
+    expect(await git.worktreeHasChanges(dir)).toBe(true)
+    await expect(git.removeWorktree(dir)).rejects.toThrow()
+    fs.rmSync(path.join(dir, 'untracked'))
+    await git.removeWorktree(dir)
+    expect(fs.existsSync(dir)).toBe(false)
+  })
+})

@@ -59,9 +59,13 @@ Code and integration reviews use the same verifier with stricter inputs.
 
 ### Required findings
 
-`computeActiveCodeFindings({ reviews, dismissedFindingIds })` returns every `BLOCKER` and `MAJOR` finding in the supplied review records, as kind `code_finding` or `integration_finding`. A finding is reopened when:
+`computeActiveCodeFindings({ reviews, dismissedFindingIds })` returns every `BLOCKER` and `MAJOR` finding in the supplied review records (a clean-up adds more, see below), as kind `code_finding` or `integration_finding`. A finding is reopened when:
 - a later review names it in `reopensFindingId`, or
 - a human dismissed its `plan_invalidated` escalation (`dismissedFindingIds`). It then needs a normal resolution, and `plan_invalidated` is rejected.
+
+### Clean-ups
+
+A clean-up (`implement --cleanup`) must also answer the listed `MODERATE` and `MINOR` findings, which may belong to **other scopes**. `computeActiveCodeFindings` takes `includeIds` for exactly these, and `scopeId`, so that only the own scope's `BLOCKER` and `MAJOR` findings are required because of their severity. Each listed finding needs an answer, and entries for unknown IDs are ignored. Answers count only if their build lands. `plan_invalidated` is not accepted in a clean-up: the run stops before landing and records no escalation.
 
 ### Resolutions
 

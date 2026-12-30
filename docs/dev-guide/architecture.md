@@ -89,10 +89,12 @@ smartflows/
 │   │   ├── workflowChange.ts          # Preview and token of a task's workflow change
 │   │   ├── workflows.ts               # SmartFlowsEngine orchestrating all task lifecycle commands
 │   │   └── implementation/            # Phase 3: git plumbing, gates, landing, scheduler, records
+│   ├── buildInfo.ts                   # Version and buildId
 │   ├── sandbox/                       # Local, Docker and Tart drivers, egress proxy, logins, guest runner
 │   ├── cli/
 │   │   ├── bin.ts                     # Commander CLI, --detach worker spawn, exit-42 gates, trigger
-│   │   ├── implementCommands.ts       # implement, check, stop and the human decisions
+│   │   ├── implementCommands.ts       # implement, check, stop, open and the human decisions
+│   │   ├── detach.ts                  # The shared --detach helper
 │   │   ├── sandboxCommands.ts         # sandbox build and prune
 │   │   ├── serverClient.ts            # Single-runner HTTP delegation & postToServer helper
 │   │   └── installer.ts               # `smartflows install` & `smartflows init`
@@ -277,12 +279,25 @@ The workflow is in the [Implementation Factory](./implementation-factory.md) gui
 | `subtaskRunner.ts` | One subtask: build, audit, hooks, checks, review, repair |
 | `builder.ts`, `codeReview.ts`, `checks.ts`, `setup.ts`, `hooks.ts` | The single phases |
 | `landing.ts`, `integrationBranch.ts` | Rebase, commit, compare-and-swap, crash recovery |
+| `activity.ts` | What a running build is doing, for display only |
+| `openResult.ts` | `smartflows open`: folders with a result, without running code |
+| `keepAwake.ts` | Keeps the machine awake during a run |
 | `localConsent.ts` | Whether a human agreed to build on this machine. Stored in `~/.smartflows/local-mode/`, never in the repository |
 | `records.ts`, `state.ts` | Records and the state computed from them. A check counts only in the environment it ran in |
 | `sandbox/registry.ts`, `sandbox/drivers/` | Sandbox sessions, ownership and cleanup |
 | `sandbox/authBridge.ts`, `sandbox/egressProxy.ts` | Logins and allowed hosts |
 
 **Lock order:** the landing lock first, then `task.lock`.
+
+#### Activity: display data only
+
+While `implement` runs, `ActivityReporter` keeps one map by scope and writes the whole snapshot atomically to `.smartflows/implement-activity.json`, only when a phase or agent changes. The file is removed at the end. **No engine decision reads it**: state comes from records and git, and a stale or damaged file must not be able to change it.
+
+`overlayActivity` adds the file to the state in the read path, only for the CLI and the UI, and only while a live `implement` lease has the ID stored in the file. So a crash leaves nothing misleading. It turns `ready` into `in-progress` and adds `workDir`. The time of the last output is the modification time of the agent's log. `evaluateImplementationState` stays pure, and `04-implementation.md` is rendered from the pure state, so it holds no activity times or local paths.
+
+#### Opened results
+
+`smartflows open` uses `HardenedGit` for worktrees, so that no hook or filter of model-written code runs. A paused subtask is restored from its checkpoint into a standalone repository with no remote or link to yours. Folders go to `~/.smartflows/open/<repoId>/`, and the index `+index.json` there records every folder that `open` made, also with `--path`. Only those are updated or removed. Nothing is written into the opened folder.
 
 ---
 
@@ -296,6 +311,8 @@ The workflow is in the [Implementation Factory](./implementation-factory.md) gui
   5. Native browser `EventSource('/api/events')` authenticates automatically via the `HttpOnly` cookie with zero `?token=` query leaks.
 - **Single-Runner CLI Delegation (`serverClient.ts`):**
   - When `smartflows serve` is active locally, CLI invocations authenticate via `X-SmartFlows-Token`, register `cwd` in `~/.smartflows/projects.json`, and delegate execution to `serve` so one Node.js process owns `RunQueue`, `$CODEX_HOME`, and live SSE streams.
+- **Outdated server (`buildInfo.ts`, `probeLocalServer`):** `buildId` is a content hash of the non-test files in `src/`, injected by `tsup`, or computed at start when running from source. `/api/health` returns it with the version. When it differs or is missing, actions that start or change work are refused. `stop` writes the stop request directly, which the runner reads. `cancel` is still sent, because only that process can abort its agents. `trigger` does not check, and `doctor` warns.
+- **Detach (`detach.ts`):** the parent confirms the batch, starts the child with `--yes`, and waits until the child holds a lease with its PID, or has a history entry with that `pid` that started after the spawn. The run history in `runtime.json` records `pid` for this. `implement` waits for its new run record instead.
 
 ### 5.1 Live State: Events Only Say What to Load Again
 
@@ -323,7 +340,7 @@ An event never carries state for the page. It names what changed, and the page l
 
 An IDE, `git` and `smartflows --direct` change files without going through the server. The watcher reports these changes with `fs.watch`, without polling.
 
-- **Allowlist:** `.md` and `.json` files of a task, `.smartflows/runtime.json`, `smartflows.json` and the worktree index. Everything else is ignored. This matters, because every status read creates and deletes `task.lock`. If that counted, each read would cause the next one.
+- **Allowlist:** `.md` and `.json` files of a task, `.smartflows/runtime.json`, `.smartflows/implement-activity.json`, `smartflows.json` and the worktree index. Everything else is ignored. This matters, because every status read creates and deletes `task.lock`. If that counted, each read would cause the next one.
 - **Timing:** changes are grouped per task until 300 ms pass without another one, for 1 second at most.
 - **Delivery:** to open pages only. Saving a file in an IDE never starts a GitHub sync.
 - **Lifetime:** a repository is watched once a page has read it, while a page is connected and for 60 seconds longer.
@@ -373,7 +390,8 @@ tasks/<slug>/
 │   └── 04-implementation/                  # Write-once build records (Phase 3)
 └── .smartflows/                            # Gitignored task-local runtime directory
     ├── task.lock
-    ├── runtime.json
+    ├── runtime.json                        # Live leases and run history, with each run's pid
+    ├── implement-activity.json             # What a running build does; display only
     ├── staging/
     ├── assets/                             # Deterministic ffmpeg keyframe PNGs
     └── logs/                               # Full prompts & NDJSON CLI event transcripts
@@ -382,6 +400,7 @@ tasks/<slug>/
 ~/.smartflows/
 ├── projects.json                           # Registered local repos for multi-repo Web UI
 ├── server.token                            # Mode 0600 localhost session bootstrap secret
+├── open/<repoId>/                          # Folders made by `open`, and +index.json
 ├── locks/<provider>.slot-N.lock            # Cross-process provider concurrency & cooldown locks
 └── work/<repoId>/<runId>/                  # Mode 0700 scrubbed detached worktree snapshots
 ```
