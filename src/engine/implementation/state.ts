@@ -346,6 +346,14 @@ function stoppedCleanup(records: ImplementationRecords): CleanupStateWire | unde
   const started = Date.parse(run.createdAt)
   // A landing since then means this clean-up is over, or was given up.
   if (records.landing.some((l) => Date.parse(l.createdAt) >= started)) return undefined
+  // So is one that a later run left behind by passing the final gate.
+  const next = records.run[records.run.indexOf(run) + 1]
+  const verifiedSince =
+    next &&
+    records.gate.some(
+      (g) => g.final && g.passed && Date.parse(g.createdAt) >= Date.parse(next.createdAt)
+    )
+  if (verifiedSince) return undefined
   const builds = records.build.filter(
     (b) => b.cleanupFindingIds && Date.parse(b.createdAt) >= started
   )
@@ -600,10 +608,11 @@ export function evaluateImplementationState(
   const next =
     nodes.find((n) => n.id === latestRun?.selection.subtaskId) ??
     nodes.find((n) => n.wave === openWave?.wave && !landings.has(n.id))
+  const scope = next?.id ?? `W${openWave?.wave ?? finalWave}`
   const activeBuilder =
     running && latestRun
       ? (latestRun.selection.builder ??
-        (next && config.builder.perSubtask[next.id]) ??
+        config.builder.perSubtask[scope] ??
         config.builder.perWave[String(next?.wave ?? openWave?.wave ?? finalWave)] ??
         config.builder.agent)
       : undefined

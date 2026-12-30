@@ -560,6 +560,13 @@ describe('evaluateImplementationState', () => {
       expect(active(new Fixture().run().land(T01, 11).land(T02, 12))).toBe('codex')
     })
 
+    it('names the builder configured for the wave scope when no subtask is left', () => {
+      const perSubtask = { ...config.builder.perSubtask, W0: 'agy-gemini' }
+      const builder = { ...config.builder, perSubtask }
+      const f = new Fixture().run().land(T01, 11).land(T02, 12)
+      expect(f.eval({ ...running, config: { ...config, builder } }).activeBuilder).toBe('agy-gemini')
+    })
+
     it('names the builder at work, the last verified commit and the manual work', () => {
       const f = new Fixture().run()
       expect(f.eval()).not.toHaveProperty('activeBuilder')

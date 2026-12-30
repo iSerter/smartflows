@@ -562,4 +562,22 @@ describe('clean-up bodies', () => {
     expect(early.json.error).toContain('ready to merge')
     expect(t.log).toEqual([])
   })
+
+  it('refuses a `sandbox` of the other environment at once, also without `wait`', async () => {
+    const t = await setup({
+      review: ({ scopeId, attempt }) =>
+        scopeId === 'T01' && attempt === 1
+          ? [{ ...finding('F-1', 'src/T01.ts'), severity: 'MINOR' }]
+          : []
+    })
+    expect((await t.act('implement', { wait: true })).status).toBe(200)
+    const body = { cleanup: true, sandbox: 'local' }
+    for (const res of [
+      await t.preview({ action: 'implement', ...body }),
+      await t.act('implement', body)
+    ]) {
+      expect(res.status).toBe(409)
+      expect(res.json.error).toContain("the request selects 'local'")
+    }
+  })
 })

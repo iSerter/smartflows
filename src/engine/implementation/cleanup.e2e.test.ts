@@ -271,6 +271,16 @@ describe('clean-up environment', () => {
         engine: t.engine, slug, action: 'implement', options: { cleanup: true }
       })
     ).rejects.toThrow('add --sandbox local')
+    // Naming the other environment is refused before anything is shown or recorded.
+    await expect(
+      loadImplementationPreview({
+        engine: t.engine, slug, action: 'implement',
+        options: { cleanup: true, sandbox: 'docker' }
+      })
+    ).rejects.toThrow("the request selects 'docker'")
+    await expect(
+      t.engine.runImplement({ slug, cleanup: true, sandbox: 'docker' })
+    ).rejects.toThrow('add --sandbox local')
     expect(t.records().run).toHaveLength(runs)
 
     const stopped = await t.engine.runImplement({ slug, cleanup: true, sandbox: 'local' })
@@ -278,6 +288,32 @@ describe('clean-up environment', () => {
     expect(await stateOf(t)).toMatchObject({
       readyToMerge: true, pause: null, cleanup: { reason: 'review-blocked' }
     })
+  })
+})
+
+describe('stopped clean-up', () => {
+  it('is forgotten after a later run verifies a new commit without a landing', async () => {
+    const t = await ready({
+      clean: () => ({
+        escalation: {
+          findingIds: [], evidence: 'The plan cannot express this.',
+          affectedHeadings: [], proposedPlanDelta: 'Change it.'
+        }
+      })
+    })
+    await cleanup(t)
+    expect((await stateOf(t)).cleanup).toBeDefined()
+    const clone = path.join(path.dirname(repo), 'clone')
+    sh(['clone', '-q', '-b', 'smartflows/demo', repo, clone])
+    fs.writeFileSync(path.join(clone, 'src/human.ts'), 'human\n')
+    sh(['add', '-A'], clone)
+    sh(['-c', 'user.name=H', '-c', 'user.email=h@localhost', 'commit', '-qm', 'more'], clone)
+    sh(['push', '-q', 'origin', 'HEAD:smartflows/demo'], clone)
+    const landings = t.records().landing.length
+
+    expect(await t.engine.runImplement({ slug })).toMatchObject({ outcome: 'ready-to-merge' })
+    expect(t.records().landing).toHaveLength(landings)
+    expect((await stateOf(t)).cleanup).toBeUndefined()
   })
 })
 

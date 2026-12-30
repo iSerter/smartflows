@@ -1228,8 +1228,7 @@ export function registerImplementCommands(program: Command, ctx: CliContext): vo
       const { decision } = result
       const paths = decision.kind === 'ack-protected-paths' ? decision.paths : []
       ctx.out(`Accepted for ${opts.subtask}: ${plain(paths.join(', '))}`)
-      const again = hasStoppedCleanup(result) ? '--cleanup' : '--resume'
-      ctx.out(`Next: ${command(ref, 'implement', slug, again)}`)
+      ctx.out(`Next: ${againCommand(ref, result, hasStoppedCleanup(result))}`)
     })
 
   program

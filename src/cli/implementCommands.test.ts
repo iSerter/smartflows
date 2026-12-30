@@ -898,7 +898,14 @@ describe('clean-up', () => {
     expect(t.records().decision).toEqual([])
 
     expect(await h.run('--direct', 'ack-protected-paths', SLUG, '--subtask', 'W0')).toBe(0)
-    expect(h.text()).toContain(`implement ${SLUG} --cleanup`)
+    expect(h.text().trim().split('\n').at(-1)).toMatch(
+      /^Next: .*implement demo --cleanup --sandbox \w+$/
+    )
+
+    await expect(
+      h.run('--direct', 'implement', SLUG, '--cleanup', '--sandbox', 'local')
+    ).rejects.toThrow(/add --sandbox/)
+    expect(t.records().decision.map((d) => d.kind)).toEqual(['ack-protected-paths'])
   })
 
   it('refuses a clean-up with a scope', async () => {

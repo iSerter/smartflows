@@ -312,10 +312,11 @@ export function requireCleanupSandbox(
   lastBackend: string | undefined,
   choice: { configured: string; sandbox?: string }
 ): void {
-  if (choice.sandbox !== undefined || lastBackend === undefined) return
-  if ((lastBackend === 'local') === (choice.configured === 'local')) return
+  const selected = choice.sandbox ?? choice.configured
+  if (lastBackend === undefined || (lastBackend === 'local') === (selected === 'local')) return
+  const source = choice.sandbox === undefined ? 'the configuration' : 'the request'
   throw new ImplementRefusedError(
-    `The last build of '${slug}' ran with the sandbox backend '${lastBackend}', but the configuration selects '${choice.configured}'. A clean-up has to run where the build did: add --sandbox ${lastBackend}.`
+    `The last build of '${slug}' ran with the sandbox backend '${lastBackend}', but ${source} selects '${selected}'. A clean-up has to run where the build did: add --sandbox ${lastBackend}.`
   )
 }
 
@@ -325,13 +326,13 @@ export function requireCleanupPossible(
   state: Pick<ImplementationState, 'readyToMerge' | 'minorFindings' | 'backend'> | undefined,
   choice: { configured: string; sandbox?: string }
 ): void {
+  requireCleanupSandbox(slug, state?.backend, choice)
   if (!state?.readyToMerge) {
     throw new ImplementRefusedError(`A clean-up needs '${slug}' to be ready to merge.`)
   }
   if (!state.minorFindings?.length) {
     throw new ImplementRefusedError(`'${slug}' has no open findings to clean up.`)
   }
-  requireCleanupSandbox(slug, state.backend, choice)
 }
 
 export interface ImplementResult extends Pick<ScheduleResult, 'outcome' | 'reasons' | 'escalations' | 'warnings'> {
