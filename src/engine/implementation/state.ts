@@ -8,6 +8,7 @@ import type {
   LandingRecord
 } from '../../schemas/implementation'
 import type {
+  CleanupStateWire,
   FlakyCheckWire,
   GateStatusWire,
   ImplementationEscalationWire,
@@ -22,6 +23,7 @@ import type {
 } from './contracts'
 import { shouldReviewWave } from '../../schemas/waves'
 import { requiredCheckCommands } from './checks'
+import { countsSinceCleanup, listMinorFindings } from './codeReview'
 import {
   computeFinalGateConfigHash,
   computeGateConfigHash,
@@ -334,6 +336,37 @@ function runPauses(
   return [pauseOf({ reason: 'stopped', message, evidencePaths: [recordRelPath('run-end', end)] })]
 }
 
+/**
+ * The newest clean-up run whose work has not landed. It says why, next to a task that is
+ * still ready to merge.
+ */
+function stoppedCleanup(records: ImplementationRecords): CleanupStateWire | undefined {
+  const run = records.run.findLast((r) => r.selection.cleanup)
+  if (!run) return undefined
+  const started = Date.parse(run.createdAt)
+  // A landing since then means this clean-up is over, or was given up.
+  if (records.landing.some((l) => Date.parse(l.createdAt) >= started)) return undefined
+  const builds = records.build.filter(
+    (b) => b.cleanupFindingIds && Date.parse(b.createdAt) >= started
+  )
+  const wave = Number(/^W(\d+)$/.exec(builds.at(-1)?.scopeId ?? '')?.[1] ?? NaN)
+  const end = records['run-end'].findLast((e) => e.runId === run.id)
+  const reason = end?.reasons[0]
+  return {
+    wave,
+    ...(builds.length > 0 ? { buildId: builds.at(-1)!.id } : {}),
+    ...(reason
+      ? { reason: reason.reason, message: reason.message, evidencePaths: reason.evidencePaths }
+      : {
+          reason: end ? 'stopped' : 'interrupted',
+          message: end
+            ? 'The clean-up was cancelled.'
+            : `${run.id} ended without recording a result.`,
+          evidencePaths: [end ? recordRelPath('run-end', end) : recordRelPath('run', run)]
+        })
+  }
+}
+
 /** Commits whose ancestry the caller must resolve for `GitFacts.ancestorShas`. */
 export function collectRecordedCommitShas(records: ImplementationRecords): string[] {
   return [
@@ -407,7 +440,9 @@ export function evaluateImplementationState(
       requiredCommands: requiredCheckCommands(config, isFinal)
     })
     const checks = checked.status
-    const gate = inScope(records.gate, scopeId).at(-1)
+    const gate = inScope(records.gate, scopeId)
+      .filter((g) => countsSinceCleanup(records, g))
+      .at(-1)
     const allLanded = subtaskIds.every((id) => landings.has(id))
     const passed =
       gate !== undefined &&
@@ -427,7 +462,10 @@ export function evaluateImplementationState(
     const lastBuild = inScope(records.build, scopeId).findLast((b) => b.status === 'completed')
     const lastFix = inScope(records.landing, scopeId).at(-1)
     const passes = evaluatePasses({
-      records,
+      records: {
+        ...records,
+        review: records.review.filter((r) => countsSinceCleanup(records, r))
+      },
       scopeId,
       kind: 'integration',
       passes: requiredPasses,
@@ -574,6 +612,9 @@ export function evaluateImplementationState(
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
     .at(-1)
   const manualWork = input.graph?.manualWork
+  const minorFindings = listMinorFindings(records)
+  // While it runs, or once the branch is not ready, the run itself says what is going on.
+  const cleanup = readyToMerge ? stoppedCleanup(records) : undefined
   return {
     started: latestRun !== undefined,
     running,
@@ -594,6 +635,10 @@ export function evaluateImplementationState(
     warnings,
     ...(activeBuilder ? { activeBuilder } : {}),
     ...(verified ? { lastVerifiedCommitSha: verified.tipSha } : {}),
+    ...(minorFindings.length > 0 ? { minorFindings } : {}),
+    ...(cleanup && !(running && cleanup.reason === 'interrupted')
+      ? { cleanup: { ...cleanup, wave: Number.isNaN(cleanup.wave) ? finalWave! : cleanup.wave } }
+      : {}),
     ...(manualWork && manualWork.length > 0 ? { manualWork } : {})
   }
 }

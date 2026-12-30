@@ -97,7 +97,9 @@ export function createGuestDriver(script: GuestScript, log: string[]): FakeSandb
       if (spec.phase === 'review') {
         const findings = (await script.review?.({ scopeId, attempt, prompt, spec })) ?? []
         const structuredOutput = {
-          approved: findings.length === 0, summary: 'Checked.', findings, nonBlockingNotes: []
+          // Smaller findings do not block an approval.
+          approved: findings.every((f) => f.severity === 'MODERATE' || f.severity === 'MINOR'),
+          summary: 'Checked.', findings, nonBlockingNotes: []
         }
         return { frames: [fakeAgentResult({ structuredOutput })] }
       }

@@ -806,7 +806,8 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
                 wave: body.wave,
                 subtaskId: body.subtaskId,
                 builder: body.builder,
-                sandbox: body.sandbox
+                sandbox: body.sandbox,
+                cleanup: body.cleanup
               }
             })
           : {}
@@ -825,7 +826,9 @@ export function createSmartFlowsApp(opts: CreateSmartFlowsAppOptions) {
       const { graph, landedSubtaskIds, wave, subtaskId } = implementation
       if (action === 'implement' && graph && landedSubtaskIds) {
         preview.notes.push(
-          ...(await collectPreviewNotes({ engine, graph, landedSubtaskIds, wave, subtaskId }))
+          ...(await collectPreviewNotes({
+            engine, graph, landedSubtaskIds, wave, subtaskId, cleanup: body.cleanup
+          }))
         )
       }
       const localConsent =

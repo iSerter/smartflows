@@ -550,3 +550,16 @@ describe('startup', () => {
     expect(errors).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('clean-up bodies', () => {
+  it('accepts `cleanup` in both bodies, refuses it where it cannot work, and stays strict', async () => {
+    const t = await setup()
+    expect((await t.preview({ action: 'implement', cleanup: true })).status).toBe(200)
+    expect((await t.preview({ action: 'implement', cleanUp: true })).status).toBe(400)
+    const scoped = await t.act('implement', { cleanup: true, wave: 0 })
+    expect(scoped.json.error).toContain('cannot be combined')
+    const early = await t.act('implement', { cleanup: true })
+    expect(early.json.error).toContain('ready to merge')
+    expect(t.log).toEqual([])
+  })
+})

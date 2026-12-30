@@ -7,7 +7,7 @@ import { Command } from 'commander'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildId } from '../buildInfo'
 import type { BatchCostPreview } from '../engine/configLoader'
-import { node, setupEngine, writeConfig } from '../engine/implementation/testing/fixtures'
+import { createEngine, node, setupEngine, writeConfig } from '../engine/implementation/testing/fixtures'
 import { SLUG, installLandingFixture, put, repo, sh, tmp } from '../engine/implementation/testing/landingFixture'
 import { loadManifest, saveManifestUnsafe } from '../engine/locks'
 import { runCli } from './bin'
@@ -865,5 +865,66 @@ describe('bin', () => {
     await setupEngine()
     writeConfig({ implementation: { enabled: false } })
     await expect(cli('implement', SLUG)).rejects.toThrow(/`implementation.enabled`/)
+  })
+})
+
+describe('clean-up', () => {
+  const minor = {
+    id: 'F-1', category: 'style', severity: 'MINOR' as const, title: 'Small thing',
+    evidence: 'e', suggestedFix: 'f', anchor: { kind: 'code_location' as const, file: 'src/T01.ts' }
+  }
+
+  it('lists findings, and exits 0 with --cleanup as the next command when it stops early', async () => {
+    const t = await setupEngine({
+      subtasks: [node('T01', 0, [], { ownedPaths: ['src/T01.ts', 'AGENTS.md'] })],
+      build: ({ scopeId, write }) =>
+        void write(scopeId === 'T01' ? 'src/T01.ts' : 'AGENTS.md', `${scopeId}\n`),
+      review: ({ scopeId, attempt }) => (scopeId === 'T01' && attempt === 1 ? [minor] : [])
+    })
+    // Every command shuts its engine down.
+    const h = harness(t, { createEngine: () => createEngine(t.driver).engine })
+    expect(await h.run('--direct', 'implement', SLUG)).toBe(0)
+    expect(h.text()).toContain('MINOR src/T01.ts: Small thing')
+    expect(h.text()).toContain(`implement ${SLUG} --cleanup`)
+
+    h.confirmed.length = 0
+    expect(await h.run('--direct', 'implement', SLUG, '--cleanup', '--yes')).toBe(0)
+    expect(h.confirmed).toMatchObject([{ preview: { cleanupFindingCount: 1 }, autoYes: true }])
+    expect(h.text()).toContain('Ready to merge')
+    expect(h.text()).toContain('⚠ The clean-up stopped (protected-path, W0)')
+    expect(h.text()).toMatch(
+      /Next: .*ack-protected-paths demo --subtask W0\nThen: .*implement demo --cleanup/
+    )
+    expect(t.records().decision).toEqual([])
+
+    expect(await h.run('--direct', 'ack-protected-paths', SLUG, '--subtask', 'W0')).toBe(0)
+    expect(h.text()).toContain(`implement ${SLUG} --cleanup`)
+  })
+
+  it('refuses a clean-up with a scope', async () => {
+    const t = await setupEngine()
+    const h = harness(t)
+    await expect(h.run('--direct', 'implement', SLUG, '--cleanup', '--wave', '0')).rejects.toThrow(
+      /cannot be combined/
+    )
+    await expect(h.run('--direct', 'implement', SLUG, '--cleanup')).rejects.toThrow(/ready to merge/)
+  })
+
+  it('names --resume after the acknowledgement of a normal wave fix', () => {
+    const ref = { repoRoot: repo, slug: SLUG, taskDir: repo }
+    const reason = { reason: 'protected-path' as const, scopeId: 'W1', message: 'm' }
+    expect(nextCommand(ref, reason)).toContain('ack-protected-paths demo --subtask W1')
+    const state = {
+      implementation: {
+        started: true,
+        readyToMerge: false,
+        openEscalations: [],
+        subtasks: [],
+        pause: { ...reason, evidencePaths: [] }
+      }
+    } as never
+    expect(describeImplementation(ref, state, 'pause').join('\n')).toMatch(
+      /Next: .*ack-protected-paths demo --subtask W1\nThen: .*implement demo --resume/
+    )
   })
 })

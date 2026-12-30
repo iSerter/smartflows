@@ -1012,6 +1012,8 @@ interface ImplementPreviewInput {
   /** Landed authors and measured check times. The caller loads them. */
   records?: Pick<ImplementationRecords, 'build' | 'landing' | 'check'>
   place?: BuildPlace
+  /** Set for a clean-up: the open findings that it would answer. */
+  cleanupFindingCount?: number
 }
 
 /** The newest baseline that ran exactly these commands under the current settings. */
@@ -1064,9 +1066,11 @@ function previewImplement(
     throw new Error(`The task graph has no wave ${wave}`)
   }
 
+  const cleanup = params.cleanupFindingCount !== undefined
   const landed = new Set(params.landedSubtaskIds)
   const remaining = graph.subtasks.filter(
     (t) =>
+      !cleanup &&
       !landed.has(t.id) &&
       (wave === undefined || t.wave === wave) &&
       (subtaskId === undefined || t.id === subtaskId)
@@ -1141,7 +1145,9 @@ function previewImplement(
   for (const w of waves) {
     const subtasks = graph.subtasks.filter((t) => t.wave === w)
     if (!subtasks.every((t) => landed.has(t.id) || remainingIds.has(t.id))) continue
-    const finishesNow = subtasks.some((t) => remainingIds.has(t.id))
+    // A clean-up is an integration fix of the last wave, reviewed by every pass.
+    const cleansUp = cleanup && w === waves.at(-1)
+    const finishesNow = cleansUp || subtasks.some((t) => remainingIds.has(t.id))
     // A later landing proves that this gate has passed. Otherwise it may still be open.
     const mayBeOpen =
       w <= lastSelectedWave && !graph.subtasks.some((t) => t.wave > w && landed.has(t.id))
@@ -1161,6 +1167,7 @@ function previewImplement(
       ...new Set([
         ...nodes.filter((t) => !known.has(t.id)).map((t) => builderFor(t.id, t.wave)),
         ...real.flatMap((r) => r.authors),
+        ...(cleansUp ? [fixer] : []),
         ...collectLandedAuthors(records, [...covered].map((n) => `W${n}`))
       ])
     ]
@@ -1169,6 +1176,7 @@ function previewImplement(
         count(reviewer, finishesNow ? 1 : 0, 1 + pass.defaultReviseRounds)
       }
     }
+    if (cleansUp) count(fixer, 1, 1 + impl.builder.autoRepairRounds)
     // Red wave checks need a fix as well, paid from the wave's repair rounds.
     const revisions = reviseRounds(passes)
     if (revisions > 0 || requiredCheckCommands(impl, w === waves.at(-1)).length > 0) {
@@ -1177,7 +1185,7 @@ function previewImplement(
   }
 
   notes.push(
-    `${remaining.length} subtask(s) to build. Between ${minRuns} and ${maxRuns} runs, depending on repairs and revisions.`,
+    `${cleanup ? `A clean-up of ${params.cleanupFindingCount} open finding(s)` : `${remaining.length} subtask(s) to build`}. Between ${minRuns} and ${maxRuns} runs, depending on repairs and revisions.`,
     'Repeats after a quota or login failure are not counted.'
   )
 
@@ -1197,6 +1205,23 @@ function previewImplement(
       ...(agentId === requested ? {} : { fallbackFor: requested })
     }
   })
+  if (cleanup) {
+    const wave = waves.at(-1)!
+    const perSubtask = impl.builder.perSubtask[`W${wave}`]
+    const perWave = impl.builder.perWave[String(wave)]
+    const requested = params.builder ?? perSubtask ?? perWave ?? impl.builder.agent
+    const agentId = builderFor(`W${wave}`, wave)
+    const agent = config.agents[agentId]!
+    builders.push({
+      scopeId: `W${wave}`,
+      wave,
+      agentId,
+      model: agent.model,
+      ...(agent.effort ? { effort: agent.effort } : {}),
+      source: params.builder ? 'override' : perSubtask ? 'subtask' : perWave ? 'wave' : 'default',
+      ...(agentId === requested ? {} : { fallbackFor: requested })
+    })
+  }
   return { minRuns, maxRuns, builders }
 }
 
@@ -1223,6 +1248,7 @@ export function previewBatchCost(params: {
   sandbox?: SandboxBackend
   records?: ImplementPreviewInput['records']
   place?: BuildPlace
+  cleanupFindingCount?: number
 }): BatchCostPreview {
   const { config } = params
   const detections = params.detections ?? {}
@@ -1364,7 +1390,10 @@ export function previewBatchCost(params: {
       // `previewImplement` has already refused a missing graph.
       longestChain: longestChain(params.graph!.subtasks),
       ...(checkDuration ? { checkDuration } : {}),
-      ...(params.place ? { place: params.place } : {})
+      ...(params.place ? { place: params.place } : {}),
+      ...(params.cleanupFindingCount === undefined
+        ? {}
+        : { cleanupFindingCount: params.cleanupFindingCount })
     }
   } else {
     notes.push('Checks use no AI runs.')

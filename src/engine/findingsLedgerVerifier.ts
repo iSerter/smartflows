@@ -13,7 +13,7 @@ export interface ActiveRequiredFinding {
   id: string
   sourceId: string
   kind: 'finding' | 'must_adopt' | 'master_blocking' | 'code_finding' | 'integration_finding'
-  severity?: 'BLOCKER' | 'MAJOR'
+  severity?: 'BLOCKER' | 'MAJOR' | 'MODERATE' | 'MINOR'
   title: string
   detail: string
   reopenedByReviewId?: string
@@ -125,6 +125,10 @@ export const DISMISSED_ESCALATION_SOURCE = 'dismissed-escalation'
 export function computeActiveCodeFindings(params: {
   reviews: CodeReviewRecord[]
   dismissedFindingIds?: Iterable<string>
+  /** Findings that are required whatever their severity and scope, for a clean-up. */
+  includeIds?: ReadonlySet<string>
+  /** With it, only this scope's findings are required because of their severity. */
+  scopeId?: string
 }): {
   required: ActiveRequiredFinding[]
   reopenedFindingIds: Map<string, string>
@@ -137,7 +141,10 @@ export function computeActiveCodeFindings(params: {
       if (finding.reopensFindingId) {
         reopenedFindingIds.set(finding.reopensFindingId, review.id)
       }
-      if (finding.severity === 'BLOCKER' || finding.severity === 'MAJOR') {
+      const blocking =
+        (finding.severity === 'BLOCKER' || finding.severity === 'MAJOR') &&
+        (params.scopeId === undefined || review.scopeId === params.scopeId)
+      if (blocking || params.includeIds?.has(finding.id)) {
         const { file, startLine } = finding.anchor
         map.set(finding.id, {
           id: finding.id,

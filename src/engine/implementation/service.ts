@@ -303,6 +303,37 @@ const detectionOnly: SandboxedProviderOptions['openSession'] = () =>
 
 // ── implement ──────────────────────────────────────────────────────────
 
+/**
+ * A clean-up has to run where the build did. In the other environment the final gate would no
+ * longer count, also when the clean-up lands nothing. `local` is never picked for the caller.
+ */
+export function requireCleanupSandbox(
+  slug: string,
+  lastBackend: string | undefined,
+  choice: { configured: string; sandbox?: string }
+): void {
+  if (choice.sandbox !== undefined || lastBackend === undefined) return
+  if ((lastBackend === 'local') === (choice.configured === 'local')) return
+  throw new ImplementRefusedError(
+    `The last build of '${slug}' ran with the sandbox backend '${lastBackend}', but the configuration selects '${choice.configured}'. A clean-up has to run where the build did: add --sandbox ${lastBackend}.`
+  )
+}
+
+/** A clean-up starts only from a finished build that still has something to clean up. */
+export function requireCleanupPossible(
+  slug: string,
+  state: Pick<ImplementationState, 'readyToMerge' | 'minorFindings' | 'backend'> | undefined,
+  choice: { configured: string; sandbox?: string }
+): void {
+  if (!state?.readyToMerge) {
+    throw new ImplementRefusedError(`A clean-up needs '${slug}' to be ready to merge.`)
+  }
+  if (!state.minorFindings?.length) {
+    throw new ImplementRefusedError(`'${slug}' has no open findings to clean up.`)
+  }
+  requireCleanupSandbox(slug, state.backend, choice)
+}
+
 export interface ImplementResult extends Pick<ScheduleResult, 'outcome' | 'reasons' | 'escalations' | 'warnings'> {
   /** Null when nothing was started, for example because the sandbox is unavailable. */
   runId: string | null
@@ -333,7 +364,10 @@ export async function implementTask(
   const { slug, taskDir, config } = env
   const { tasksDir, implementation } = config
   const { signal } = host
-  const { wave, subtaskId, fresh, note } = options
+  const { wave, subtaskId, fresh, note, cleanup } = options
+  if (cleanup && (wave !== undefined || subtaskId !== undefined || fresh)) {
+    throw new ImplementRefusedError('A clean-up cannot be combined with --wave, --subtask or --fresh.')
+  }
   if (fresh && subtaskId === undefined) {
     throw new ImplementRefusedError('A fresh build needs a subtask ID, such as `--subtask T03 --fresh`.')
   }
@@ -391,10 +425,17 @@ export async function implementTask(
       escalations: records.escalation.filter((e) => open.has(e.id))
     })
   }
-  if (state.readyToMerge && wave === undefined && subtaskId === undefined) {
+  if (cleanup) {
+    requireCleanupPossible(slug, state, {
+      configured: implementation.sandbox.backend,
+      sandbox: sandboxOverride
+    })
+  } else if (state.readyToMerge && wave === undefined && subtaskId === undefined) {
     return finish({ outcome: 'ready-to-merge' })
   }
-  const subtasks = selectSubtasks(approved.graph.subtasks, state, { wave, subtaskId })
+  const subtasks = cleanup
+    ? []
+    : selectSubtasks(approved.graph.subtasks, state, { wave, subtaskId })
 
   const requested = sandboxOverride ?? implementation.sandbox.backend
   const registries = createRegistries(env, requested, (err) => {
@@ -406,7 +447,10 @@ export async function implementTask(
     config,
     graph: approved.graph,
     subtasks,
-    reachableWaves: findReachableWaves(approved.graph, state, { wave, subtaskId }),
+    reachableWaves: cleanup
+      ? [Math.max(...approved.graph.subtasks.map((t) => t.wave))]
+      : findReachableWaves(approved.graph, state, { wave, subtaskId }),
+    ...(cleanup ? { cleanup: true } : {}),
     landed: { subtaskIds: state.landedSubtaskIds, records },
     sandbox: env.sandbox,
     sandboxOverride,
@@ -443,7 +487,8 @@ export async function implementTask(
     selection: {
       ...(wave === undefined ? {} : { wave }),
       ...(subtaskId === undefined ? {} : { subtaskId }),
-      ...(options.builder === undefined ? {} : { builder: options.builder })
+      ...(options.builder === undefined ? {} : { builder: options.builder }),
+      ...(cleanup ? { cleanup: true } : {})
     },
     ...(selection.unsandboxed ? { unsandboxed: true as const } : {})
   })
@@ -537,6 +582,7 @@ export async function implementTask(
     target,
     ctx,
     selection: { wave, subtaskId },
+    cleanup,
     checks: checksWith(setupFor('integration')),
     reviewer,
     runnerFor,
@@ -709,9 +755,13 @@ export async function acknowledgeProtectedPaths(
   input: { subtaskId: string; paths?: string[]; by: string }
 ): Promise<DecisionRecord> {
   const current = await readImplementationState(env, loadManifest(env.taskDir), [])
-  const subtask = current?.state.subtasks.find((t) => t.subtaskId === input.subtaskId)
-  if (!subtask) throw new ImplementRefusedError(`Unknown subtask '${input.subtaskId}'.`)
-  const waiting = subtask.unacknowledgedProtectedPaths
+  // `W<N>` stands for the fixes and the clean-up of a wave.
+  const wave = current?.state.waves.find((w) => `W${w.wave}` === input.subtaskId)
+  const scope =
+    current?.state.subtasks.find((t) => t.subtaskId === input.subtaskId) ??
+    (wave && { unacknowledgedProtectedPaths: wave.unacknowledgedProtectedPaths ?? [] })
+  if (!scope) throw new ImplementRefusedError(`Unknown subtask '${input.subtaskId}'.`)
+  const waiting = scope.unacknowledgedProtectedPaths
   const paths = input.paths ?? waiting
   if (waiting.length === 0) {
     throw new ImplementRefusedError(`${input.subtaskId} has no protected paths waiting for you.`)

@@ -30,6 +30,7 @@ import type {
 import { raiseEscalation, selectOpenEscalations } from './escalation'
 import { parseRawDiff } from './diffAudit'
 import type { HardenedGit } from './gitPlumbing'
+import { computeFinalGateConfigHash } from './hashing'
 import type { IntegrationTarget } from './integrationBranch'
 import {
   loadImplementationRecords,
@@ -222,9 +223,12 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
   let lastFailure: FailureMark | null =
     redRound && Object.keys(redRound).length > 0 ? { commands: redRound } : null
   let ledgerRetried = false
+  /** A resumed clean-up keeps the findings it started with. */
+  let cleanupFindingIds = req.fix?.cleanupFindingIds
 
   const load = (): ImplementationRecords => loadImplementationRecords(taskDir)
-  const openFindings = (): CodeFinding[] => listOpenCodeFindings(load(), scopeId)
+  const openFindings = (): CodeFinding[] =>
+    listOpenCodeFindings(load(), scopeId, cleanupFindingIds)
 
   // ── Ending ───────────────────────────────────────────────────────────
 
@@ -350,6 +354,8 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
     let found: BuildRecord | null = null
     for (const build of req.fresh ? [] : unlanded.reverse()) {
       if (build.subtaskSpecSha256 !== item.subtaskSpecSha256) break
+      // A clean-up and a normal fix never continue each other's work.
+      if (Boolean(build.cleanupFindingIds) !== Boolean(cleanupFindingIds)) continue
       // An attempt that changed nothing would only hide the reason of the one before it.
       if (build.status !== 'completed' && build.treeSha === build.startTreeSha) continue
       if (!(await hasCheckpoint(git, build))) continue
@@ -361,6 +367,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
     const note = req.note && `Guidance from a human:\n\n${req.note}`
     // A build left over from an earlier run gets one repair before it counts as repeated.
     if (found) lastFailure = null
+    if (found?.cleanupFindingIds) cleanupFindingIds = found.cleanupFindingIds
     if (!found) {
       const baseTreeSha = await git.treeOf(tipSha)
       return {
@@ -371,7 +378,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
           base: { baseCommitSha: tipSha, baseTreeSha },
           startTreeSha: baseTreeSha,
           feedback: joinText(req.fix?.feedback, note) || undefined,
-          openFindings: req.fix?.openFindings ?? []
+          openFindings: cleanupFindingIds ? openFindings() : (req.fix?.openFindings ?? [])
         }
       }
     }
@@ -403,6 +410,16 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
         feedback: joinText(found.errorMessage ?? 'The last attempt did not finish.', note)
       })
     }
+    const refused = found.cleanupFindingIds && planProblem(found)
+    if (refused) {
+      return buildFrom(found, {
+        cause: 'resume',
+        feedback: joinText(
+          `A clean-up cannot change the plan, so \`escalation\` and \`plan_invalidated\` are not accepted. Fix that finding, or reject it with evidence. You reported:\n\n${refused}`,
+          note
+        )
+      })
+    }
     if (note) return buildFrom(found, { cause: 'resume', feedback: note })
     return {
       do: 'gates',
@@ -425,6 +442,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       cause: plan.cause,
       ...(plan.passId ? { passId: plan.passId } : {}),
       ...(req.builderOverride ? { builderOverride: req.builderOverride } : {}),
+      ...(cleanupFindingIds ? { cleanupFindingIds } : {}),
       baseCommitSha,
       baseTreeSha,
       startTreeSha: plan.startTreeSha,
@@ -514,7 +532,7 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       c.findingsLedgerVerified ||
       reviews.some((r) => r.buildId === build.id) ||
       records['findings-ledger'].some((l) => l.scopeId === scopeId && l.buildId === build.id)
-    if (accepted || !hasFindings) return null
+    if (accepted || (!hasFindings && !build.cleanupFindingIds)) return null
 
     const verified = await verifyCodeFindingsLedger({
       git,
@@ -524,7 +542,8 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       baseTreeSha: build.baseTreeSha,
       treeSha: build.treeSha,
       codeTreeSha: build.codeTreeSha,
-      entries: build.report?.findingsLedgerEntries ?? []
+      entries: build.report?.findingsLedgerEntries ?? [],
+      ...(build.cleanupFindingIds ? { cleanupFindingIds: build.cleanupFindingIds } : {})
     })
     if (!verified.ok) {
       if (ledgerRetried || !chargePass(build.passId)) {
@@ -546,6 +565,14 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
   ): Promise<GateOutcome> => {
     const { status } = evaluateChecks(load(), scopeId, { ...ctx, codeTreeSha: tree.codeTreeSha })
     if (status === 'passed') return { ok: true }
+    // A clean-up that left the code as the final gate verified it has nothing new to check.
+    if (build.cleanupFindingIds) {
+      const configHash = computeFinalGateConfigHash(config.implementation)
+      const verified = evaluateChecks(load(), scopeId, {
+        ...ctx, configHash, codeTreeSha: tree.codeTreeSha
+      })
+      if (verified.status === 'passed') return { ok: true }
+    }
     return opts.checks.run({
       ctx,
       scopeId,
@@ -721,6 +748,20 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
 
   const runGates = async (c: Candidate): Promise<Action> => {
     const { report } = c.build
+    const refused = c.build.cleanupFindingIds && planProblem(c.build)
+    // No escalation record: it would block a branch that is ready to merge.
+    if (refused) {
+      return pause(
+        {
+          ok: false,
+          reason: 'review-blocked',
+          message: `The clean-up reported a problem with the plan, which it cannot change: ${refused}`,
+          evidencePaths: [],
+          repairable: false
+        },
+        [c.path]
+      )
+    }
     if (report?.escalation) {
       return escalate(c, report.escalation, { kind: 'build', recordPath: c.path })
     }
@@ -784,6 +825,17 @@ async function runSubtask(opts: CreateSubtaskRunnerOptions, req: SubtaskRunReque
       (action.do === 'build' ? await build(action.plan) : await runGates(action.candidate))
   }
   return action.outcome
+}
+
+/** What a builder said is wrong with the plan, or null. */
+function planProblem(build: BuildRecord): string | null {
+  const said = [
+    build.report?.escalation?.evidence,
+    ...(build.report?.findingsLedgerEntries ?? [])
+      .filter((e) => e.resolution === 'plan_invalidated')
+      .map((e) => `${e.findingId}: ${e.rationale ?? e.title}`)
+  ].filter(Boolean)
+  return said.length > 0 ? said.join('\n') : null
 }
 
 function latestByReviewer<T extends { reviewerAgentId: string }>(reviews: T[]): T[] {

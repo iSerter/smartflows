@@ -4,9 +4,12 @@ import { createEngineAt, createGuestDriver } from './engineKit'
 
 /**
  * Runs `implement` and kills its own process, without any cleanup, at one named point:
- * `build`, `checkpoint`, `commit`, `ref`, or `record:<file name prefix>`.
+ * `build`, `checkpoint`, `commit`, `ref`, `record:<file name prefix>` or
+ * `before:<file name prefix>`. With `mode`, it runs a clean-up of `src/T01.ts`.
  */
-const [repo, homeDir, slug, killAt] = process.argv.slice(2) as [string, string, string, string]
+const [repo, homeDir, slug, killAt, mode] = process.argv.slice(2) as [
+  string, string, string, string, ('cleanup' | 'cleanup-noop')?
+]
 
 const die = (point: string): void => {
   if (point !== killAt) return
@@ -35,19 +38,25 @@ git.updateRef = async function (...args) {
 }
 const { linkSync } = fs
 fs.linkSync = (from, to) => {
-  linkSync(from, to)
   const name = /([a-z]+)-\d+\.json$/.exec(String(to))?.[1]
+  if (name) die(`before:${name}`)
+  linkSync(from, to)
   if (name) die(`record:${name}`)
 }
 
 const driver = createGuestDriver(
   {
     build: ({ scopeId, write }) => {
-      write(`src/${scopeId}.ts`, `${scopeId}\n`)
+      if (mode === 'cleanup') write('src/T01.ts', 'cleaned\n')
+      else if (!mode) write(`src/${scopeId}.ts`, `${scopeId}\n`)
       die('build')
+      return mode === 'cleanup-noop' ? { noChangeReason: 'Already resolved.' } : undefined
     }
   },
   []
 )
-const result = await createEngineAt({ repo, homeDir }, driver).engine.runImplement({ slug })
+const result = await createEngineAt({ repo, homeDir }, driver).engine.runImplement({
+  slug,
+  ...(mode ? { cleanup: true } : {})
+})
 console.log(`finished: ${result.outcome}`)

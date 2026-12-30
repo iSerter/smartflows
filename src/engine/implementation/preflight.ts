@@ -99,6 +99,8 @@ export interface PreflightInput {
   graph: TaskGraphArtifact
   /** Work of this run. Only these need a builder and code reviewers. */
   subtasks: SubtaskNode[]
+  /** A clean-up of the last wave: its builder writes, and every integration pass runs. */
+  cleanup?: boolean
   /** Waves whose gate this run can reach. Defaults to the waves of `subtasks`. */
   reachableWaves?: number[]
   /** Work that has landed already, which says who the authors are. */
@@ -145,7 +147,7 @@ export async function runPreflight(
     config.implementation.integrationReviewPasses.length > 0
       ? waves.filter((wave) => shouldReviewWave(config.implementation, input.graph, wave))
       : []
-  if (subtasks.length > 0 || reviewedWaves.length > 0) {
+  if (input.cleanup || subtasks.length > 0 || reviewedWaves.length > 0) {
     const [build, review] = await Promise.all([input.detect.build(), input.detect.review()])
     const { builder } = config.implementation
     const wanted = (t: SubtaskNode): string =>
@@ -153,15 +155,38 @@ export async function runPreflight(
       builder.perSubtask[t.id] ??
       builder.perWave[String(t.wave)] ??
       builder.agent
+    const lastWave = Math.max(...input.graph.subtasks.map((t) => t.wave))
+    const cleaner = input.cleanup
+      ? (input.builderOverride ??
+        builder.perSubtask[`W${lastWave}`] ??
+        builder.perWave[String(lastWave)] ??
+        builder.agent)
+      : undefined
     const missing =
       findMissingAgent(config, subtasks.map(wanted), build, review) ??
-      findMissingIntegrationReviewer(input, reviewedWaves, wanted, build, review)
+      (cleaner ? findMissingBuilder(config, cleaner, build) : null) ??
+      findMissingIntegrationReviewer(input, reviewedWaves, wanted, build, review, cleaner)
     if (missing) return failure('agent-unavailable', missing)
   }
   return {
     ok: true,
     selection,
     warnings: await collectRepositoryWarnings(input)
+  }
+}
+
+/** A clean-up has no code review, so only the builder itself has to run. */
+function findMissingBuilder(
+  config: EffectiveSmartFlowsConfig,
+  requestedAgentId: string,
+  build: Detections
+): string | null {
+  try {
+    resolveCallableAgentId({ requestedAgentId, config, detections: build })
+    return null
+  } catch (err) {
+    if (err instanceof AgentUnavailableError) return err.message
+    throw err
   }
 }
 
@@ -208,7 +233,8 @@ function findMissingIntegrationReviewer(
   waves: number[],
   wantedBuilder: (t: SubtaskNode) => string,
   build: Detections,
-  review: Detections
+  review: Detections,
+  cleaner?: string
 ): string | null {
   const { config, graph } = input
   const records = input.landed?.records ?? { build: [], landing: [] }
@@ -233,6 +259,11 @@ function findMissingIntegrationReviewer(
         ...nodes.filter((t) => landed.has(t.id)).map((t) => t.id),
         ...[...covered].map((w) => `W${w}`)
       ]
+      if (cleaner) {
+        planned.unshift(
+          resolveCallableAgentId({ requestedAgentId: cleaner, config, detections: build }).agentId
+        )
+      }
       const authorAgentIds = [...new Set([...planned, ...collectLandedAuthors(records, scopes)])]
       if (authorAgentIds.length === 0) continue
       const rules = authorRules(config, records, authorAgentIds)

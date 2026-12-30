@@ -26,7 +26,7 @@ import { readJsonIfExists, sha256Text } from '../utils'
 import type { SmartFlowsLiveEvent } from '../workflows'
 import type { ActivitySink } from './activity'
 import { captureTree, checkoutTreeInto, createOwnedDir, exportGuestBase, removeTree } from './buildTrees'
-import { writeBuildWithCheckpoint } from './candidates'
+import { currentAcknowledgements, writeBuildWithCheckpoint } from './candidates'
 import {
   AGENT_SETTINGS_GLOBS,
   PROTECTED_PATH_GLOBS,
@@ -329,6 +329,7 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
             files: Object.keys(params.contextFiles) as ContextFileKey[]
           },
           tasksDir: config.tasksDir,
+          ...(req.cleanupFindingIds ? { cleanup: true } : {}),
           hotFiles: integration.hotFiles,
           protectedPaths: [...PROTECTED_PATH_GLOBS],
           feedback: req.feedback,
@@ -434,6 +435,7 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
         treeSha,
         codeTreeSha,
         subtaskSpecSha256: item.subtaskSpecSha256,
+        ...(req.cleanupFindingIds ? { cleanupFindingIds: req.cleanupFindingIds } : {}),
         audit,
         report: problem ? null : (result.structuredOutput as BuilderReport),
         ...(problem ? { errorMessage: `Builder '${agentId}' ${problem}` } : {}),
@@ -531,9 +533,9 @@ export function createBuilderInvoker(opts: CreateBuilderInvokerOptions): Builder
     const { item, startTreeSha, baseTreeSha } = req
     if (startTreeSha === baseTreeSha) return req
     const accepted = new Set(
-      loadImplementationRecords(taskDir).decision.flatMap((d) =>
-        d.kind === 'ack-protected-paths' && d.subtaskId === item.scopeId ? d.paths : []
-      )
+      currentAcknowledgements(loadImplementationRecords(taskDir))
+        .filter((a) => a.subtaskId === item.scopeId)
+        .map((a) => a.path)
     )
     const restored = await git.restorePaths(
       startTreeSha,

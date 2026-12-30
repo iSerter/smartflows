@@ -25,7 +25,7 @@ import {
   type CodeReviewRecord
 } from '../../schemas/implementation'
 import { CODE_REVIEW_OUTPUT_JSON_SCHEMA } from '../../schemas/jsonSchemas'
-import type { PassBadgeWire } from '../../schemas/wireTypes'
+import type { MinorFindingWire, PassBadgeWire } from '../../schemas/wireTypes'
 import { coveredWaves } from '../../schemas/waves'
 import {
   computeActiveCodeFindings,
@@ -63,6 +63,7 @@ import {
 import {
   IMPLEMENTATION_DATA_DIR,
   loadImplementationRecords,
+  recordNumber,
   redactAndBound,
   sinceFreshStart,
   writeImplementationRecordWithId,
@@ -90,7 +91,7 @@ const REPLACEABLE: ReadonlySet<CliRunError['code']> = new Set([
 type Detections = Awaited<ReturnType<CliAgentRegistry['detectAll']>>
 type ReviewRecords = Pick<
   ImplementationRecords,
-  'build' | 'review' | 'findings-ledger' | 'escalation' | 'decision'
+  'build' | 'review' | 'findings-ledger' | 'escalation' | 'decision' | 'landing'
 >
 
 const isBlocking = (f: CodeFinding): boolean => f.severity === 'BLOCKER' || f.severity === 'MAJOR'
@@ -128,25 +129,113 @@ interface KnownFinding {
   review: CodeReviewRecord
 }
 
-function findingsById(records: ReviewRecords, scopeId: string): Map<string, KnownFinding> {
+function findingsById(records: Pick<ReviewRecords, 'review'>, scopeId?: string): Map<string, KnownFinding> {
   return new Map(
     records.review
-      .filter((r) => r.scopeId === scopeId)
+      .filter((r) => scopeId === undefined || r.scopeId === scopeId)
       .flatMap((review) => review.findings.map((finding) => [finding.id, { finding, review }]))
   )
 }
 
-/** The newest answer to each finding, without those that no longer count. */
-function settledEntries(records: ReviewRecords, scopeId: string): CodeFindingsLedgerEntry[] {
+// ── Clean-ups ──────────────────────────────────────────────────────────
+
+type LandingRecords = Pick<ImplementationRecords, 'build' | 'landing'>
+
+const buildKey = (r: { scopeId: string; buildId: string }): string => `${r.scopeId}/${r.buildId}`
+
+/** Builds of clean-ups, as `scope/build`. */
+function cleanupBuilds(records: Pick<ImplementationRecords, 'build'>): Set<string> {
+  return new Set(
+    records.build
+      .filter((b) => b.cleanupFindingIds)
+      .map((b) => buildKey({ scopeId: b.scopeId, buildId: b.id }))
+  )
+}
+
+/** When the newest clean-up of a scope landed, also as a no-op. Null when none has. */
+export function cleanupLandedAt(records: LandingRecords, scopeId: string): number | null {
+  const cleanups = cleanupBuilds(records)
+  const times = records.landing
+    .filter((l) => l.scopeId === scopeId && cleanups.has(buildKey(l)))
+    .map((l) => Date.parse(l.createdAt))
+  return times.length > 0 ? Math.max(...times) : null
+}
+
+/**
+ * False for a gate or integration review from before the newest landed clean-up of its scope:
+ * nobody who gave it has seen the clean-up's answers. Check results are not affected.
+ */
+export function countsSinceCleanup(
+  records: LandingRecords,
+  record: { scopeId: string; createdAt: string }
+): boolean {
+  const at = cleanupLandedAt(records, record.scopeId)
+  return at === null || Date.parse(record.createdAt) >= at
+}
+
+/**
+ * Builds whose work reached the branch: each landed build and the attempts of the same kind
+ * since the landing before it.
+ */
+function landedBuilds(records: LandingRecords): Set<string> {
+  const cleanups = cleanupBuilds(records)
+  const landed = new Set<string>()
+  const previous = new Map<string, number>()
+  const landings = [...records.landing].sort(
+    (a, b) => recordNumber(a.buildId) - recordNumber(b.buildId)
+  )
+  for (const landing of landings) {
+    const after = previous.get(landing.scopeId) ?? 0
+    const end = recordNumber(landing.buildId)
+    landed.add(buildKey(landing))
+    for (const build of records.build) {
+      const key = buildKey({ scopeId: build.scopeId, buildId: build.id })
+      const number = recordNumber(build.id)
+      if (build.scopeId !== landing.scopeId || number <= after || number > end) continue
+      if (cleanups.has(key) === cleanups.has(buildKey(landing))) landed.add(key)
+    }
+    previous.set(landing.scopeId, end)
+  }
+  return landed
+}
+
+/**
+ * The ledgers whose answers a build of this kind may rely on. A clean-up and a normal fix
+ * never take over what the other one answered without landing it.
+ */
+function usableLedgers(
+  records: ReviewRecords,
+  scopeId: string,
+  cleanup: boolean
+): CodeFindingsLedgerArtifact[] {
+  const cleanups = cleanupBuilds(records)
+  const landed = landedBuilds(records)
+  const lastLanded = Math.max(
+    0,
+    ...records.landing.filter((l) => l.scopeId === scopeId).map((l) => recordNumber(l.buildId))
+  )
+  return records['findings-ledger'].filter((ledger) => {
+    if (ledger.scopeId !== scopeId) return false
+    if (landed.has(buildKey(ledger))) return true
+    return cleanup
+      ? cleanups.has(buildKey(ledger)) && recordNumber(ledger.buildId) > lastLanded
+      : !cleanups.has(buildKey(ledger))
+  })
+}
+
+/** The newest answer of these ledgers to each finding, without those a review reopened since. */
+function newestAnswers(
+  ledgers: CodeFindingsLedgerArtifact[],
+  reviews: CodeReviewRecord[]
+): CodeFindingsLedgerEntry[] {
   const answers = new Map<string, { entry: CodeFindingsLedgerEntry; at: number }>()
-  for (const ledger of records['findings-ledger']) {
-    if (ledger.scopeId !== scopeId) continue
+  const ordered = [...ledgers].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+  for (const ledger of ordered) {
     for (const entry of ledger.entries) {
       answers.set(entry.findingId, { entry, at: Date.parse(ledger.createdAt) })
     }
   }
-  for (const review of records.review) {
-    if (review.scopeId !== scopeId) continue
+  for (const review of reviews) {
     for (const { reopensFindingId } of review.findings) {
       const answer = reopensFindingId ? answers.get(reopensFindingId) : undefined
       if (answer && Date.parse(review.createdAt) > answer.at) answers.delete(reopensFindingId!)
@@ -160,19 +249,101 @@ function settledEntries(records: ReviewRecords, scopeId: string): CodeFindingsLe
   )
 }
 
-function requiredFindings(records: ReviewRecords, scopeId: string) {
+function settledEntries(
+  records: ReviewRecords,
+  scopeId: string,
+  cleanup = false
+): CodeFindingsLedgerEntry[] {
+  return newestAnswers(
+    usableLedgers(records, scopeId, cleanup),
+    records.review.filter((r) => r.scopeId === scopeId)
+  )
+}
+
+/**
+ * `MODERATE` and `MINOR` findings of landed work that no landed build has answered. Subtask
+ * findings count since the last fresh start of their subtask.
+ */
+export function listMinorFindings(records: ImplementationRecords): MinorFindingWire[] {
+  const scopes = [...new Set(records.review.map((r) => r.scopeId))].sort((a, b) =>
+    a.localeCompare(b, 'en', { numeric: true })
+  )
+  const current = scopes.reduce((all, scopeId) => sinceFreshStart(all, scopeId), records)
+  const landed = landedBuilds(records)
+  const answered = new Set(
+    newestAnswers(
+      current['findings-ledger'].filter((l) => landed.has(buildKey(l))),
+      current.review
+    ).map((e) => e.findingId)
+  )
+  const listed = scopes.flatMap((scopeId) => {
+    const landing = records.landing.findLast((l) => l.scopeId === scopeId)
+    const isWave = /^W\d+$/.test(scopeId)
+    // Unlanded work of a subtask is still in progress.
+    if (!isWave && !landing) return []
+    return current.review
+      .filter((r) => r.scopeId === scopeId)
+      .flatMap((review) => {
+        // A wave review looked at landed work, so only a later fix can have changed it.
+        const later =
+          landing && (!isWave || Date.parse(landing.createdAt) > Date.parse(review.createdAt))
+        const maybeFixed = Boolean(later) && landing!.codeTreeSha !== review.codeTreeSha
+        return review.findings.flatMap((f): MinorFindingWire[] => {
+          if (f.severity !== 'MODERATE' && f.severity !== 'MINOR') return []
+          if (answered.has(f.id)) return []
+          const { file, startLine, endLine } = f.anchor
+          return [
+            {
+              id: f.id,
+              sourceId: review.id,
+              scopeId,
+              severity: f.severity,
+              title: f.title,
+              evidence: f.evidence,
+              suggestedFix: f.suggestedFix,
+              file,
+              ...(startLine ? { startLine } : {}),
+              ...(endLine ? { endLine } : {}),
+              maybeFixed
+            }
+          ]
+        })
+      })
+  })
+  // One reviewer that fills several slots records the same finding ID in each of them.
+  const unique = new Map<string, MinorFindingWire>()
+  for (const f of listed) if (!unique.has(f.id)) unique.set(f.id, f)
+  return [...unique.values()]
+}
+
+/** Blocking findings of the scope, and for a clean-up exactly the listed ones of any scope. */
+function requiredFindings(records: ReviewRecords, scopeId: string, cleanupIds?: string[]) {
+  const include = new Set(cleanupIds)
   return computeActiveCodeFindings({
-    reviews: records.review.filter((r) => r.scopeId === scopeId),
+    reviews: records.review.filter(
+      (r) => r.scopeId === scopeId || r.findings.some((f) => include.has(f.id))
+    ),
+    scopeId,
+    includeIds: include,
     dismissedFindingIds: collectDismissedFindingIds(records, scopeId)
   }).required
 }
 
-/** BLOCKER and MAJOR findings of a scope that still need a findings ledger entry, for the builder. */
-export function listOpenCodeFindings(all: ReviewRecords, scopeId: string): PromptFinding[] {
+/**
+ * Findings of a scope that still need a findings ledger entry, for the builder: every BLOCKER
+ * and MAJOR one, and for a clean-up its listed findings.
+ */
+export function listOpenCodeFindings(
+  all: ReviewRecords,
+  scopeId: string,
+  cleanupFindingIds?: string[]
+): PromptFinding[] {
   const records = sinceFreshStart(all, scopeId)
-  const settled = new Set(settledEntries(records, scopeId).map((e) => e.findingId))
-  const known = findingsById(records, scopeId)
-  return requiredFindings(records, scopeId)
+  const settled = new Set(
+    settledEntries(records, scopeId, cleanupFindingIds !== undefined).map((e) => e.findingId)
+  )
+  const known = findingsById(records)
+  return requiredFindings(records, scopeId, cleanupFindingIds)
     .filter((r) => !settled.has(r.id))
     .map((r) => ({ ...known.get(r.id)!.finding, sourceId: r.sourceId }))
 }
@@ -189,6 +360,8 @@ export interface VerifyCodeFindingsLedgerInput {
   codeTreeSha: string
   /** `findingsLedgerEntries` of the builder report. Earlier valid answers are added. */
   entries: CodeFindingsLedgerEntry[]
+  /** Set for a clean-up: findings of any scope that need an answer. */
+  cleanupFindingIds?: string[]
 }
 
 export type CodeFindingsLedgerOutcome =
@@ -201,11 +374,18 @@ export type CodeFindingsLedgerOutcome =
     }
   | (GateFailure & { violations: FindingsLedgerVerificationViolation[] })
 
-/** Checks that every blocking finding is answered, and records the findings ledger only if so. */
+/** Checks that every required finding is answered, and records the findings ledger only if so. */
 export async function verifyCodeFindingsLedger(input: VerifyCodeFindingsLedgerInput): Promise<CodeFindingsLedgerOutcome> {
   const { git, taskDir, scopeId } = input
   const records = sinceFreshStart(loadImplementationRecords(taskDir), scopeId)
-  const known = findingsById(records, scopeId)
+  const { cleanupFindingIds } = input
+  const own = findingsById(records, scopeId)
+  const known = new Map(own)
+  const everywhere = findingsById(records)
+  for (const id of cleanupFindingIds ?? []) {
+    const found = everywhere.get(id)
+    if (found) known.set(id, found)
+  }
 
   const fresh = input.entries.flatMap((entry): CodeFindingsLedgerEntry[] => {
     const source = known.get(entry.findingId)
@@ -231,17 +411,29 @@ export async function verifyCodeFindingsLedger(input: VerifyCodeFindingsLedgerIn
     ]
   })
   const answered = new Set(fresh.map((e) => e.findingId))
-  const entries = [
-    ...settledEntries(records, scopeId).filter((e) => !answered.has(e.findingId)),
-    ...fresh
-  ]
+  const required = requiredFindings(records, scopeId, cleanupFindingIds)
+  const requiredIds = new Set(required.map((r) => r.id))
+  // A landed clean-up keeps its answers in its own ledger. Carried on, a later change to a
+  // cited file would break them.
+  const cleanups = cleanupBuilds(records)
+  const cleanedUp = new Set(
+    records['findings-ledger']
+      .filter((l) => cleanups.has(buildKey(l)))
+      .flatMap((l) => l.entries.map((e) => e.findingId))
+  )
+  const carried = settledEntries(records, scopeId, cleanupFindingIds !== undefined).filter(
+    (e) =>
+      !answered.has(e.findingId) &&
+      (requiredIds.has(e.findingId) || (own.has(e.findingId) && !cleanedUp.has(e.findingId)))
+  )
+  const entries = [...carried, ...fresh]
 
   const deleted = parseRawDiff(await git.rawDiff(input.baseTreeSha, input.treeSha))
     .filter((e) => e.status === 'D')
     .map((e) => e.path)
   const { ok, violations } = verifyFindingsLedger({
     entries,
-    requiredFindings: requiredFindings(records, scopeId),
+    requiredFindings: required,
     parsedMasterHeadings: [],
     targetKind: 'code',
     codeTarget: {
@@ -552,11 +744,13 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
     const check = records.check.findLast(
       (c) => c.scopeId === scopeId && c.codeTreeSha === req.codeTreeSha
     )
-    const known = findingsById(records, scopeId)
+    // A wave review may judge answers to findings of any scope.
+    const known = findingsById(records, integration ? undefined : scopeId)
     const ledger = settledEntries(records, scopeId).map((entry) => {
       const finding = known.get(entry.findingId)?.finding
       return { ...entry, severity: finding?.severity, evidence: finding?.evidence, anchor: finding?.anchor }
     })
+    const cleaned = integration && cleanupLandedAt(records, scopeId) !== null
     const contextFiles: Round['contextFiles'] = {
       spec: integration
         ? subtasks.map((t) => `# ${t.id}: ${t.title}\n\n${t.specMarkdown}`).join('\n\n')
@@ -590,7 +784,8 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
               context,
               wave: item.wave,
               final: ctx.graph.subtasks.every((t) => t.wave <= item.wave),
-              subtasks
+              subtasks,
+              ...(cleaned && ledger.length > 0 ? { answeredFindings: ledger } : {})
             })
           : buildCodeReviewPrompt({ ...shared, context, item })
     }
@@ -916,7 +1111,8 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
             r.scopeId === item.scopeId &&
             r.kind === kind &&
             r.passId === pass.id &&
-            r.codeTreeSha === req.codeTreeSha
+            r.codeTreeSha === req.codeTreeSha &&
+            (kind !== 'integration' || countsSinceCleanup(records, r))
         )
         .map((r) => [r.reviewerAgentId, r])
     )
@@ -960,7 +1156,7 @@ export function createReviewInvoker(opts: CreateReviewInvokerOptions): ReviewInv
           .map((e) => e.path)
       )
     }
-    const known = findingsById(records, item.scopeId)
+    const known = findingsById(records, kind === 'integration' ? undefined : item.scopeId)
     const judged = await Promise.all(finished.map((r) => judge(r, target, known)))
     // Approvals of an unfinished round would add up with those of the next attempt, and hide
     // a reviewer who never answered. A rejection decides the pass on its own.

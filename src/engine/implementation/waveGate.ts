@@ -8,7 +8,12 @@ import type { CodeFinding, StopReason, WaveGateRecord } from '../../schemas/impl
 import { coveredWaves, shouldReviewWave } from '../../schemas/waves'
 import type { ActivitySink } from './activity'
 import { combineCheckCommands, findReusableCheck, requiredCheckCommands } from './checks'
-import { listOpenCodeFindings, nextPassToRun } from './codeReview'
+import {
+  cleanupLandedAt,
+  countsSinceCleanup,
+  listOpenCodeFindings,
+  nextPassToRun
+} from './codeReview'
 import type {
   CheckRunner,
   GateFailure,
@@ -103,11 +108,15 @@ function coveredSubtasks(
   return ctx.graph.subtasks.filter((t) => covered.has(t.wave))
 }
 
-/** The work of repairing a wave: every owned path of the covered subtasks, and all their checks. */
+/**
+ * The work of repairing a wave: every owned path of the covered subtasks, and all their checks.
+ * A clean-up, and every later fix of its wave, owns the paths of all subtasks.
+ */
 export function createFixItem(
   ctx: Pick<RunContext, 'graph'>,
   config: ImplementationConfig,
-  wave: number
+  wave: number,
+  cleanup = false
 ): WorkItem {
   const subtasks = coveredSubtasks(ctx, config, wave)
   return {
@@ -116,7 +125,9 @@ export function createFixItem(
     wave,
     title: `integration of wave ${wave}`,
     specMarkdown: subtasks.map((t) => `# ${t.id}: ${t.title}\n\n${t.specMarkdown}`).join('\n\n'),
-    ownedPaths: [...new Set(subtasks.flatMap((t) => t.ownedPaths))],
+    ownedPaths: [
+      ...new Set((cleanup ? ctx.graph.subtasks : subtasks).flatMap((t) => t.ownedPaths))
+    ],
     verifyCommands: combineCheckCommands(...subtasks.map((t) => t.verifyCommands)),
     subtaskSpecSha256: null,
     node: null
@@ -131,7 +142,8 @@ export function createFixItem(
 export async function runWaveGate(opts: WaveGateOptions, wave: number): Promise<WaveGateOutcome> {
   const { ctx, config, taskDir } = opts
   const { autoRepairRounds } = config.implementation.builder
-  const item = createFixItem(ctx, config.implementation, wave)
+  const cleaned = cleanupLandedAt(loadImplementationRecords(taskDir), `W${wave}`) !== null
+  const item = createFixItem(ctx, config.implementation, wave, cleaned)
   const repairs = { used: 0 }
   const roundsUsed = new Map<string, number>()
   /** The red checks that the last landed fix was meant to repair. */
@@ -250,6 +262,8 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
   }
   const waves = [...new Set(ctx.graph.subtasks.map((t) => t.wave))]
   const final = wave === Math.max(...waves)
+  const cleaned = cleanupLandedAt(current.records, scopeId) !== null
+  // The last wave, and so every clean-up, is always reviewed.
   const passes = shouldReviewWave(implementation, ctx.graph, wave)
     ? implementation.integrationReviewPasses
     : []
@@ -332,7 +346,7 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
     const stop = stopped()
     if (stop) return stop
     const reviews = current.records.review.filter(
-      (r) => r.scopeId === scopeId && r.kind === 'integration'
+      (r) => r.scopeId === scopeId && r.kind === 'integration' && countsSinceCleanup(current.records, r)
     )
     if (pass.id === previous) {
       return failed({
@@ -375,7 +389,7 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
     const first = reviews.findLast((r) => r.passId === passes[0]!.id && r.approved)
     const outcome = await opts.reviewer.review({
       ctx,
-      item: createFixItem(ctx, implementation, wave),
+      item: createFixItem(ctx, implementation, wave, cleaned),
       kind: 'integration',
       pass,
       authorAgentIds: authors,
@@ -412,7 +426,13 @@ async function runRound(opts: WaveGateOptions, wave: number): Promise<RoundResul
     subtaskIds: ctx.graph.subtasks.filter((t) => t.wave === wave).map((t) => t.id),
     checkId: check?.id ?? null,
     reviewIds: records.review
-      .filter((r) => r.scopeId === scopeId && r.kind === 'integration' && r.approved)
+      .filter(
+        (r) =>
+          r.scopeId === scopeId &&
+          r.kind === 'integration' &&
+          r.approved &&
+          countsSinceCleanup(records, r)
+      )
       .map((r) => r.id),
     approvedPassIds: passes.map((p) => p.id),
     final,
