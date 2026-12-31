@@ -2,7 +2,7 @@
   "version": 1,
   "slug": "10-local-build-followups",
   "createdAt": "2026-12-27T15:23:31.814Z",
-  "updatedAt": "2026-12-30T02:04:31.809Z",
+  "updatedAt": "2026-12-31T07:01:24.860Z",
   "preset": "plan-standard",
   "brief": {
     "path": "00-task-brief.md",
@@ -204,5 +204,10 @@
   "implementation": {
     "indexPath": "data/04-implementation/index.json",
     "sha256": "02bae9fa2c92dc6d7162aa37adde8f32733885902ac0e74971791fba3ed85d42"
+  },
+  "resolution": {
+    "status": "COMPLETED",
+    "resolvedBy": "human:iserter",
+    "resolvedAt": "2026-12-31T07:01:24.860Z"
   }
 }

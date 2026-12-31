@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "slug": "11-workflow-followups",
+  "createdAt": "2026-12-31T07:01:46.955Z",
+  "updatedAt": "2026-12-31T07:01:46.955Z",
+  "preset": "plan-standard",
+  "brief": {
+    "path": "00-task-brief.md",
+    "sha256": "bd425b1c211136d37a406ed06de4b47a8e933badcdd519e919176b013deb2e78"
+  },
+  "proposals": [],
+  "proposalReviews": [],
+  "masterReviews": []
+}
