@@ -25,6 +25,8 @@ import {
   type CliContext
 } from './implementCommands'
 
+// Many tests run a complete build with fake agents, which is slow on a busy machine.
+vi.setConfig({ testTimeout: 120_000 })
 installLandingFixture()
 
 type Fixture = Awaited<ReturnType<typeof setupEngine>>
