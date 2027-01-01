@@ -83,7 +83,10 @@ export function PlanningTab({
   const clarifyAgent: string = effPlan.clarify?.agent ?? agentIds[0] ?? ''
   const synthesizer: string = effPlan.synthesis?.agent ?? agentIds[0] ?? ''
   const decomposer: string = effPlan.synthesis?.decomposerAgent ?? agentIds[0] ?? ''
-  const proposalAgents: string[] = effPlan.proposals?.agents ?? []
+  // The JSON tab can hold any value here until it is saved.
+  const proposalAgents: string[] = Array.isArray(effPlan.proposals?.agents)
+    ? effPlan.proposals.agents
+    : []
   const agentOptions = (used: unknown[]) =>
     listAgentOptions(agentIds, used).map(({ id, label }) => (
       <option key={id} value={id}>

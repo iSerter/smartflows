@@ -815,6 +815,24 @@ describe('CLI workflow commands, --workflow, and task config previews', () => {
     expect(fs.existsSync(path.join(emptyRepo, 'smartflows.json'))).toBe(false)
   })
 
+  it('resolve-conflict exits with 42 when a conflict remains', async () => {
+    const resolve = vi.spyOn(SmartFlowsEngine.prototype, 'resolveConflict')
+    resolve.mockResolvedValueOnce({
+      badge: 'CONFLICT',
+      conflict: { candidatePath: 'data/candidate.md' }
+    } as never)
+    const open = await execCli('resolve-conflict', 'some-task', '--strategy', 'merge')
+    expect(open.exitCode).toBe(42)
+    expect(open.stderr).toContain('CAS CONFLICT')
+    expect(open.stderr).toContain('data/candidate.md')
+    expect(open.stdout).not.toContain('Conflict resolved')
+
+    resolve.mockResolvedValueOnce({ badge: 'AWAITING_APPROVAL' } as never)
+    const resolved = await execCli('resolve-conflict', 'some-task', '--strategy', 'merge')
+    expect(resolved.exitCode).toBeUndefined()
+    expect(resolved.stdout).toContain("Conflict resolved via 'merge'")
+  })
+
   it('CLI help lists new commands, --workflow, and all four presets for init and install', async () => {
     const captureHelp = async (args: string[]): Promise<string> => {
       const chunks: string[] = []

@@ -45,6 +45,21 @@ describe('unknown agents', () => {
     expect(count(html)).toBe(4)
   })
 
+  it('renders the planning tab when the JSON draft holds a string of proposal agents', () => {
+    const draft = {
+      ...raw,
+      planning: { ...raw.planning, proposals: { agents: 'ghost' } }
+    } as unknown as RawConfigObject
+    const html = renderToStaticMarkup(
+      createElement(PlanningTab, {
+        raw: draft,
+        effective: computePreviewEffective(draft, BUILTIN_PRESETS),
+        onChangeRaw: noop
+      })
+    )
+    expect(html).not.toMatch(/<button[^>]*>ghost \(not defined\)<\/button>/)
+  })
+
   it('shows them in the explicit reviewers of a master review pass', () => {
     const html = renderToStaticMarkup(createElement(PassesTab, { raw, effective, onChangeRaw: noop }))
     expect(count(html)).toBe(1)

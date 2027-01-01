@@ -1299,11 +1299,10 @@ describe('conflict choices are tied to the seen conflict', () => {
   ) {
     const t = await setupEngine({ host: revisionSteps(planMarkdown('Merged.')), ...opts })
     const masterAbs = path.join(t.taskDir, '02-master-plan.md')
-    const expected = sha256File(masterAbs)
     prepare(masterAbs)
     const outcome = await commitMasterPlanWithCas({
       taskDir: t.taskDir,
-      expectedTargetSha256: expected === 'x' ? null : 'stale',
+      expectedTargetSha256: 'stale',
       briefSha256: sha256File(path.join(t.taskDir, '00-task-brief.md')),
       newMasterMarkdown: planMarkdown('Candidate.'),
       ledger: { version: 1, updatedAt: 'now', targetMasterSha256: 'x', entries: [] },

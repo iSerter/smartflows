@@ -95,7 +95,7 @@ A workflow that is removed or becomes unavailable while the worktree is being cr
 
 ## When Queued Issues Are Processed
 
-The poller, `smartflows trigger` and the end of an agent run start an intake pass. Saving in Settings starts one too, also on a standby host that does not poll (see `pollerHosts`), so a queued issue starts after you correct the configuration there. Editing `smartflows.json` by hand starts nothing.
+The start of `smartflows serve`, the poller, `smartflows trigger`, a task update and the end of an agent run start an intake pass. Saving in Settings starts one too, also on a standby host that does not poll (see `pollerHosts`), so a queued issue starts after you correct the configuration there. Editing `smartflows.json` by hand starts nothing.
 
 If a pass fails, for example on a GitHub server error, `smartflows serve` keeps running and raises the warning `github-intake-error-<projectId>`. The next successful pass clears it.
 

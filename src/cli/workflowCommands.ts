@@ -2,7 +2,6 @@ import type { Command } from 'commander'
 import { loadProjectConfig } from '../engine/configLoader'
 import { WorkflowChangeRefusedError } from '../engine/workflowChange'
 import type { SmartFlowsEngine } from '../engine/workflows'
-import type { RawSmartFlowsConfig } from '../schemas/config'
 import type {
   TaskWorkflowWire,
   WorkflowCatalogEntryWire,

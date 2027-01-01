@@ -265,7 +265,7 @@ Two kinds of errors differ:
 - **Errors in the structure stop the whole configuration from loading:** a project-only or unknown key inside a workflow, an invalid name, an unknown `extends`, or a value of the wrong type.
 - **Errors found when the workflow is resolved**, such as an unknown agent, only make that entry unavailable. The project still loads, but saving from the Settings page is refused. If that entry is the `defaultWorkflow`, the configuration does not load.
 
-A refused save points at a place in the file: `workflows.<name>.<slot>` if the workflow sets the broken slot, the top-level slot if the workflow inherits it, and otherwise the `agents` map (`workflows.<name>.agents` or `agents`) that lacks the agent. If the place is outside the workflow, the message names the workflow.
+A refused save points at a place in the file: `workflows.<name>.<slot>` if the workflow sets the broken slot, the top-level slot if the workflow inherits it (or `workflows.<name>.agents` if only the workflow's own `agents` map lacks the agent), and otherwise the `agents` map (`workflows.<name>.agents` or `agents`) that lacks the agent. If the place is outside the workflow, the message names the workflow.
 
 ### Precedence Rule
 
