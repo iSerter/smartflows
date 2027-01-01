@@ -265,6 +265,8 @@ Two kinds of errors differ:
 - **Errors in the structure stop the whole configuration from loading:** a project-only or unknown key inside a workflow, an invalid name, an unknown `extends`, or a value of the wrong type.
 - **Errors found when the workflow is resolved**, such as an unknown agent, only make that entry unavailable. The project still loads, but saving from the Settings page is refused. If that entry is the `defaultWorkflow`, the configuration does not load.
 
+A refused save points at a place in the file: `workflows.<name>.<slot>` if the workflow sets the broken slot, the top-level slot if the workflow inherits it, and otherwise the `agents` map (`workflows.<name>.agents` or `agents`) that lacks the agent. If the place is outside the workflow, the message names the workflow.
+
 ### Precedence Rule
 
 > **A task that follows the project gets everything the project says. A task that names a workflow gets that workflow, plus the project's repository facts.**
@@ -291,6 +293,8 @@ smartflows workflow 02-fix --follow-project
 With `--preset`, or the API field `preset`, a value that equals the current default makes the task follow the project.
 
 A task stores only the name, and `smartflows.json` is read again for every command. If a workflow is removed, its tasks stop with a clear message and appear under **Needs your attention**. Restore the entry or choose another one. A change keeps all artifacts, shows which review passes become open, and withdraws the approval if there are new unverified passes. It is refused while a run is live, for closed tasks, and once implementation has started.
+
+If the CLI loses the connection to `smartflows serve` during a change, it reads the task again and reports success only if the new choice is there. Otherwise it exits with code `1` and asks you to check with `smartflows workflow <slug>`. It does not send the change a second time.
 
 ### Slot Override Rule
 Any top-level slot specified under `planning` in `smartflows.json` (`clarify`, `proposals`, `crossReview`, `synthesis`, `masterReviewPasses`) **replaces that preset slot as a whole**—arrays are never implicitly merged:
@@ -361,7 +365,7 @@ A `synthesis` override replaces the whole slot, so include its other fields too.
 | `smartflows approve <slug> [--split] [--acknowledge-stale-brief]` | Record human `APPROVED` status (supports diff-based IDE edit approval) and optionally split. |
 | `smartflows split <slug>` | Decompose `APPROVED` Master Plan into `data/03-task-graph.json` and `subtasks/TNN-*.md`. Shows the longest dependency chain and manual work. |
 | `smartflows archive-proposal <slug> <PXX> [--restore]` | Toggle a proposal `inactive` / `active`. |
-| `smartflows resolve-conflict <slug> --strategy <mode>` | Resolve a CAS edit conflict (`keep-human` \| `accept-candidate` \| `merge`). |
+| `smartflows resolve-conflict <slug> --strategy <mode>` | Resolve a CAS edit conflict (`keep-human` \| `accept-candidate` \| `merge`). Exits `42` if a conflict remains, `1` if the choice is refused. |
 | `smartflows run <slug> [--detach]` | Drive statelessly until the next human gate (exits `42` when paused, `0` when split). Continues into `implement` when implementation is enabled. |
 | `smartflows implement <slug> [--wave n] [--subtask T03] [--resume] [--fresh] [--detach]` | *Experimental.* Build the approved task graph on this machine or in a sandbox (exits `42` when paused, `0` when ready to merge). |
 | `smartflows implement <slug> --cleanup` | Optional: fix or reject the smaller findings of a task that is ready to merge. |
@@ -375,3 +379,5 @@ A `synthesis` override replaces the whole slot, so include its other fields too.
 | `smartflows status [slug] [--json]` | Inspect computed artifact-hash readiness state for one or all tasks. |
 | `smartflows wait <slug> --until-pause` | Wait for detached/in-flight runs on `<slug>` to settle. |
 | `smartflows serve [--host 127.0.0.1] [--port 4317]` | Start localhost HTTP + SSE server and 5-screen React Planning Workbench UI. |
+
+**Conflicts.** A choice is refused while a merge or another `master` run is in progress: wait for it or cancel it. If you edit the plan after the conflict was detected, `accept-candidate` overwrites nothing and records a new conflict. Compare the texts and accept again. If you edit the plan during a `merge`, the merged text is saved as a new candidate, and the command prints the conflict and exits with `42`.

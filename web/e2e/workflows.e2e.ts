@@ -107,6 +107,58 @@ describe('the New Task form', () => {
   })
 })
 
+describe('a New Task form whose planning did not start', () => {
+  const FINE = { extends: 'plan-standard' }
+  const withBugfix = (bugfix?: object): object => ({
+    ...NO_CLARIFY,
+    workflows: bugfix ? { bugfix } : {}
+  })
+
+  beforeEach(async () => {
+    h = await Harness.start({ config: withBugfix(FINE) as Record<string, unknown> })
+    page = await h.signIn()
+    await ui.main(page).getByRole('button', { name: 'New task' }).click()
+    const dialog = ui.dialog(page)
+    await dialog.getByLabel('Task slug').fill('01-stuck')
+    await dialog.getByLabel('Workflow', { exact: true }).selectOption('bugfix')
+    h.net.fail(/^POST .*\/actions\/plan$/)
+    await dialog.getByRole('button', { name: 'Create & start planning' }).click()
+    await expectVisible(dialog.getByText(/was created, but planning has not started/))
+    expect(readManifest('01-stuck').workflow).toBe('bugfix')
+  })
+
+  /** Changes the file on disk, as an editor would, and lets the page load it again. */
+  const reconfigure = async (config: object): Promise<void> => {
+    fs.writeFileSync(configFile(), JSON.stringify(config))
+    await focusWindow(page)
+  }
+
+  const opensTheTaskButCannotPlan = async (): Promise<void> => {
+    const dialog = ui.dialog(page)
+    const start = dialog.getByRole('button', { name: 'Start planning', exact: true })
+    await expect.poll(() => start.isDisabled()).toBe(true)
+    await dialog.getByRole('button', { name: 'Open the task', exact: true }).click()
+    await expectGone(dialog)
+    await expect.poll(() => page.url()).toContain(h.task(h.alpha, '01-stuck'))
+  }
+
+  it('opens the task when its workflow has become unavailable', async () => {
+    await reconfigure(
+      withBugfix({ ...FINE, planning: { proposals: { agents: ['nobody'], blind: true } } })
+    )
+    await expectVisible(ui.dialog(page).getByText(/^Unavailable: .*nobody/))
+    await opensTheTaskButCannotPlan()
+  })
+
+  it('opens the task when its workflow has been deleted', async () => {
+    await reconfigure(withBugfix())
+    await expectVisible(
+      ui.dialog(page).getByText('Workflow "bugfix" is no longer defined in smartflows.json.')
+    )
+    await opensTheTaskButCannotPlan()
+  })
+})
+
 describe('the Workflows settings', () => {
   beforeEach(async () => {
     h = await Harness.start()
@@ -154,6 +206,36 @@ describe('the Workflows settings', () => {
     expect(await main.getByLabel('Base preset (extends)').inputValue()).toBe('plan-deep')
     expect(await main.getByLabel('Default workflow', { exact: true }).inputValue()).toBe('hotfix')
     expect(await main.getByText('Unsaved changes').count()).toBe(0)
+  })
+})
+
+describe('an agent that is not defined', () => {
+  it('is shown in a workflow and can be removed', async () => {
+    h = await Harness.start({
+      config: {
+        ...NO_CLARIFY,
+        workflows: {
+          haunted: {
+            extends: 'plan-standard',
+            planning: { proposals: { agents: ['ghost'], blind: true } }
+          }
+        }
+      }
+    })
+    page = await h.signIn()
+    await h.goTo(page, `${h.home(h.alpha)}/settings?tab=workflows`)
+    const ghost = ui.button(page, 'ghost (not defined)')
+    await expectVisible(ghost)
+
+    // The list must not become empty, so a known agent comes first.
+    await ui.button(page, 'claude-opus').click()
+    await ghost.click()
+    await expectGone(ghost)
+    await ui.button(page, 'Save smartflows.json').click()
+    await expectGone(ui.main(page).getByText('Unsaved changes'))
+
+    expect(readConfig().workflows.haunted.planning.proposals.agents).toEqual(['claude-opus'])
+    expect(fs.readFileSync(configFile(), 'utf-8')).not.toContain('ghost')
   })
 })
 

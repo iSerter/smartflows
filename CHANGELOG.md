@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **CAS conflicts.** The conflict stays until a choice is committed, so a failed merge can be retried. Each choice applies only to the conflict you saw, and `keep-human` and `accept-candidate` are refused while a `master` run is live. `accept-candidate` no longer overwrites an edit made after the conflict was detected. `resolve-conflict` exits with code 42 if a conflict remains. "Watch live" is offered for a `master` run started from the CLI.
+- The build view no longer reports a task whose workflow is missing as ready to merge.
+- A `smartflows.json` that breaks during a run no longer turns finished work into a failed command.
+- **Alerts and Doctor.** Builder login alerts match the agent, provider and OpenCode model. Every workflow that cannot build or review on this machine is named.
+- A refused save points at the place in `smartflows.json` that holds the broken setting.
+- **Settings.** Removing an agent is allowed or blocked according to the configurations the server checks. Unknown agents are shown as `(not defined)` and can be removed. Unusual values of `extends`, `preset` or `defaultWorkflow` no longer break the preview, and a missing workflow is never selected.
+- **New Task form.** "Open the task" works when the chosen workflow has become unavailable or was deleted. The hint that a workflow differs from the project default compares the full configurations.
+- `smartflows workflow` checks the task after a lost connection to the server instead of assuming that the change was not applied.
+- **GitHub intake.** An existing task is no longer queued again because of its workflow. A workflow removed during worktree creation queues the issue again. Workflow alerts are cleared when a record is closed. A failed pass raises a warning instead of ending `smartflows serve`, and no kick is lost. Saving in Settings starts queued issues, also on a standby host.
+
 ## 0.3.0 - 2026-12-29
 
 ### Added
