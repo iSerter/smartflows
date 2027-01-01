@@ -12,7 +12,8 @@ import {
   encodeWorkflowChoice,
   findWorkflowEntry,
   formatWorkflowSummary,
-  namedDefaultDiffersFromProject
+  showsDiffersFromProjectHint,
+  workflowAvailability
 } from './workflowModel'
 
 function makeSummary(patch: Partial<WorkflowSummaryWire> = {}): WorkflowSummaryWire {
@@ -118,23 +119,44 @@ describe('workflowModel', () => {
     expect(feature.unavailableReason).toBeUndefined()
   })
 
-  it('detects when a named workflow is also the default and differs from following the project', () => {
-    const catalog = makeCatalog()
-    const projectDefault = findWorkflowEntry(catalog, FOLLOW_PROJECT_VALUE)
-    const namedFeature = findWorkflowEntry(catalog, 'feature')
-    const standard = findWorkflowEntry(catalog, 'plan-standard')
-
-    expect(namedDefaultDiffersFromProject(catalog, projectDefault)).toBe(false)
-    expect(namedDefaultDiffersFromProject(catalog, namedFeature)).toBe(true)
-    expect(namedDefaultDiffersFromProject(catalog, standard)).toBe(false)
-
-    // When summaries match, no warning is needed
-    const matching = catalog.map((e) =>
-      e.choice === 'feature' ? { ...e, summary: projectDefault!.summary } : e
+  it('shows the difference hint from the server flag alone, not from the summaries', () => {
+    const summary = makeSummary()
+    const catalog = makeCatalog().map((e) => ({ ...e, summary }))
+    const flagged = catalog.map((e) =>
+      e.choice === 'feature' ? { ...e, differsFromProject: true } : e
     )
-    expect(namedDefaultDiffersFromProject(matching, findWorkflowEntry(matching, 'feature'))).toBe(
+
+    expect(showsDiffersFromProjectHint(findWorkflowEntry(flagged, 'feature'))).toBe(true)
+    expect(showsDiffersFromProjectHint(findWorkflowEntry(flagged, FOLLOW_PROJECT_VALUE))).toBe(
       false
     )
+  })
+
+  it('shows no difference hint without the flag, even if the summaries differ', () => {
+    // In this catalog, "feature" and "Project default" have different summaries.
+    expect(showsDiffersFromProjectHint(findWorkflowEntry(makeCatalog(), 'feature'))).toBe(false)
+    expect(showsDiffersFromProjectHint(null)).toBe(false)
+  })
+
+  it('takes availability and its reason from the catalog entry', () => {
+    expect(workflowAvailability(makeCatalog(), 'feature')).toEqual({ available: true })
+    expect(workflowAvailability(makeCatalog(), 'bugfix')).toEqual({
+      available: false,
+      reason: "Agent 'fast-bot' is not configured"
+    })
+  })
+
+  it('treats a named workflow that left the catalog as unavailable', () => {
+    const vanished = {
+      available: false,
+      reason: 'Workflow "gone" is no longer defined in smartflows.json.'
+    }
+    expect(workflowAvailability(makeCatalog(), 'gone')).toEqual(vanished)
+    expect(workflowAvailability([], 'gone')).toEqual(vanished)
+  })
+
+  it('keeps Project default available while the catalog is empty', () => {
+    expect(workflowAvailability([], FOLLOW_PROJECT_VALUE)).toEqual({ available: true })
   })
 
   it('builds create-task requests with workflow (name or null) and an empty plan start payload', () => {

@@ -9,7 +9,8 @@ import {
   defaultSelectedWorkflowValue,
   findWorkflowEntry,
   formatWorkflowSummary,
-  namedDefaultDiffersFromProject
+  showsDiffersFromProjectHint,
+  workflowAvailability
 } from '../../model/workflowModel'
 import { useTaskAction } from '../../state/actions'
 import { queryClient, tasksQuery } from '../../state/queries'
@@ -54,11 +55,12 @@ export function NewTaskSheet({
     [workflows, selectedValue]
   )
   const selectedChoice = decodeWorkflowChoice(selectedValue)
-  const selectedAvailable = selectedEntry ? selectedEntry.available : true
-  const differsFromDefault = useMemo(
-    () => namedDefaultDiffersFromProject(workflows, selectedEntry),
-    [workflows, selectedEntry]
+  const availability = useMemo(
+    () => workflowAvailability(workflows, selectedValue),
+    [workflows, selectedValue]
   )
+  const selectedAvailable = availability.available
+  const differsFromDefault = showsDiffersFromProjectHint(selectedEntry)
   const formattedSummary = useMemo(
     () => (selectedEntry?.summary ? formatWorkflowSummary(selectedEntry.summary) : null),
     [selectedEntry]
@@ -126,10 +128,8 @@ export function NewTaskSheet({
       setError('Enter a task slug (for example, 03-auth-refactor).')
       return
     }
-    if (!selectedAvailable) {
-      setError(
-        selectedEntry?.unavailableReason ?? 'The selected workflow is currently unavailable.'
-      )
+    if ((!created || sendToPlanning) && !availability.available) {
+      setError(availability.reason)
       return
     }
     workingRef.current = true
@@ -188,7 +188,7 @@ export function NewTaskSheet({
           </Button>
           <Button
             variant="primary"
-            disabled={busy || (!created && !selectedAvailable) || preview.needsConfirmation}
+            disabled={busy || !selectedAvailable || preview.needsConfirmation}
             onClick={() => void handleSubmit(true)}
           >
             <Sparkles className="h-3.5 w-3.5" />
@@ -267,24 +267,28 @@ export function NewTaskSheet({
                   ))}
                 </optgroup>
               )}
+              {/* Keeps the picked name on screen after it has left the catalog. */}
+              {!selectedEntry && selectedChoice !== null && (
+                <option value={selectedValue} disabled>
+                  {selectedChoice}
+                </option>
+              )}
             </select>
           </div>
         </div>
 
         {/* Read-only workflow summary from the catalog */}
-        {selectedEntry && (
+        {(selectedEntry || !availability.available) && (
           <div className="rounded-xl border border-hairline bg-surface-subtle/40 p-3.5 text-xs space-y-2">
-            {selectedEntry.description && (
+            {selectedEntry?.description && (
               <p className="text-fg-secondary">{selectedEntry.description}</p>
             )}
 
-            {!selectedEntry.available && (
-              <p className="text-danger-fg">
-                Unavailable: {selectedEntry.unavailableReason ?? 'Cannot resolve this workflow.'}
-              </p>
+            {!availability.available && (
+              <p className="text-danger-fg">Unavailable: {availability.reason}</p>
             )}
 
-            {differsFromDefault && (
+            {selectedEntry && differsFromDefault && (
               <div className="flex items-start gap-2 rounded-lg border border-info-border/40 bg-info-bg/50 px-2.5 py-2 text-info-fg">
                 <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>

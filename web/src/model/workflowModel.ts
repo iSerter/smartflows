@@ -87,45 +87,33 @@ export function findWorkflowEntry(
   return catalog.find((entry) => entry.choice === choice) ?? null
 }
 
-function stringArrayEqual(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
-}
+export type WorkflowAvailability =
+  | { available: true }
+  | { available: false; reason: string }
 
-export function workflowSummariesEqual(
-  a: WorkflowSummaryWire | undefined,
-  b: WorkflowSummaryWire | undefined
-): boolean {
-  if (!a || !b) return a === b
-  return (
-    a.clarify === b.clarify &&
-    a.reviewsPerProposal === b.reviewsPerProposal &&
-    a.builds === b.builds &&
-    stringArrayEqual(a.planners, b.planners) &&
-    stringArrayEqual(a.masterReviewPasses, b.masterReviewPasses) &&
-    stringArrayEqual(a.codeReviewPasses, b.codeReviewPasses) &&
-    stringArrayEqual(a.integrationReviewPasses, b.integrationReviewPasses)
-  )
-}
-
-/**
- * True when the user explicitly selected a named workflow that also happens to be the
- * project default, and the resolved summary differs from following the project (because
- * naming a workflow ignores top-level project process overrides).
- */
-export function namedDefaultDiffersFromProject(
+/** Whether the selected workflow can be used to create a task or to start planning. */
+export function workflowAvailability(
   catalog: readonly WorkflowCatalogEntryWire[],
-  entry: WorkflowCatalogEntryWire | null
-): boolean {
-  if (!entry || entry.choice === null || !entry.isDefault || !entry.available) {
-    return false
+  selectedValue: string
+): WorkflowAvailability {
+  const entry = findWorkflowEntry(catalog, selectedValue)
+  if (entry) {
+    return entry.available
+      ? { available: true }
+      : { available: false, reason: entry.unavailableReason ?? 'Cannot resolve this workflow.' }
   }
-  const projectDefault = catalog.find((e) => e.kind === 'project-default')
-  if (!projectDefault || !projectDefault.available) return false
-  return !workflowSummariesEqual(entry.summary, projectDefault.summary)
+  const choice = decodeWorkflowChoice(selectedValue)
+  // "Project default" stays usable while the catalog is empty or still loading.
+  if (choice === null) return { available: true }
+  return {
+    available: false,
+    reason: `Workflow "${choice}" is no longer defined in smartflows.json.`
+  }
+}
+
+/** Only the server can tell, because it compares the full configs. */
+export function showsDiffersFromProjectHint(entry: WorkflowCatalogEntryWire | null): boolean {
+  return entry?.differsFromProject === true
 }
 
 export interface CreateTaskRequestValues {
