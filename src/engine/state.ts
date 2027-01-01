@@ -91,6 +91,15 @@ export interface EvaluatedTaskState {
     | { action: 'done'; reason: string }
 }
 
+/** An open task whose workflow is unavailable is never ready to merge. */
+export function gateReadyToMerge(
+  implementation: ImplementationState,
+  workflowIssue: WorkflowIssueWire | undefined,
+  closed: boolean
+): ImplementationState {
+  return workflowIssue && !closed ? { ...implementation, readyToMerge: false } : implementation
+}
+
 /**
  * Pure artifact-and-hash readiness evaluator (§3.3 — zero mutable stage cursor).
  */
@@ -261,9 +270,7 @@ export function evaluateTaskState(params: {
   )
 
   const gatedImplementation: ImplementationState | undefined = implementation
-    ? activeWorkflowIssue
-      ? { ...implementation, readyToMerge: false }
-      : implementation
+    ? gateReadyToMerge(implementation, workflowIssue, Boolean(manifest.resolution))
     : undefined
 
   const openEscalations = gatedImplementation?.openEscalations ?? []

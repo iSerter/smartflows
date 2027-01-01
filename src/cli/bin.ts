@@ -38,9 +38,9 @@ import { waitForTask } from './waitForTask'
 import {
   formatNamedDefaultHint,
   formatTaskWorkflowStatus,
-  namedDefaultDiffersFromProject,
   registerWorkflowCommands
 } from './workflowCommands'
+import { namedDefaultDiffersFromProject } from '../schemas/workflowCatalog'
 
 function parseAgentList(raw?: string): string[] | undefined {
   if (!raw) return undefined
@@ -797,6 +797,14 @@ export async function runCli(
         slug,
         strategy: opts.strategy
       })
+      // A merge stages a new candidate if the plan was edited while it ran.
+      if (state.conflict) {
+        console.error(
+          `CAS CONFLICT: 02-master-plan.md was edited concurrently. Candidate saved at ${state.conflict.candidatePath}.`
+        )
+        process.exitCode = 42
+        return
+      }
       console.log(`Conflict resolved via '${opts.strategy}' (task badge: ${state.badge}).`)
     })
 

@@ -16,17 +16,19 @@ import { Command } from 'commander'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildId } from '../buildInfo'
 import { saveProjectConfig } from '../engine/configLoader'
+import { node, writeSplitTask } from '../engine/implementation/testing/fixtures'
 import { loadManifest, saveManifestUnsafe } from '../engine/locks'
 import { REQUIRED_PLAN_HEADINGS } from '../index'
 import { SmartFlowsEngine } from '../engine/workflows'
-import { UnknownWorkflowError } from '../schemas/presets'
+import { resolveEffectiveConfig, UnknownWorkflowError } from '../schemas/presets'
 import type { WorkflowChangePreviewWire } from '../schemas/wireTypes'
 import { runCli } from './bin'
-import type { CliContext } from './implementCommands'
+import { registerImplementCommands, type CliContext } from './implementCommands'
 import { runGlobalInstall, runProjectInit } from './installer'
 import {
   delegateSetWorkflowToServer,
-  delegateWorkflowPreviewToServer
+  delegateWorkflowPreviewToServer,
+  ServerOutcomeUnknownError
 } from './serverClient'
 import { registerWorkflowCommands } from './workflowCommands'
 
@@ -247,7 +249,7 @@ describe('CLI workflow commands, --workflow, and task config previews', () => {
       await program.parseAsync(['node', 'smartflows', ...args])
       return state.exitCode
     }
-    return { run, out, warn, state }
+    return { run, out, warn, state, program, ctx }
   }
 
   async function startFakeWorkflowServer(
@@ -255,13 +257,17 @@ describe('CLI workflow commands, --workflow, and task config previews', () => {
       url: string,
       body: any,
       res: http.ServerResponse
-    ) => { status?: number; json: unknown } | void
+    ) => { status?: number; json: unknown } | void | Promise<void>,
+    options: { stopListeningAfterPreview?: boolean } = {}
   ): Promise<{
     port: number
     requests: Array<{ url: string; body: any }>
   }> {
     const requests: Array<{ url: string; body: any }> = []
+    let previewed = false
     const server = http.createServer((req, res) => {
+      // No pooled sockets, so that the next request after `close` is refused.
+      if (options.stopListeningAfterPreview) res.shouldKeepAlive = false
       const chunks: Buffer[] = []
       req.on('data', (c) => chunks.push(c))
       req.on('end', () => {
@@ -274,13 +280,16 @@ describe('CLI workflow commands, --workflow, and task config previews', () => {
         const raw = Buffer.concat(chunks).toString('utf-8')
         const body = raw ? JSON.parse(raw) : {}
         if (url === '/api/projects') {
+          // The second registration is the one just before the write.
+          if (options.stopListeningAfterPreview && previewed) server.close()
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ ok: true, project: { id: 'proj-fake-1' } }))
           return
         }
         requests.push({ url, body })
+        if (url.endsWith('/workflow/preview')) previewed = true
         const reply = handler(url, body, res)
-        if (reply) {
+        if (reply && !(reply instanceof Promise)) {
           res.writeHead(reply.status ?? 200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify(reply.json))
         }
@@ -848,5 +857,197 @@ describe('CLI workflow commands, --workflow, and task config previews', () => {
     expect(installHelp).toContain('plan-deep')
     expect(installHelp).toContain('full-factory')
     expect(installHelp).toContain('quick-build')
+  })
+
+  /**
+   * A task, and a server that previews for real but loses the connection on the write.
+   * `lose` ends the response; `applies` says whether the change is made first.
+   */
+  async function setupLostWrite(options: {
+    applies: boolean
+    lose?: 'destroy' | 'partial-body'
+    stopListeningAfterPreview?: boolean
+  }) {
+    const engine = new SmartFlowsEngine({ repoRoot })
+    let preview: WorkflowChangePreviewWire
+    const server = await startFakeWorkflowServer(
+      (url, body, res) => {
+        if (url.endsWith('/workflow/preview')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ ok: true, preview }))
+          return
+        }
+        return (async () => {
+          if (options.applies) {
+            await engine.setTaskWorkflow({ slug: 'lost-task', workflow: body.workflow, token: body.token })
+          }
+          if (options.lose === 'partial-body') {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.write('{"ok":true,"sta', () => res.destroy())
+          } else {
+            res.destroy()
+          }
+        })()
+      },
+      { stopListeningAfterPreview: options.stopListeningAfterPreview }
+    )
+    saveProjectConfig(repoRoot, {
+      version: 1,
+      preset: 'plan-standard',
+      server: { host: '127.0.0.1', port: server.port }
+    })
+    await execCli('new', 'lost-task')
+    preview = await engine.previewTaskWorkflow('lost-task', 'plan-deep')
+    const taskDir = path.join(repoRoot, 'tasks', 'lost-task')
+    const writes = () => server.requests.filter((r) => r.url.endsWith('/actions/set-workflow'))
+    return { taskDir, writes }
+  }
+
+  const unknownOutcome =
+    "Lost the connection to smartflows serve while changing the workflow of 'lost-task'. The change may have been applied or may still be in progress. Check it with: smartflows workflow lost-task"
+
+  describe.each(['destroy', 'partial-body'] as const)('a write answered by %s', (lose) => {
+    it('reports success with the current badge when the server applied the change', async () => {
+      const { taskDir, writes } = await setupLostWrite({ applies: true, lose })
+      const localWrite = vi.spyOn(SmartFlowsEngine.prototype, 'setTaskWorkflow')
+      const h = createWorkflowHarness()
+
+      expect(await h.run('workflow', 'lost-task', 'plan-deep', '--yes')).toBe(0)
+
+      expect(h.out).toContain("Updated workflow for 'lost-task' to plan-deep (named) [NEW].")
+      expect(h.warn).toEqual([])
+      expect(writes()).toHaveLength(1)
+      // The one call is the fake server's own.
+      expect(localWrite).toHaveBeenCalledTimes(1)
+      expect(loadManifest(taskDir).workflow).toBe('plan-deep')
+    })
+
+    it('reports an unknown outcome and writes nothing more when the change is not there', async () => {
+      const { taskDir, writes } = await setupLostWrite({ applies: false, lose })
+      const before = fs.readFileSync(path.join(taskDir, 'data', 'manifest.json'), 'utf-8')
+      const localWrite = vi.spyOn(SmartFlowsEngine.prototype, 'setTaskWorkflow')
+      const h = createWorkflowHarness()
+
+      expect(await h.run('workflow', 'lost-task', 'plan-deep', '--yes')).toBe(1)
+
+      expect(h.warn).toEqual([unknownOutcome])
+      const text = [...h.out, ...h.warn].join('\n')
+      expect(text).not.toContain('not applied')
+      expect(text).not.toContain('test-token-abcdef123456')
+      expect(writes()).toHaveLength(1)
+      expect(localWrite).not.toHaveBeenCalled()
+      expect(fs.readFileSync(path.join(taskDir, 'data', 'manifest.json'), 'utf-8')).toBe(before)
+    })
+  })
+
+  it('reports an unknown outcome when reading the task fails after a lost connection', async () => {
+    const { writes } = await setupLostWrite({ applies: true })
+    vi.spyOn(SmartFlowsEngine.prototype, 'getTaskStatus').mockRejectedValue(new Error('unreadable'))
+    const h = createWorkflowHarness()
+
+    expect(await h.run('workflow', 'lost-task', 'plan-deep', '--yes')).toBe(1)
+
+    expect(h.warn).toEqual([unknownOutcome])
+    expect(writes()).toHaveLength(1)
+  })
+
+  it('applies the change locally when the write is refused after a successful probe', async () => {
+    const { taskDir, writes } = await setupLostWrite({
+      applies: false,
+      stopListeningAfterPreview: true
+    })
+    const h = createWorkflowHarness()
+
+    expect(await h.run('workflow', 'lost-task', 'plan-deep', '--yes')).toBe(0)
+
+    expect(writes()).toHaveLength(0)
+    expect(loadManifest(taskDir).workflow).toBe('plan-deep')
+    expect(h.out).toContain("Updated workflow for 'lost-task' to plan-deep (named) [NEW].")
+  })
+
+  it('treats a 2xx body without a state as unknown, and ok: false as a refusal', async () => {
+    let reply: unknown = { ok: true }
+    const { port } = await startFakeWorkflowServer(() => ({ json: reply }))
+    const config = resolveEffectiveConfig({ version: 1, server: { host: '127.0.0.1', port } })
+    const send = () =>
+      delegateSetWorkflowToServer({ config, repoRoot, slug: 's', workflow: null, token: 't' })
+
+    await expect(send()).rejects.toThrow(ServerOutcomeUnknownError)
+    reply = { ok: false, error: 'refused by server' }
+    const refused = await send().catch((err) => err)
+    expect(refused).not.toBeInstanceOf(ServerOutcomeUnknownError)
+    expect(refused.message).toBe('refused by server')
+  })
+
+  it('the review preview counts the task workflow first agent, not the project one', async () => {
+    saveProjectConfig(repoRoot, {
+      version: 1,
+      preset: 'plan-standard',
+      planning: { proposals: { agents: ['claude-opus', 'agy-gemini'] } },
+      workflows: {
+        'other-reviewer': {
+          extends: 'plan-standard',
+          planning: { proposals: { agents: ['agy-gemini', 'claude-opus'] } }
+        }
+      }
+    })
+    stubAllProvidersWithFake()
+    await execCli('new', 'review-wf', '--workflow', 'other-reviewer', '--brief', '# Brief\nTest')
+    await execCli('--direct', 'propose', 'review-wf', '--yes')
+
+    const res = await execCli('--direct', 'review', 'review-wf', '--target', 'P01', '--yes')
+
+    // Only the preview line: the review itself picks its reviewer separately.
+    expect(res.stderr).toContain('Batch preview (review): 1 planned CLI run(s) [agy-gemini×1]')
+  })
+
+  it('the implement preview shows the task workflow builder while the project has implementation off', async () => {
+    saveProjectConfig(repoRoot, {
+      version: 1,
+      preset: 'plan-standard',
+      workflows: {
+        build: {
+          extends: 'quick-build',
+          implementation: { builder: { agent: 'agy-gemini' } }
+        }
+      }
+    })
+    stubAllProvidersWithFake()
+    await execCli('new', 'impl-wf', '--workflow', 'build')
+    expect(new SmartFlowsEngine({ repoRoot }).getProjectConfig().implementation.enabled).toBe(false)
+    const taskDir = path.join(repoRoot, 'tasks', 'impl-wf')
+    writeSplitTask(taskDir, [node('T01', 0)])
+    saveManifestUnsafe(taskDir, { ...loadManifest(taskDir), slug: 'impl-wf', workflow: 'build' })
+    // A source checkout has no sandbox bundle. The selection comes after the preview is computed.
+    vi.spyOn(SmartFlowsEngine.prototype, 'getSandboxRegistry').mockReturnValue({
+      select: async () => ({ ok: true, driverId: 'local', unsandboxed: true })
+    } as unknown as ReturnType<SmartFlowsEngine['getSandboxRegistry']>)
+    const h = createWorkflowHarness()
+    registerImplementCommands(h.program, h.ctx)
+
+    // Nobody answers the local-build consent, so this stops after the preview.
+    await h.run('--direct', 'implement', 'impl-wf')
+
+    expect(h.warn.join('\n')).toMatch(/Builders:\n +T01 \(wave 0\): agy-gemini/)
+  })
+
+  it.each([
+    ['split', []],
+    ['approve', []],
+    ['check', []],
+    ['ack-protected-paths', ['--subtask', 'T01']],
+    ['ack-baseline', []]
+  ])('%s refuses a task whose workflow is missing', async (name, extra) => {
+    saveProjectConfig(repoRoot, {
+      version: 1,
+      preset: 'plan-standard',
+      workflows: { ephemeral: { extends: 'plan-deep' } }
+    })
+    await execCli('new', 'gone-wf', '--workflow', 'ephemeral')
+    saveProjectConfig(repoRoot, { version: 1, preset: 'plan-standard' })
+
+    await expect(execCli('--direct', name, 'gone-wf', ...extra)).rejects.toThrow(
+      /Unknown workflow 'ephemeral'/
+    )
   })
 })

@@ -87,6 +87,18 @@ SmartFlows can watch a GitHub repository for allowlisted issue triggers, run bli
 
 **Unusable workflow.** If the chosen workflow is unknown or unavailable, SmartFlows raises a local alert and creates no worktree, branch or task. The issue stays queued and is tried again, so a corrected `smartflows.json` takes effect without labeling again. Later issues are processed normally. The same happens if the label events cannot be read completely. An unknown name in `github.workflow` or `workflowLabels` is refused on save. If it is edited into the file by hand, GitHub automation is off until it is corrected, and local work continues.
 
+A workflow that is removed or becomes unavailable while the worktree is being created is handled the same way: the issue is queued again with the alert, the worktree is reused on the next attempt, and the pass goes on with the next issue.
+
+**Existing tasks.** If the issue's worktree already holds its task, intake skips the workflow selection and checks and clears the workflow alert. A missing workflow is then reported on the task itself, where you can [change it](./quickstart.md#choosing-and-changing-the-workflow-of-a-task). A task that already has proposals gets no second planning batch. Closing an issue's record, removing the task or finishing it also clears the alert.
+
+---
+
+## When Queued Issues Are Processed
+
+The poller, `smartflows trigger` and the end of an agent run start an intake pass. Saving in Settings starts one too, also on a standby host that does not poll (see `pollerHosts`), so a queued issue starts after you correct the configuration there. Editing `smartflows.json` by hand starts nothing.
+
+If a pass fails, for example on a GitHub server error, `smartflows serve` keeps running and raises the warning `github-intake-error-<projectId>`. The next successful pass clears it.
+
 ---
 
 ## Lifecycle: Worktree → Draft PR → Human Gates

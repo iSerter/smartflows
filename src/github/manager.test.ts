@@ -7,6 +7,7 @@ import { saveProjectConfig } from '../engine/configLoader'
 import type { MilestoneEvent } from '../engine/implementation/contracts'
 import { node, setupEngine } from '../engine/implementation/testing/fixtures'
 import { installLandingFixture, put, repo, sh, SLUG, tmp } from '../engine/implementation/testing/landingFixture'
+import { readIndex } from '../engine/taskWorktrees'
 import { computeRepoId } from '../engine/utils'
 import { SmartFlowsEngine } from '../engine/workflows'
 import { FakeGhTransport } from './ghTransport'
@@ -421,6 +422,76 @@ describe('GithubPollerManager', () => {
     expect(
       mgr.getAutomationAlerts(projectId).some((a) => a.id === `github-workflow-${projectId}-90`)
     ).toBe(false)
+    await mgr.stopAll()
+  })
+
+  const standbyConfig = (extra: Record<string, unknown> = {}) =>
+    fs.writeFileSync(
+      path.join(primary, 'smartflows.json'),
+      JSON.stringify({
+        version: 1,
+        ...extra,
+        github: {
+          enabled: true,
+          repo: 'acme/app',
+          allowedActors: ['alice'],
+          pollerHosts: ['other-box'],
+          workflow: 'later'
+        }
+      }),
+      'utf-8'
+    )
+
+  it('starts a queued issue on a standby host once the fixed config is reconciled, and clears the alert on removeTask', async () => {
+    const projectId = computeRepoId(primary)
+    const fake = new FakeGhTransport({ login: 'alice', defaultBranch: 'main' })
+    const engine = new SmartFlowsEngine({ repoRoot: primary, homeDir, registry: makeRegistry() })
+    const workflows = { later: { extends: 'plan-standard' } }
+    standbyConfig({ workflows: { later: { extends: 'plan-standard', planning: { proposals: { agents: ['missing-agent'], blind: true } } } } })
+    const mgr = new GithubPollerManager({
+      homeDir,
+      getEngineForProject: () => ({ projectId, engine }),
+      listProjects: () => [{ id: projectId, path: primary }],
+      transportFactory: () => fake,
+      hostname: 'my-laptop',
+      workbenchDefaultBaseUrl: () => 'http://127.0.0.1:4317'
+    })
+    await mgr.reconcileProject(projectId)
+    fake.addIssue('acme/app', { number: 5, title: 'Queued', author: 'alice' })
+    const comment = fake.addComment('acme/app', { id: 60, issueNumber: 5, actor: 'alice', body: '/smartflows plan' })
+    await mgr.submitTrigger(projectId, { issueNumber: 5, commentId: comment.id })
+    await mgr.waitForProjectIdle(projectId)
+    const record = () => mgr.getProjectStoreForTest(projectId)!.read().issues['5']!
+    const alertId = `github-workflow-${projectId}-5`
+    const hasAlert = () => mgr.getAutomationAlerts(projectId).some((a) => a.id === alertId)
+    expect(record().stage).toBe('queued')
+    expect(hasAlert()).toBe(true)
+
+    // A change on disk alone starts nothing.
+    standbyConfig({ workflows })
+    const calls = fake.calls.length
+    await new Promise((r) => setTimeout(r, 50))
+    await mgr.waitForProjectIdle(projectId)
+    expect(fake.calls).toHaveLength(calls)
+    expect(record().stage).toBe('queued')
+
+    await mgr.reconcileProject(projectId)
+    await mgr.waitForProjectIdle(projectId)
+    expect(mgr.getStatus(projectId).state).toBe('standby')
+    expect(record().stage).toBe('running')
+    expect(hasAlert()).toBe(false)
+
+    // A leftover alert goes away with the task.
+    ;(mgr as unknown as { setAlert(p: string, a: unknown): void }).setAlert(projectId, {
+      id: alertId, severity: 'warning', source: 'automation', title: 't', detail: 'd'
+    })
+    const parentRepoId = computeRepoId(primary)
+    const { worktreeDir } = readIndex({ homeDir, parentRepoId }).entries[0]!
+    sh(['add', '-A'], worktreeDir)
+    sh(['-c', 'user.name=T', '-c', 'user.email=t@x', 'commit', '-qm', 'task'], worktreeDir)
+    expect(await mgr.removeTask(projectId, record().slug!)).toMatchObject({ ok: true })
+    expect(record().stage).toBe('closed')
+    expect(hasAlert()).toBe(false)
     await mgr.stopAll()
   })
 })

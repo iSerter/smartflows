@@ -382,6 +382,8 @@ export interface WorkflowCatalogEntryWire {
   available: boolean
   unavailableReason?: string
   summary?: WorkflowSummaryWire
+  /** Set only on the entry named like the project's default when its full config differs from following the project. */
+  differsFromProject?: boolean
 }
 
 export interface WorkflowIssueWire {

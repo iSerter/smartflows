@@ -50,7 +50,7 @@ import {
   type EditableDocKind
 } from '../../model/editorSession'
 import type { BoardAction } from '../../model/implementationModel'
-import type { NextActionKind } from '../../model/taskPresentation'
+import { hasLiveMasterRun, type NextActionKind } from '../../model/taskPresentation'
 import {
   Button,
   MenuContent,
@@ -878,7 +878,11 @@ export function TaskWorkspace({
                   </MenuItem>
                 )}
                 {detail.state.conflict && (
-                  <MenuItem onSelect={() => setActiveSheet('conflict')} destructive>
+                  <MenuItem
+                    onSelect={() => setActiveSheet('conflict')}
+                    disabled={hasLiveMasterRun(detail.state)}
+                    destructive
+                  >
                     <span>Resolve edit conflict…</span>
                   </MenuItem>
                 )}

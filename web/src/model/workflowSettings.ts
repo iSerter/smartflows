@@ -90,8 +90,8 @@ export function getWorkflowDefinition(
 }
 
 /**
- * The entry that the Workflows tab shows: the user's pick while it exists, otherwise the
- * first project workflow, otherwise the default.
+ * The entry that the Workflows tab shows: the user's pick, the first project workflow, the
+ * default, `raw.preset` or the first preset, whichever is the first that exists.
  */
 export function resolveSelectedWorkflow(
   selected: string | null,
@@ -99,10 +99,10 @@ export function resolveSelectedWorkflow(
   presets?: Record<string, unknown> | readonly string[]
 ): string {
   const projectNames = getProjectWorkflowNames(raw)
-  if (selected !== null && (projectNames.includes(selected) || isBuiltinPreset(selected, presets))) {
-    return selected
-  }
-  return projectNames[0] ?? defaultWorkflowName(raw)
+  const exists = (name: unknown): name is string =>
+    typeof name === 'string' && (projectNames.includes(name) || isBuiltinPreset(name, presets))
+  const candidates = [selected, projectNames[0], raw.defaultWorkflow, raw.preset]
+  return candidates.find(exists) ?? getPresetNames(presets)[0]!
 }
 
 /**

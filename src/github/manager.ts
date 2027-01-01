@@ -223,14 +223,12 @@ export class GithubPollerManager {
 
     // Reuse existing runtime if repo coordinates still match; otherwise rebuild
     let rt = this.runtimes.get(projectId)
-    let newlyCreated = false
     if (rt && rt.coords.fullName.toLowerCase() !== repoKey) {
       await this.teardownProject(projectId)
       rt = undefined
     }
 
     if (!rt) {
-      newlyCreated = true
       const transport = this.transportFactory()
       const store = new GithubStateStore({
         homeDir: this.opts.homeDir,
@@ -362,10 +360,9 @@ export class GithubPollerManager {
       }
     }
 
-    // Resume any previously queued/in-progress records after boot or enable
-    if (newlyCreated) {
-      rt.worker.kick()
-    }
+    // Resume queued and in-progress records: after boot, enable or a change of the
+    // settings. A standby host does not poll, so nothing else would start them.
+    rt.worker.kick()
   }
 
   async reconcileAll(): Promise<void> {
@@ -614,13 +611,18 @@ export class GithubPollerManager {
     this.clearAlert(projectId, `github-worktree-dirty-${projectId}-${slug}`)
     const rt = this.runtimes.get(projectId)
     if (rt) {
+      const closed: string[] = []
       await rt.store.update((s) => {
         for (const [issueKey, rec] of Object.entries(s.issues)) {
           if (rec.slug === slug) {
             setIssueStage(s, issueKey, 'closed')
+            closed.push(issueKey)
           }
         }
       })
+      for (const issueKey of closed) {
+        this.clearAlert(projectId, `github-workflow-${projectId}-${issueKey}`)
+      }
     }
     return res
   }

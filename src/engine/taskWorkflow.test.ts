@@ -13,6 +13,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CommandConflictError,
+  commitMasterPlanWithCas,
   REQUIRED_PLAN_HEADINGS,
   SmartFlowsEngine,
   UnknownWorkflowError,
@@ -26,7 +27,7 @@ import {
   type SmartFlowsLiveEvent
 } from '../index'
 import { SLUG as IMPL_SLUG, installLandingFixture, repo as implRepo } from './implementation/testing/landingFixture'
-import { setupEngine } from './implementation/testing/fixtures'
+import { node, setupEngine } from './implementation/testing/fixtures'
 
 vi.setConfig({ testTimeout: 120_000 })
 
@@ -128,7 +129,7 @@ function createFakeRegistry(params: {
       }
     },
     {
-      match: { promptIncludes: 'decompose the approved Master Plan' },
+      match: { promptIncludes: 'Decompose the APPROVED Master Plan' },
       output: {
         subtasks: [
           {
@@ -142,7 +143,9 @@ function createFakeRegistry(params: {
             verifyCommands: ['pnpm test'],
             specMarkdown: '# T01\nDo the work.'
           }
-        ]
+        ],
+        sizeJustification: 'One change.',
+        manualWork: []
       }
     }
   ]
@@ -587,7 +590,7 @@ describe('Engine task workflows, leases, races and missing-workflow state', () =
         engine.runApprove({ slug: 'race-approve-split', split: true })
       ).rejects.toBeInstanceOf(CommandConflictError)
       // Decomposer never started
-      expect(calls.filter((c) => c.prompt.includes('decompose'))).toHaveLength(0)
+      expect(calls.filter((c) => c.prompt.includes('Decompose the APPROVED'))).toHaveLength(0)
       expect(loadLiveRuns(taskDir)).toEqual([])
     }
   })
@@ -796,10 +799,165 @@ describe('Missing workflow during and after an implementation build', () => {
     expect(afterDelete.state.canImplement).toBe(false)
     expect(afterDelete.state.nextRunStep.action).toBe('pause')
 
+    // The implementation detail applies the same gate as the task status (#10)
+    expect((await t.engine.getImplementation(IMPL_SLUG)).state?.readyToMerge).toBe(false)
+
     // Details, diff, and openArtifactGates still work after completion with missing workflow
     expect((await t.engine.getImplementation(IMPL_SLUG)).state?.landedSubtaskIds).toHaveLength(4)
     expect((await t.engine.getImplementationDiff(IMPL_SLUG, 'T04')).diff).toContain('src/T04.ts')
     const gatesAfter = await t.engine.openArtifactGates(IMPL_SLUG)
     expect(gatesAfter.ok).toBe(true)
+  })
+})
+
+describe('Broken config at the end of a run', () => {
+  let tmpRoot: string
+  let repoDir: string
+  let configPath: string
+
+  beforeEach(() => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'smartflows-broken-'))
+    repoDir = path.join(tmpRoot, 'repo')
+    fs.mkdirSync(repoDir, { recursive: true })
+    vi.stubEnv('SMARTFLOWS_HOME', path.join(tmpRoot, 'home'))
+    initGitRepo(repoDir)
+    saveProjectConfig(repoDir, { version: 1, preset: 'plan-standard' })
+    configPath = path.join(repoDir, 'smartflows.json')
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  })
+
+  /** Breaks the file at the `nth` agent run whose prompt contains `marker`, once armed. */
+  async function setup(params: { questions?: boolean } = {}) {
+    let armed: { marker: string; nth: number } | undefined
+    const { registry } = createFakeRegistry({
+      clarifyQuestions: params.questions
+        ? [
+            {
+              id: 'Q1',
+              question: 'Which store?',
+              whyCodeCannotAnswer: 'Product choice',
+              options: ['A', 'B'],
+              defaultOption: 'A'
+            }
+          ]
+        : [],
+      onRun: (_provider, req) => {
+        if (armed && req.prompt.includes(armed.marker) && --armed.nth === 0) {
+          fs.writeFileSync(configPath, '{ "version": 1, ')
+        }
+      }
+    })
+    const engine = new SmartFlowsEngine({ repoRoot: repoDir, registry })
+    await engine.createTask({ slug: 'broken', briefContent: '# B\n' })
+    const breakAt = (marker: string, nth = 1) => (armed = { marker, nth })
+    const isBroken = () => fs.readFileSync(configPath, 'utf-8') === '{ "version": 1, '
+    return { engine, breakAt, isBroken }
+  }
+
+  it('returns the results of a planning batch that paused at Clarify', async () => {
+    const t = await setup({ questions: true })
+    t.breakAt('Determine ONLY whether')
+    const result = await t.engine.runPlanBatch({ slug: 'broken' })
+    expect(t.isBroken()).toBe(true)
+    expect(result.pausedAtClarify).toBe(true)
+    expect(result.state.badge).toBe('NEEDS_CLARIFICATION')
+  })
+
+  it('returns the results of a finished planning batch, master run and split', async () => {
+    const t = await setup()
+    const valid = fs.readFileSync(configPath, 'utf-8')
+
+    t.breakAt('conducting Cross-Review', 2)
+    const batch = await t.engine.runPlanBatch({ slug: 'broken' })
+    expect(t.isBroken()).toBe(true)
+    expect(batch.reviewsCreated).toHaveLength(2)
+    expect(batch.state.badge).toBe('WORKBENCH_READY')
+
+    fs.writeFileSync(configPath, valid)
+    t.breakAt('Master Plan Review')
+    const master = await t.engine.runMaster({ slug: 'broken' })
+    expect(t.isBroken()).toBe(true)
+    expect(master).toMatchObject({ status: 'verified', revision: 1 })
+
+    fs.writeFileSync(configPath, valid)
+    await t.engine.runApprove({ slug: 'broken' })
+    t.breakAt('Decompose the APPROVED Master Plan')
+    const split = await t.engine.runSplit({ slug: 'broken' })
+    expect(t.isBroken()).toBe(true)
+    expect(split.state.badge).toBe('SPLIT_COMPLETE')
+  })
+
+  it('still throws another error', async () => {
+    const t = await setup()
+    vi.spyOn(t.engine, 'getTaskStatus').mockRejectedValue(new Error('disk gone'))
+    await expect(t.engine.runPlanBatch({ slug: 'broken' })).rejects.toThrow('disk gone')
+  })
+})
+
+describe('Broken config at the end of a build', () => {
+  installLandingFixture()
+
+  it('reports a finished build with its note as finished', async () => {
+    const configPath = path.join(implRepo, 'smartflows.json')
+    const t = await setupEngine({
+      subtasks: [node('T01', 0)],
+      build: ({ write }) => {
+        write('src/T01.ts', 'x\n')
+        fs.writeFileSync(configPath, '{')
+      }
+    })
+    const result = await t.engine.runImplement({ slug: IMPL_SLUG, note: 'Keep it small.' })
+    expect(fs.readFileSync(configPath, 'utf-8')).toBe('{')
+    expect(result.outcome).toBe('ready-to-merge')
+    expect(result.state.badge).toBe('READY_TO_MERGE')
+    expect(fs.readFileSync(path.join(t.taskDir, '00-notes.md'), 'utf-8')).toContain('Keep it small.')
+  })
+})
+
+describe('Workflow deleted during a conflict merge', () => {
+  installLandingFixture()
+
+  it('fails and keeps the conflict on disk', async () => {
+    const save = (withWorkflow: boolean) =>
+      saveProjectConfig(implRepo, {
+        version: 1,
+        ...(withWorkflow ? { workflows: { temp: { extends: 'plan-standard' } } } : {})
+      })
+    const t = await setupEngine({ subtasks: [node('T01', 0)] })
+    save(true)
+    const manifest = loadManifest(t.taskDir)
+    manifest.workflow = 'temp'
+    saveManifestUnsafe(t.taskDir, manifest)
+    await commitMasterPlanWithCas({
+      taskDir: t.taskDir,
+      expectedTargetSha256: 'stale',
+      briefSha256: 'b',
+      newMasterMarkdown: '# Candidate\n',
+      ledger: { version: 1, updatedAt: 'now', targetMasterSha256: 'x', entries: [] },
+      decisions: {
+        version: 1,
+        updatedAt: 'now',
+        targetMasterSha256: 'x',
+        executiveSummary: 'Candidate',
+        decisions: []
+      },
+      agentId: 'claude-opus'
+    })
+    const before = loadManifest(t.taskDir).conflict
+
+    const addNote = t.engine.addHumanNote.bind(t.engine)
+    vi.spyOn(t.engine, 'addHumanNote').mockImplementationOnce(async (params) => {
+      const note = await addNote(params)
+      save(false)
+      return note
+    })
+    await expect(
+      t.engine.resolveConflict({ slug: IMPL_SLUG, strategy: 'merge' })
+    ).rejects.toBeInstanceOf(UnknownWorkflowError)
+    expect(loadManifest(t.taskDir).conflict).toEqual(before)
   })
 })

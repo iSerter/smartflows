@@ -2,7 +2,11 @@ import { PRESET_NAMES, type EffectiveSmartFlowsConfig } from '../schemas/config'
 import { validateGithubSafety, type GithubSafetyIssue } from '../schemas/githubSafety'
 import { alertSeverityRank, type DoctorAlert } from '../schemas/wireTypes'
 import type { GhAuthStatus } from '../github/types'
-import type { SandboxReadinessSection } from './configLoader'
+import type {
+  BuilderLoginDoctorEntry,
+  BuildingConfig,
+  SandboxReadinessSection
+} from './configLoader'
 import type { CodexAuthPermsResult, HeadlessProbeResult } from './headless'
 
 export type BindHostClass = 'loopback' | 'tailscale' | 'wildcard' | 'exposed'
@@ -120,6 +124,68 @@ export function requiredAgentIds(config: EffectiveSmartFlowsConfig): Set<string>
   ])
 }
 
+/** The login that the config binds the agent to. Undefined for agents it does not define. */
+function loginForAgent(
+  agentId: string,
+  config: EffectiveSmartFlowsConfig,
+  logins: BuilderLoginDoctorEntry[]
+): BuilderLoginDoctorEntry | undefined {
+  // Fallback chains are not validated, so they may name agents that do not exist.
+  if (!Object.hasOwn(config.agents, agentId)) return undefined
+  const { provider, model } = config.agents[agentId]!
+  return logins.find(
+    (l) =>
+      l.agentIds.includes(agentId) &&
+      l.provider === provider &&
+      (provider !== 'opencode' || l.model === model)
+  )
+}
+
+/** One alert per builder and login. The worst severity of all building configs wins. */
+function collectBuilderLoginAlerts(
+  configs: EffectiveSmartFlowsConfig[],
+  logins: BuilderLoginDoctorEntry[]
+): DoctorAlert[] {
+  /** Every provider, and OpenCode model, that each builder is bound to. */
+  const bindings = new Map<string, Set<string>>()
+  const failing = new Map<
+    string,
+    { agentId: string; login: BuilderLoginDoctorEntry; fallback: string | undefined }
+  >()
+  for (const config of configs) {
+    for (const agentId of configuredBuilderIds(config)) {
+      if (!Object.hasOwn(config.agents, agentId)) continue
+      const { provider, model } = config.agents[agentId]!
+      const binding = provider === 'opencode' ? `${provider}-${model}` : provider
+      bindings.set(agentId, (bindings.get(agentId) ?? new Set()).add(binding))
+
+      const login = loginForAgent(agentId, config, logins)
+      if (!login || login.available) continue
+      const chain = Object.hasOwn(config.fallbacks, agentId)
+        ? config.fallbacks[agentId]!
+        : Object.keys(config.agents)
+      const fallback = chain.find((id) => loginForAgent(id, config, logins)?.available)
+      const key = JSON.stringify([agentId, binding])
+      const known = failing.get(key)
+      if (!known || (known.fallback && !fallback)) failing.set(key, { agentId, login, fallback })
+    }
+  }
+
+  return [...failing.values()].map(({ agentId, login, fallback }): DoctorAlert => {
+    const { provider, model } = login
+    const suffix =
+      bindings.get(agentId)!.size > 1 ? `-${provider}${model ? `-${model}` : ''}` : ''
+    return {
+      id: `sandbox-builder-login-${agentId}${suffix}`,
+      severity: fallback ? 'warning' : 'critical',
+      source: 'agent',
+      title: `Builder '${agentId}' (${provider}${model ? `, ${model}` : ''}) has no login for the sandbox`,
+      detail: `${login.detail ?? 'The login is unavailable.'}${fallback ? ` Builds fall back to '${fallback}'.` : ''}`,
+      ...(login.remediation ? { remediation: login.remediation } : {})
+    }
+  })
+}
+
 function collectSandboxAlerts(
   configs: EffectiveSmartFlowsConfig[],
   sandbox: SandboxReadinessSection
@@ -158,28 +224,9 @@ function collectSandboxAlerts(
     })
   }
 
-  const loginOf = (agentId: string) => sandbox.logins.find((l) => l.agentIds.includes(agentId))
-  const seenBuilderIds = new Set<string>()
-  for (const config of configs) {
-    for (const agentId of configuredBuilderIds(config)) {
-      if (seenBuilderIds.has(agentId)) continue
-      seenBuilderIds.add(agentId)
-      const login = loginOf(agentId)
-      if (!login || login.available) continue
-      const fallback = (config.fallbacks[agentId] ?? Object.keys(config.agents)).find(
-        (id) => loginOf(id)?.available
-      )
-      alerts.push({
-        id: `sandbox-builder-login-${agentId}`,
-        severity: fallback ? 'warning' : 'critical',
-        source: 'agent',
-        title: `Builder '${agentId}' (${login.provider}) has no login for the sandbox`,
-        detail: `${login.detail ?? 'The login is unavailable.'}${fallback ? ` Builds fall back to '${fallback}'.` : ''}`,
-        ...(login.remediation ? { remediation: login.remediation } : {})
-      })
-    }
-  }
+  alerts.push(...collectBuilderLoginAlerts(configs, sandbox.logins))
 
+  const remediation = 'Sign in to CLIs of two different families, such as Claude Code and Codex.'
   if (sandbox.agentProblem) {
     alerts.push({
       id: 'local-build-agents',
@@ -187,7 +234,17 @@ function collectSandboxAlerts(
       source: 'agent',
       title: 'No agent can build or review on this machine',
       detail: sandbox.agentProblem,
-      remediation: 'Sign in to CLIs of two different families, such as Claude Code and Codex.'
+      remediation
+    })
+  }
+  for (const { workflow, detail } of sandbox.workflowAgentProblems ?? []) {
+    alerts.push({
+      id: `local-build-agents-${workflow}`,
+      severity: 'warning',
+      source: 'agent',
+      title: `No agent can build or review for workflow '${workflow}' on this machine`,
+      detail,
+      remediation
     })
   }
   return alerts
@@ -214,7 +271,7 @@ export function collectAuthAlerts(params: {
   /** Ignored unless implementation is enabled in the default or a named workflow. */
   sandbox?: SandboxReadinessSection
   /** Configs (default or named workflows) that enable implementation. Defaults to `[config]` when `config.implementation.enabled`. */
-  buildingConfigs?: EffectiveSmartFlowsConfig[]
+  buildingConfigs?: BuildingConfig[]
   /** Named workflows that are broken or have unavailable agents. */
   workflowWarnings?: WorkflowAlertInput[]
   /** Deprecated names found in smartflows.json. */
@@ -425,9 +482,10 @@ export function collectAuthAlerts(params: {
 
   // 5. Implementation sandbox rules
   const effectiveBuildingConfigs =
-    params.buildingConfigs ?? (config.implementation.enabled ? [config] : [])
+    params.buildingConfigs ?? (config.implementation.enabled ? [{ workflow: null, config }] : [])
   if (effectiveBuildingConfigs.length > 0 && params.sandbox) {
-    alerts.push(...collectSandboxAlerts(effectiveBuildingConfigs, params.sandbox))
+    const configs = effectiveBuildingConfigs.map((b) => b.config)
+    alerts.push(...collectSandboxAlerts(configs, params.sandbox))
   }
 
   return alerts.sort((a, b) => {

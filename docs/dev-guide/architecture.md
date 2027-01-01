@@ -235,6 +235,12 @@ sequenceDiagram
 
 3. **Optimistic Compare-and-Swap (CAS) for IDE Edits:**
    - `runMaster` records `expectedTargetSha256` of `02-master-plan.md` before starting. Inside `task.lock` at commit time, if `02-master-plan.md` changed on disk while the agent ran, SmartFlows **never overwrites the human's file**—it writes `.smartflows/staging/02-master-plan.candidate-vN.md` (+ candidate JSONs) and sets `manifest.conflict`, surfacing 3-way resolution (*Keep Human*, *Accept Candidate*, *Synthesize Merge*).
+4. **Resolving a Conflict:**
+   - `manifest.conflict` stays until the commit that resolves it. If a merge or an accept fails before that, all three choices remain. A failed merge also leaves its scoped note.
+   - A choice applies only to the conflict it was made for, identified by `detectedAt` and `candidatePath` and checked again under `task.lock`. A merge checks it when its run is registered, so a conflict resolved meanwhile means that no agent starts.
+   - While a `master` run is live, *Keep Human* and *Accept Candidate* are refused (HTTP `409`), and the conflict matrix refuses a second merge. A choice for a conflict that is gone or was replaced is refused with `409` too.
+   - *Accept Candidate* expects the plan as it was when the conflict was detected. After a later edit nothing is overwritten: the candidate is staged again under a new conflict and the call fails with `409`. Accepting again commits it. A merge likewise stages a new candidate if the plan is edited while it runs.
+5. **State After a Run with a Broken Config:** if `smartflows.json` can no longer be loaded when a command has finished its work, the returned state is evaluated with the configuration the run used, so finished work is not reported as failed. Any other error is still thrown. Nothing is started with that configuration.
 
 ### 4.5 Workflows: Layering, Accessors and Change
 

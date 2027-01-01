@@ -8,6 +8,12 @@ import {
   flattenWorkflow,
   type WorkflowChoice
 } from '../../../src/schemas/workflowLayers'
+// `workflowSettings.ts` imports only types from this file, so there is no runtime cycle.
+import {
+  getWorkflowDefinition,
+  getWorkflowSlotSource,
+  type WorkflowSlotKey
+} from './workflowSettings'
 
 export interface RawGithubConfigObject {
   enabled?: boolean
@@ -366,9 +372,16 @@ export function computePreviewEffective(
   presets: Record<string, any>,
   choice: WorkflowChoice = null
 ): any {
-  const flat = flattenWorkflow(raw, choice, presets) as RawConfigObject
-  const presetName = flat.preset ?? 'plan-standard'
-  const preset = structuredClone(presets[presetName] ?? presets['plan-standard'] ?? {})
+  // The raw JSON tab accepts any JSON, and names are used as object keys below.
+  const named = { ...raw }
+  if (typeof named.defaultWorkflow !== 'string') delete named.defaultWorkflow
+  if (typeof named.preset !== 'string') delete named.preset
+  const flat = flattenWorkflow(named, choice, presets) as RawConfigObject
+  const presetName =
+    typeof flat.preset === 'string' && Object.hasOwn(presets, flat.preset)
+      ? flat.preset
+      : 'plan-standard'
+  const preset = structuredClone(presets[presetName] ?? {})
 
   const agents = flat.agents
     ? Object.fromEntries(
@@ -454,7 +467,7 @@ export function computeProjectPreviewEffective(
   raw: RawConfigObject,
   presets: Record<string, any>
 ): any {
-  if (!raw.defaultWorkflow) {
+  if (typeof raw.defaultWorkflow !== 'string' || !raw.defaultWorkflow) {
     return computePreviewEffective(raw, presets, null)
   }
   const wf =
@@ -656,10 +669,50 @@ function collectAgentReferences(agentId: string, config: any, prefix: string): s
   return refs
 }
 
+const REFERENCE_SLOTS: readonly WorkflowSlotKey[] = [
+  'fallbacks',
+  'planning.clarify',
+  'planning.proposals',
+  'planning.synthesis',
+  'planning.masterReviewPasses',
+  'implementation.builder',
+  'implementation.codeReviewPasses',
+  'implementation.integrationReviewPasses'
+]
+
+function isSetOnProject(raw: RawConfigObject, slot: WorkflowSlotKey): boolean {
+  const [group, key] = slot.split('.') as [string, string | undefined]
+  const value: any = raw[group]
+  return (key === undefined ? value : value?.[key]) !== undefined
+}
+
+/**
+ * Rewrites a path of the effective config to the place in the file where its slot is set.
+ * `following` is the project's own check, which applies the project's process slots too.
+ */
+function placeReference(
+  ref: string,
+  raw: RawConfigObject,
+  workflowName: string,
+  following: boolean
+): string {
+  const slot = REFERENCE_SLOTS.find(
+    (key) => ref === key || ref.startsWith(`${key}.`) || ref.startsWith(`${key}[`)
+  )
+  if (!slot) return ref
+  const source = getWorkflowSlotSource(raw, workflowName, slot)
+  const onProject =
+    source === 'project' || (following && source !== 'workflow' && isSetOnProject(raw, slot))
+  return onProject ? ref : `workflows.${workflowName}.${ref}`
+}
+
 /**
  * Mirrors server `validateAgentReferences` plus fallback references so the UI can block
- * agent removal and tell the user every slot referencing that agent, including project workflows
- * that inherit the project's agents.
+ * agent removal and tell the user every place referencing that agent.
+ *
+ * With `raw` and `presets` (project scope), it checks the same configs as the server and
+ * ignores `effectiveConfig`, whose preview leaves out the default workflow. Without them
+ * (workflow scope), it checks `effectiveConfig`.
  */
 export function findAgentReferences(
   agentId: string,
@@ -667,20 +720,61 @@ export function findAgentReferences(
   raw?: RawConfigObject,
   presets?: Record<string, any>
 ): string[] {
-  const refs = collectAgentReferences(agentId, effectiveConfig, '')
-  const workflows = raw?.workflows
+  if (!raw || !presets) return collectAgentReferences(agentId, effectiveConfig, '')
+
+  const defaultName =
+    typeof raw.defaultWorkflow === 'string'
+      ? raw.defaultWorkflow
+      : typeof raw.preset === 'string'
+        ? raw.preset
+        : 'plan-standard'
+  const defaultDef = getWorkflowDefinition(raw, defaultName)
+
+  const refs =
+    defaultDef?.agents !== undefined
+      ? // The default workflow brings its own agents, so only the project's chains remain.
+        collectAgentReferences(agentId, { fallbacks: raw.fallbacks }, '')
+      : collectAgentReferences(agentId, computePreviewEffective(raw, presets, null), '').map(
+          (ref) => (defaultDef ? placeReference(ref, raw, defaultName, true) : ref)
+        )
+
+  const workflows = raw.workflows
   if (workflows && typeof workflows === 'object' && !Array.isArray(workflows)) {
-    for (const wfName of Object.keys(workflows)) {
-      if (!Object.hasOwn(workflows, wfName)) continue
-      const wf = workflows[wfName]
-      if (!wf || typeof wf !== 'object' || Array.isArray(wf)) continue
+    for (const name of Object.keys(workflows)) {
+      const wf = getWorkflowDefinition(raw, name)
       // A workflow that defines its own agents does not depend on the project's.
-      if (wf.agents !== undefined) continue
-      const wfEffective = presets ? computePreviewEffective(raw, presets, wfName) : wf
-      refs.push(...collectAgentReferences(agentId, wfEffective, `workflows.${wfName}.`))
+      if (!wf || wf.agents !== undefined) continue
+      const effective = computePreviewEffective(raw, presets, name)
+      refs.push(
+        ...collectAgentReferences(agentId, effective, '').map((ref) =>
+          placeReference(ref, raw, name, false)
+        )
+      )
     }
   }
-  return refs
+  return [...new Set(refs)]
+}
+
+export interface AgentOption {
+  id: string
+  defined: boolean
+  label: string
+}
+
+/** The defined agents, then the used IDs that no agent defines, so that those stay visible. */
+export function listAgentOptions(
+  definedIds: readonly string[],
+  usedIds: readonly unknown[]
+): AgentOption[] {
+  const unknown = new Set(
+    usedIds.filter(
+      (id): id is string => typeof id === 'string' && id !== '' && !definedIds.includes(id)
+    )
+  )
+  return [
+    ...definedIds.map((id) => ({ id, defined: true, label: id })),
+    ...[...unknown].map((id) => ({ id, defined: false, label: `${id} (not defined)` }))
+  ]
 }
 
 export function reorderArray<T>(list: T[], fromIdx: number, toIdx: number): T[] {

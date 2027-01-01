@@ -277,6 +277,43 @@ export class CommandConflictError extends Error {
 }
 
 /**
+ * Which `manifest.conflict` a choice was made for. `candidatePath` alone is not enough: a candidate
+ * that is staged again for the same revision reuses the path.
+ */
+export interface ConflictIdentity {
+  detectedAt: string
+  candidatePath: string
+}
+
+/** Refuses a choice made for a conflict that is gone or replaced. Call only under `task.lock`. */
+export function assertSameConflict(manifest: TaskManifest, expected: ConflictIdentity): void {
+  const conflict = manifest.conflict
+  if (!conflict) {
+    throw new CommandConflictError(
+      'This conflict was already resolved. Reload the task before choosing again.'
+    )
+  }
+  if (
+    conflict.detectedAt !== expected.detectedAt ||
+    conflict.candidatePath !== expected.candidatePath
+  ) {
+    throw new CommandConflictError(
+      'A newer conflict replaced the one you chose for. Compare the texts again before choosing.'
+    )
+  }
+}
+
+/** Refuses while a `master` run may still commit. Call only under `task.lock`. */
+export function assertNoLiveMaster(taskDir: string): void {
+  const run = loadLiveRuns(taskDir).find((r) => r.command === 'master')
+  if (run) {
+    throw new CommandConflictError(
+      `Cannot resolve the conflict while a 'master' run (${run.runId}) is in flight. Wait for it or cancel it.`
+    )
+  }
+}
+
+/**
  * Evaluates the §6.2 Command Conflict Matrix against live `inFlight[]` runs.
  */
 export function evaluateCommandConflict(
@@ -387,6 +424,8 @@ export async function registerInFlightCommand(params: {
   outputs?: string[]
   force?: boolean
   expectedWorkflow?: WorkflowChoice
+  /** Records nothing unless this conflict is still the task's conflict. */
+  expectedConflict?: ConflictIdentity
 }): Promise<RegisteredRunLease> {
   await reapStaleInFlightRuns(params.taskDir)
 
@@ -410,6 +449,10 @@ export async function registerInFlightCommand(params: {
           `Task workflow changed before '${params.command}' could start (expected ${label(params.expectedWorkflow)}, found ${label(actualWorkflow)}). Retry the command.`
         )
       }
+    }
+
+    if (params.expectedConflict) {
+      assertSameConflict(loadManifest(params.taskDir), params.expectedConflict)
     }
 
     const runId = params.runId ?? `${params.command}-${Date.now()}-${randomUUID().slice(0, 6)}`
@@ -480,6 +523,11 @@ export interface CasMasterCommitParams {
   agentId: string
   revisionCause?: RevisionCause
   inputNoteIds?: string[]
+  /**
+   * Set when a human accepts the candidate of this conflict. Nothing is written if the conflict
+   * changed or a `master` run is live. The synthesis of that run must not set it.
+   */
+  expectedConflict?: ConflictIdentity
 }
 
 export type CasMasterCommitOutcome =
@@ -502,8 +550,15 @@ export type CasMasterCommitOutcome =
 export async function commitMasterPlanWithCas(
   params: CasMasterCommitParams
 ): Promise<CasMasterCommitOutcome> {
+  // A dead `master` lease must not block. Reaping takes the lock, so it happens before.
+  if (params.expectedConflict) await reapStaleInFlightRuns(params.taskDir)
+
   return withTaskLock(params.taskDir, () => {
     const manifest = loadManifest(params.taskDir)
+    if (params.expectedConflict) {
+      assertSameConflict(manifest, params.expectedConflict)
+      assertNoLiveMaster(params.taskDir)
+    }
     const masterRel = '02-master-plan.md'
     const masterAbs = path.join(params.taskDir, masterRel)
     const diskSha = sha256FileIfExists(masterAbs)

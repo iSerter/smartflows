@@ -121,11 +121,15 @@ import {
   verifyFindingsLedger
 } from './findingsLedgerVerifier'
 import {
+  CommandConflictError,
+  assertNoLiveMaster,
+  assertSameConflict,
   commitMasterPlanWithCas,
   loadManifest,
   loadLiveRuns,
   reapStaleInFlightRuns,
   registerInFlightCommand,
+  type ConflictIdentity,
   saveManifestUnsafe,
   withTaskLock,
   type RegisteredRunLease
@@ -159,7 +163,8 @@ import {
   type CreateScrubbedSnapshotOptions,
   type ScrubbedSnapshotHandle
 } from './snapshots'
-import { evaluatePassProvenance, evaluateTaskState, type EvaluatedTaskState } from './state'
+import { evaluatePassProvenance, evaluateTaskState,
+  gateReadyToMerge, type EvaluatedTaskState } from './state'
 import { WorkflowChangeRefusedError, computeWorkflowChange } from './workflowChange'
 import { validateAndNormalizeTaskGraph } from './taskGraph'
 import { indexPath as getWorktreeIndexPath, readIndex, removeEntry, validateIndex } from './taskWorktrees'
@@ -872,11 +877,30 @@ export class SmartFlowsEngine {
         return { ...inner, origin }
       }
     }
-    const { taskDir, config, workflow, issue } = await this.resolveTaskConfigInternal(cleanSlug)
+    return this.evaluateTask(cleanSlug, await this.resolveTaskConfigInternal(cleanSlug))
+  }
+
+  /** The state of a task that this engine owns, under an already resolved configuration. */
+  private async evaluateTask(
+    slug: string,
+    resolved: {
+      taskDir: string
+      config: EffectiveSmartFlowsConfig
+      workflow: TaskWorkflowWire
+      issue?: WorkflowIssueWire
+    }
+  ): Promise<{
+    manifest: TaskManifest
+    state: EvaluatedTaskState
+    config: EffectiveSmartFlowsConfig
+    workflow: TaskWorkflowWire
+    taskDir: string
+  }> {
+    const { taskDir, config, workflow, issue } = resolved
     await reapStaleInFlightRuns(taskDir)
     const manifest = loadManifest(taskDir)
     const implementation = await readImplementationState(
-      this.implementationEnv(cleanSlug, config),
+      this.implementationEnv(slug, config),
       manifest,
       loadLiveRuns(taskDir)
     )
@@ -892,6 +916,28 @@ export class SmartFlowsEngine {
       state.implementation = this.withActivity(state.implementation, taskDir)
     }
     return { manifest, state, config, workflow, taskDir }
+  }
+
+  /**
+   * The status that follows finished work. A `smartflows.json` that broke during the run must not
+   * turn that work into a failure, so the configuration of the run describes it then.
+   * Never use it to start work.
+   */
+  private async statusAfterRun(
+    slug: string,
+    used: { config: EffectiveSmartFlowsConfig; workflow: TaskWorkflowWire }
+  ) {
+    try {
+      return await this.getTaskStatus(slug)
+    } catch (err) {
+      try {
+        loadProjectConfig(this.configRoot)
+      } catch {
+        const taskDir = this.getTaskDir(slug, used.config)
+        return this.evaluateTask(slug, { ...used, taskDir })
+      }
+      throw err
+    }
   }
 
   /**
@@ -1294,7 +1340,7 @@ export class SmartFlowsEngine {
         })
         if (clarifyArtifact.questions.length > 0) {
           await planLease.complete({ status: 'completed' })
-          const { state } = await this.getTaskStatus(slug)
+          const { state } = await this.statusAfterRun(slug, resolved)
           this.emitTaskUpdated(slug, state.badge, 'Paused at Clarify Gate')
           return {
             pausedAtClarify: true,
@@ -1345,7 +1391,7 @@ export class SmartFlowsEngine {
       })
 
       await planLease.complete({ status: 'completed' })
-      const { state } = await this.getTaskStatus(slug)
+      const { state } = await this.statusAfterRun(slug, resolved)
       this.emitTaskUpdated(slug, state.badge, 'Plan batch completed; Workbench ready')
       return {
         pausedAtClarify: false,
@@ -2419,6 +2465,8 @@ export class SmartFlowsEngine {
     includeWorkingTree?: boolean
     /** Gives the planner every open implementation escalation as a note. */
     fromEscalation?: boolean
+    /** Internal option of `resolveConflict`: the conflict being merged and the human text in the note. */
+    mergeConflict?: { expected: ConflictIdentity; humanSha256: string }
   } & StartHook): Promise<{
     status: 'verified' | 'needs_direction' | 'conflict'
     revision?: number
@@ -2434,7 +2482,8 @@ export class SmartFlowsEngine {
         return loc.engine.runMaster({ ...params, includeWorkingTree: false })
       }
     }
-    const { config, workflow } = await this.requireTaskConfig(slug)
+    const resolved = await this.requireTaskConfig(slug)
+    const { config, workflow } = resolved
     const taskDir = path.join(this.repoRoot, config.tasksDir, slug)
     const includeWorkingTree = this.isWorktreeDelegate
       ? false
@@ -2458,7 +2507,10 @@ export class SmartFlowsEngine {
       detections
     })
 
-    let expectedTargetSha256 = sha256FileIfExists(path.join(taskDir, '02-master-plan.md'))
+    // A merge expects the text in its note, so that a later edit becomes a new candidate.
+    let expectedTargetSha256 = params.mergeConflict
+      ? params.mergeConflict.humanSha256
+      : sha256FileIfExists(path.join(taskDir, '02-master-plan.md'))
 
     const lease = await this.startCommand(slug, {
       taskDir,
@@ -2469,7 +2521,8 @@ export class SmartFlowsEngine {
         : [],
       outputs: ['02-master-plan.md', 'data/02-findings-ledger.json', 'data/02-decisions.json'],
       force: params.force,
-      expectedWorkflow: workflow.choice
+      expectedWorkflow: workflow.choice,
+      expectedConflict: params.mergeConflict?.expected
     }, params.onStarted)
 
     try {
@@ -2487,7 +2540,7 @@ export class SmartFlowsEngine {
 
         if (commit1.status === 'conflict') {
           await lease.complete({ status: 'conflict' })
-          const { state } = await this.getTaskStatus(slug)
+          const { state } = await this.statusAfterRun(slug, resolved)
           this.emitTaskUpdated(slug, 'CONFLICT', 'CAS conflict detected on 02-master-plan.md')
           return {
             status: 'conflict',
@@ -2576,7 +2629,7 @@ export class SmartFlowsEngine {
           const usedForPass = revisionsUsedPerPass.get(pass.id) ?? 0
           if (usedForPass >= pass.defaultReviseRounds || totalRevisionsUsed >= maxTotalRevisions) {
             await lease.complete({ status: 'completed' })
-            const { state } = await this.getTaskStatus(slug)
+            const { state } = await this.statusAfterRun(slug, resolved)
             this.emitTaskUpdated(
               slug,
               state.badge,
@@ -2617,7 +2670,7 @@ export class SmartFlowsEngine {
 
           if (revCommit.status === 'conflict') {
             await lease.complete({ status: 'conflict' })
-            const { state } = await this.getTaskStatus(slug)
+            const { state } = await this.statusAfterRun(slug, resolved)
             this.emitTaskUpdated(slug, 'CONFLICT', 'CAS conflict during auto-revision')
             return {
               status: 'conflict',
@@ -2663,7 +2716,7 @@ export class SmartFlowsEngine {
       })
 
       await lease.complete({ status: 'completed' })
-      const { manifest, state } = await this.getTaskStatus(slug)
+      const { manifest, state } = await this.statusAfterRun(slug, resolved)
       this.emitTaskUpdated(slug, state.badge, 'Master plan verified')
       return {
         status: state.masterPlanState.allPassesVerifiedOnLatestAgentRevision
@@ -3066,7 +3119,7 @@ export class SmartFlowsEngine {
         splitGraph = splitRes.taskGraph
       }
 
-      const { state } = await this.getTaskStatus(slug)
+      const { state } = await this.statusAfterRun(slug, resolved)
       this.emitTaskUpdated(slug, state.badge, `Approved by ${userLabel}`)
       return {
         approvedSha256: diskSha,
@@ -3321,7 +3374,7 @@ export class SmartFlowsEngine {
           ? `. Warning: agent settings cannot be built locally, but are owned by ${settingsOwners.join('; ')}`
           : ''
 
-      const { state } = await this.getTaskStatus(slug)
+      const { state } = await this.statusAfterRun(slug, resolved)
       this.emitTaskUpdated(
         slug,
         state.badge,
@@ -3451,15 +3504,22 @@ export class SmartFlowsEngine {
         ? this.getProjectConfig()
         : (await this.requireTaskConfig(slug)).config
     const taskDir = await this.requireTask(slug, config)
-    const manifestBefore = loadManifest(taskDir)
-    const conflict = manifestBefore.conflict
+    await reapStaleInFlightRuns(taskDir)
+    // Read once: the choice applies to this conflict and to no later one.
+    const conflict = loadManifest(taskDir).conflict
     if (!conflict) {
       throw new Error(`Task '${slug}' has no active CAS conflict.`)
+    }
+    const seen: ConflictIdentity = {
+      detectedAt: conflict.detectedAt,
+      candidatePath: conflict.candidatePath
     }
 
     if (params.strategy === 'keep-human') {
       await withTaskLock(taskDir, () => {
         const manifest = loadManifest(taskDir)
+        assertSameConflict(manifest, seen)
+        assertNoLiveMaster(taskDir)
         const diskSha = sha256FileIfExists(path.join(taskDir, '02-master-plan.md'))
         if (manifest.masterPlan && diskSha) {
           manifest.masterPlan.sha256 = diskSha
@@ -3486,19 +3546,14 @@ export class SmartFlowsEngine {
           )
         : null
 
-      await withTaskLock(taskDir, () => {
-        const manifest = loadManifest(taskDir)
-        manifest.conflict = undefined
-        saveManifestUnsafe(taskDir, manifest)
-      })
-
-      const diskSha = sha256FileIfExists(path.join(taskDir, '02-master-plan.md'))
       const briefSha = sha256File(path.join(taskDir, '00-task-brief.md'))
       const now = new Date().toISOString()
       const newSha = sha256Text(candMd)
-      await commitMasterPlanWithCas({
+      // The commit clears the conflict, or replaces it if the plan changed since it was detected.
+      const outcome = await commitMasterPlanWithCas({
         taskDir,
-        expectedTargetSha256: diskSha,
+        expectedTargetSha256: conflict.humanSha256 === '(deleted)' ? null : conflict.humanSha256,
+        expectedConflict: seen,
         briefSha256: briefSha,
         newMasterMarkdown: candMd,
         ledger: candLedger ?? {
@@ -3516,19 +3571,25 @@ export class SmartFlowsEngine {
         },
         agentId: config.planning.synthesis.agent
       })
+      if (outcome.status === 'conflict') {
+        this.emitTaskUpdated(slug, 'CONFLICT', 'CAS conflict detected on 02-master-plan.md')
+        throw new CommandConflictError(
+          '02-master-plan.md changed again after the conflict was detected. Nothing was overwritten. Compare the texts and accept again.'
+        )
+      }
 
       const { state } = await this.getTaskStatus(slug)
       this.emitTaskUpdated(slug, state.badge, 'Resolved CAS conflict (accepted candidate)')
       return state
     }
 
-    // 'merge': clear conflict flag while passing candidate prose as a human-guided revision note into `runMaster`
-    const humanMd = fs.readFileSync(path.join(taskDir, '02-master-plan.md'), 'utf-8')
+    // 'merge': the candidate goes into a note for `runMaster`. Its commit clears the conflict.
+    const humanMd = fs.readFileSync(path.join(taskDir, '02-master-plan.md'))
     const candMd = fs.readFileSync(path.join(taskDir, conflict.candidatePath), 'utf-8')
+    // Only spares an unused note. The check at the registration of the run decides.
     await withTaskLock(taskDir, () => {
-      const manifest = loadManifest(taskDir)
-      manifest.conflict = undefined
-      saveManifestUnsafe(taskDir, manifest)
+      assertSameConflict(loadManifest(taskDir), seen)
+      assertNoLiveMaster(taskDir)
     })
 
     const mergeNote = await this.addHumanNote({
@@ -3536,7 +3597,7 @@ export class SmartFlowsEngine {
       text: [
         'Merge my direct IDE edits in `02-master-plan.md` with the concurrent candidate synthesis below so neither set of improvements is lost.',
         '--- HUMAN IDE VERSION ---',
-        humanMd.slice(0, 12_000),
+        humanMd.toString('utf-8').slice(0, 12_000),
         '--- CANDIDATE SYNTHESIS VERSION ---',
         candMd.slice(0, 12_000)
       ].join('\n'),
@@ -3546,6 +3607,7 @@ export class SmartFlowsEngine {
     const merged = await this.runMaster({
       slug,
       noteIds: [mergeNote.id],
+      mergeConflict: { expected: seen, humanSha256: sha256Text(humanMd) },
       onStarted: params.onStarted
     })
     return merged.state
@@ -3760,7 +3822,7 @@ export class SmartFlowsEngine {
           {
             ...host,
             onMilestone: async (event) => {
-              const { state } = await this.getTaskStatus(slug)
+              const { state } = await this.statusAfterRun(slug, { config, workflow })
               this.emitTaskUpdated(slug, state.badge, event.message)
               await (this.link?.onMilestone ?? this.milestoneHandler)?.(event)
             }
@@ -3773,13 +3835,13 @@ export class SmartFlowsEngine {
             text: note,
             scope: 'scoped',
             targetIds: options.subtaskId ? [options.subtaskId] : []
-          })
+          }, config)
         }
         return outcome
       },
       onStarted
     )
-    const { state } = await this.getTaskStatus(slug)
+    const { state } = await this.statusAfterRun(slug, { config, workflow })
     this.emitTaskUpdated(slug, state.badge, `Implementation ${result.outcome}`)
     return { ...result, state }
   }
@@ -3803,7 +3865,7 @@ export class SmartFlowsEngine {
       (runEnv, { signal }) => checkTask(runEnv, options, signal),
       onStarted
     )
-    const { state } = await this.getTaskStatus(env.slug)
+    const { state } = await this.statusAfterRun(env.slug, { config: env.config, workflow })
     this.emitTaskUpdated(env.slug, state.badge, `Checks ${result.passed ? 'passed' : 'failed'}`)
     return { ...result, state }
   }
@@ -3878,14 +3940,15 @@ export class SmartFlowsEngine {
   }
 
   async getImplementation(slug: string): Promise<ImplementationDetail> {
-    const { env } = await this.getImplementationOwner(slug, 'lenient')
+    const { env, workflow } = await this.getImplementationOwner(slug, 'lenient')
     await reapStaleInFlightRuns(env.taskDir)
+    const manifest = loadManifest(env.taskDir)
     const detail = describeRecords(
-      await readImplementationState(env, loadManifest(env.taskDir), loadLiveRuns(env.taskDir))
+      await readImplementationState(env, manifest, loadLiveRuns(env.taskDir))
     )
-    return detail.state
-      ? { ...detail, state: this.withActivity(detail.state, env.taskDir) }
-      : detail
+    if (!detail.state) return detail
+    const gated = gateReadyToMerge(detail.state, workflow.issue, Boolean(manifest.resolution))
+    return { ...detail, state: this.withActivity(gated, env.taskDir) }
   }
 
   /** What only the CLI and the local UI show. */

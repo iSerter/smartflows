@@ -1,6 +1,7 @@
 import { FileDiff } from 'lucide-react'
 import React, { useState } from 'react'
 import type { FullTaskDetail } from '../../../api'
+import { hasLiveMasterRun } from '../../../model/taskPresentation'
 import { Button, RadioCards, Sheet } from '../../../ui'
 
 export type ConflictStrategy = 'keep-human' | 'accept-candidate' | 'merge'
@@ -47,7 +48,7 @@ export function ConflictSheet({
           </Button>
           <Button
             variant={strategy === 'merge' ? 'primary' : 'danger'}
-            disabled={busy}
+            disabled={busy || hasLiveMasterRun(detail.state)}
             onClick={() => void onResolve(strategy)}
           >
             {busy ? 'Applying…' : 'Confirm resolution'}

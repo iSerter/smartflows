@@ -1,8 +1,8 @@
 import type { Command } from 'commander'
 import { loadProjectConfig } from '../engine/configLoader'
 import { WorkflowChangeRefusedError } from '../engine/workflowChange'
+import type { SmartFlowsEngine } from '../engine/workflows'
 import type { RawSmartFlowsConfig } from '../schemas/config'
-import { resolveWorkflow } from '../schemas/presets'
 import type {
   TaskWorkflowWire,
   WorkflowCatalogEntryWire,
@@ -10,50 +10,14 @@ import type {
   WorkflowIssueWire,
   WorkflowPassRefWire
 } from '../schemas/wireTypes'
-import { describeWorkflows } from '../schemas/workflowCatalog'
-import { defaultWorkflowName, type WorkflowChoice } from '../schemas/workflowLayers'
+import { describeWorkflows, namedDefaultDiffersFromProject } from '../schemas/workflowCatalog'
+import type { WorkflowChoice } from '../schemas/workflowLayers'
 import type { CliContext } from './implementCommands'
 import {
   delegateSetWorkflowToServer,
-  delegateWorkflowPreviewToServer
+  delegateWorkflowPreviewToServer,
+  ServerOutcomeUnknownError
 } from './serverClient'
-
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value)
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => stableStringify(item)).join(',')}]`
-  }
-  const obj = value as Record<string, unknown>
-  const keys = Object.keys(obj).sort()
-  const parts: string[] = []
-  for (const key of keys) {
-    const v = obj[key]
-    if (v === undefined) continue
-    parts.push(`${JSON.stringify(key)}:${stableStringify(v)}`)
-  }
-  return `{${parts.join(',')}}`
-}
-
-/**
- * True when explicitly naming `workflowName` (which happens to be the project's default)
- * yields a different effective config than following the project (because the project has
- * top-level process overrides that named workflows ignore).
- */
-export function namedDefaultDiffersFromProject(
-  raw: RawSmartFlowsConfig,
-  workflowName: string
-): boolean {
-  if (workflowName !== defaultWorkflowName(raw)) return false
-  try {
-    const named = resolveWorkflow(raw, workflowName).config
-    const following = resolveWorkflow(raw, null).config
-    return stableStringify(named) !== stableStringify(following)
-  } catch {
-    return false
-  }
-}
 
 export function formatNamedDefaultHint(workflowName: string): string {
   return `Note: Naming '${workflowName}' ignores top-level project process overrides and differs from following the project.`
@@ -162,6 +126,20 @@ export function formatWorkflowChangePreview(preview: WorkflowChangePreviewWire):
   return lines
 }
 
+/** Reads only. Null unless the task's choice on disk is the one that was asked for. */
+async function badgeIfApplied(
+  engine: SmartFlowsEngine,
+  slug: string,
+  target: WorkflowChoice
+): Promise<string | null> {
+  try {
+    const { workflow, state } = await engine.getTaskStatus(slug)
+    return workflow.choice === target ? state.badge : null
+  } catch {
+    return null
+  }
+}
+
 export function registerWorkflowCommands(program: Command, ctx: CliContext): void {
   program
     .command('workflows')
@@ -261,22 +239,36 @@ export function registerWorkflowCommands(program: Command, ctx: CliContext): voi
         try {
           let nextBadge: string
           if (viaServer && !ctx.direct()) {
-            const applied = await delegateSetWorkflowToServer({
-              config: projectConfig,
-              repoRoot,
-              slug,
-              workflow: targetChoice,
-              token: preview.token
-            })
-            if (applied.delegated) {
-              nextBadge = applied.state.badge
-            } else {
-              const state = await engine.setTaskWorkflow({
+            try {
+              const applied = await delegateSetWorkflowToServer({
+                config: projectConfig,
+                repoRoot,
                 slug,
                 workflow: targetChoice,
                 token: preview.token
               })
-              nextBadge = state.badge
+              if (applied.delegated) {
+                nextBadge = applied.state.badge
+              } else {
+                const state = await engine.setTaskWorkflow({
+                  slug,
+                  workflow: targetChoice,
+                  token: preview.token
+                })
+                nextBadge = state.badge
+              }
+            } catch (err) {
+              if (!(err instanceof ServerOutcomeUnknownError)) throw err
+              // Never write again: the server may still be applying the first request.
+              const badge = await badgeIfApplied(engine, slug, targetChoice)
+              if (badge === null) {
+                ctx.warn(
+                  `Lost the connection to smartflows serve while changing the workflow of '${slug}'. The change may have been applied or may still be in progress. Check it with: smartflows workflow ${slug}`
+                )
+                ctx.setExitCode(1)
+                return
+              }
+              nextBadge = badge
             }
           } else {
             const state = await engine.setTaskWorkflow({

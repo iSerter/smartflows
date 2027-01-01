@@ -336,6 +336,25 @@ describe('SandboxSection', () => {
     expect(html).toContain('older version of SmartFlows')
   })
 
+  it('shows one notice per workflow that cannot build', () => {
+    const html = renderSandbox(
+      report({
+        selected: 'local',
+        configuredBackend: 'local',
+        workflowAgentProblems: [
+          { workflow: 'one', detail: 'No builder for one.' },
+          { workflow: 'two', detail: 'No builder for two.' }
+        ]
+      })
+    )
+    expect(html.match(/role="note"/g)).toHaveLength(2)
+    expect(html).toContain('No builder for one.')
+    expect(html).toContain('No builder for two.')
+    // The summary is about the project only.
+    expect(html).toContain('Builds on this machine')
+    expect(html).not.toContain('>No agent available<')
+  })
+
   it.each(['skipped', 'timed-out'] as const)('treats a %s backend as unknown', (status) => {
     const html = renderSandbox(
       report({

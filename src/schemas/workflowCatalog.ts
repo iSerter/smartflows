@@ -37,6 +37,43 @@ export function summarizeEffectiveConfig(config: EffectiveSmartFlowsConfig): Wor
   }
 }
 
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableStringify(item)).join(',')}]`
+  }
+  const obj = value as Record<string, unknown>
+  const keys = Object.keys(obj).sort()
+  const parts: string[] = []
+  for (const key of keys) {
+    const v = obj[key]
+    if (v === undefined) continue
+    parts.push(`${JSON.stringify(key)}:${stableStringify(v)}`)
+  }
+  return `{${parts.join(',')}}`
+}
+
+/**
+ * True when explicitly naming `workflowName` (which happens to be the project's default)
+ * yields a different effective config than following the project (because the project has
+ * top-level process overrides that named workflows ignore).
+ */
+export function namedDefaultDiffersFromProject(
+  raw: RawSmartFlowsConfig,
+  workflowName: string
+): boolean {
+  if (workflowName !== defaultWorkflowName(raw)) return false
+  try {
+    const named = resolveWorkflow(raw, workflowName).config
+    const following = resolveWorkflow(raw, null).config
+    return stableStringify(named) !== stableStringify(following)
+  } catch {
+    return false
+  }
+}
+
 function buildEntry(params: {
   raw: RawSmartFlowsConfig
   choice: WorkflowChoice
@@ -57,7 +94,10 @@ function buildEntry(params: {
       basePreset: resolved.basePreset,
       isDefault,
       available: true,
-      summary: summarizeEffectiveConfig(resolved.config)
+      summary: summarizeEffectiveConfig(resolved.config),
+      ...(choice !== null && namedDefaultDiffersFromProject(raw, choice)
+        ? { differsFromProject: true }
+        : {})
     }
   } catch (err) {
     const reason =

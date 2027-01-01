@@ -115,6 +115,21 @@ describe('serverClient postToServer and delegateActionToServer', () => {
     expect(closedRes.kind).toBe('offline')
   })
 
+  it('returns the error code of a refused connection', async () => {
+    const closed = http.createServer()
+    await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve))
+    const closedPort = (closed.address() as any).port
+    await new Promise<void>((resolve) => closed.close(() => resolve()))
+
+    const res = await postToServer({
+      path: '/api/github/trigger',
+      body: {},
+      serverUrl: `http://127.0.0.1:${closedPort}`,
+      homeDir: tmpHome
+    })
+    expect(res).toMatchObject({ kind: 'offline', code: 'ECONNREFUSED' })
+  })
+
   it('honors SMARTFLOWS_SERVER_URL env precedence', async () => {
     process.env.SMARTFLOWS_SERVER_URL = `http://127.0.0.1:${port}`
     nextStatus = 202

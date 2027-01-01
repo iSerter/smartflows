@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadProjectConfig } from '../engine/configLoader'
+import { loadManifest } from '../engine/locks'
 import {
   branchExists,
   ensureTaskWorktree,
@@ -54,6 +55,13 @@ const ACTIVE_INTAKE_STAGES = new Set([
 
 const DEFAULT_MAX_EVENT_PAGES = 50
 
+interface WorkflowFailure {
+  ok: false
+  name: string
+  reason: string
+  validNames: string[]
+}
+
 function extractIssueLabelNames(
   labels: Array<{ name?: string } | string> | undefined
 ): Set<string> {
@@ -66,6 +74,15 @@ function extractIssueLabelNames(
     }
   }
   return out
+}
+
+/** An unreadable manifest counts as unplanned, so the planning run reports it on the task. */
+function hasProposals(taskDir: string): boolean {
+  try {
+    return loadManifest(taskDir).proposals.length > 0
+  } catch {
+    return false
+  }
 }
 
 export interface IntakeWorkerOptions {
@@ -114,19 +131,15 @@ export class IntakeWorker {
 
   kick(): void {
     if (this.stopped) return
-    if (this.drainPromise) {
-      this.rerunRequested = true
-      return
-    }
-    this.drainPromise = this.drainLoop().finally(() => {
-      this.drainPromise = null
-    })
+    this.rerunRequested = true
+    // A failed pass has already raised its alert. A kick has no caller to tell.
+    if (!this.drainPromise) void this.startPasses(this.abortController.signal).catch(() => {})
   }
 
   async waitForIdle(): Promise<void> {
     while (this.drainPromise || this.activeRunPromises.size > 0) {
       if (this.drainPromise) {
-        await this.drainPromise.catch(() => {})
+        await this.drainPromise
       }
       if (this.activeRunPromises.size > 0) {
         await Promise.allSettled([...this.activeRunPromises])
@@ -140,15 +153,54 @@ export class IntakeWorker {
       this.abortController.abort()
     }
     if (this.drainPromise) {
-      await this.drainPromise.catch(() => {})
+      await this.drainPromise
     }
   }
 
-  private async drainLoop(): Promise<void> {
-    do {
-      this.rerunRequested = false
-      await this.drainOnce(this.abortController.signal)
-    } while (this.rerunRequested && !this.stopped)
+  private startPasses(signal?: AbortSignal): Promise<void> {
+    const run = this.runPasses(signal)
+    this.drainPromise = run.catch(() => {})
+    return run
+  }
+
+  /** Runs passes until no further kick has arrived. */
+  private async runPasses(signal?: AbortSignal): Promise<void> {
+    try {
+      do {
+        this.rerunRequested = false
+        // `drainOnce` must stay async, so that `finally` runs after `drainPromise` is set.
+        await this.drainOnce(signal)
+      } while (this.rerunRequested && !this.stopped && !signal?.aborted)
+      if (!this.stopped && !signal?.aborted) {
+        this.opts.onClearAlert?.(this.intakeErrorAlertId())
+      }
+    } catch (err) {
+      if (!this.stopped && !signal?.aborted) this.reportIntakeError(err)
+      throw err
+    } finally {
+      this.drainPromise = null
+      // A kick that arrived during a failed pass is still owed a pass.
+      if (this.rerunRequested && !this.stopped) this.kick()
+    }
+  }
+
+  private intakeErrorAlertId(): string {
+    return `github-intake-error-${this.opts.projectId}`
+  }
+
+  /** Must not throw, so that the caller gets the original error. */
+  private reportIntakeError(err: unknown): void {
+    try {
+      this.opts.onAlert({
+        id: this.intakeErrorAlertId(),
+        severity: 'warning',
+        source: 'automation',
+        title: 'GitHub intake failed',
+        detail: err instanceof Error ? err.message : String(err)
+      })
+    } catch {
+      /* The pass has failed anyway. */
+    }
   }
 
   /**
@@ -237,19 +289,10 @@ export class IntakeWorker {
   }
 
   async drain(signal?: AbortSignal): Promise<void> {
+    // A finished runner may start the next one at once, so look again.
+    while (this.drainPromise) await this.drainPromise
     if (this.stopped || signal?.aborted) return
-    if (this.drainPromise) {
-      await this.drainPromise.catch(() => {})
-      if (this.stopped || signal?.aborted) return
-    }
-    const run = this.drainOnce(signal)
-    const tracked = run.catch(() => {}).finally(() => {
-      if (this.drainPromise === tracked) {
-        this.drainPromise = null
-      }
-    })
-    this.drainPromise = tracked
-    await run
+    await this.startPasses(signal)
   }
 
   private async drainOnce(signal?: AbortSignal): Promise<void> {
@@ -277,30 +320,31 @@ export class IntakeWorker {
     return `github-workflow-${this.opts.projectId}-${issueNumber}`
   }
 
+  private describeWorkflowError(
+    err: UnknownWorkflowError | WorkflowUnavailableError
+  ): WorkflowFailure {
+    const unknown = err instanceof UnknownWorkflowError
+    return {
+      ok: false,
+      name: err.workflowName,
+      reason: unknown ? `Unknown workflow '${err.workflowName}'` : err.reason,
+      validNames: unknown
+        ? err.validNames
+        : workflowNames(loadProjectConfig(this.opts.parentEngine.configRoot).raw, BUILTIN_PRESETS)
+    }
+  }
+
   private checkWorkflowChoice(
     choice: WorkflowChoice
-  ): { ok: true } | { ok: false; name: string; reason: string; validNames: string[] } {
+  ): { ok: true } | WorkflowFailure {
     const loaded = loadProjectConfig(this.opts.parentEngine.configRoot)
     const validNames = workflowNames(loaded.raw, BUILTIN_PRESETS)
     try {
       resolveWorkflow(loaded.raw, choice)
       return { ok: true }
     } catch (err) {
-      if (err instanceof UnknownWorkflowError) {
-        return {
-          ok: false,
-          name: err.workflowName,
-          reason: `Unknown workflow '${err.workflowName}'`,
-          validNames: err.validNames
-        }
-      }
-      if (err instanceof WorkflowUnavailableError) {
-        return {
-          ok: false,
-          name: err.workflowName,
-          reason: err.reason,
-          validNames
-        }
+      if (err instanceof UnknownWorkflowError || err instanceof WorkflowUnavailableError) {
+        return this.describeWorkflowError(err)
       }
       const name = choice ?? defaultWorkflowName(loaded.raw)
       return {
@@ -413,6 +457,43 @@ export class IntakeWorker {
     return false
   }
 
+  private requeueUnusableWorkflow(issueNumber: number, failure: WorkflowFailure): Promise<false> {
+    return this.requeueWithWorkflowAlert(issueNumber, {
+      title: `GitHub issue #${issueNumber} cannot use workflow '${failure.name}'`,
+      detail: `${failure.reason}. Valid workflows: ${failure.validNames.join(', ')}.`
+    })
+  }
+
+  /** Closes the record. A closed issue no longer waits for its workflow. */
+  private async closeRecord(
+    issueNumber: number,
+    close: {
+      trigger?: { at: string; outcome: 'not-a-trigger' | 'rejected-author' | 'lost-claim' }
+      githubPostingDisabled?: true
+    }
+  ): Promise<void> {
+    await this.opts.store.update((s) => {
+      const cur = s.issues[String(issueNumber)]
+      if (!cur) return
+      if (close.trigger) s.processedTriggers[cur.triggerId] = close.trigger
+      if (close.githubPostingDisabled) cur.githubPostingDisabled = true
+      cur.stage = 'closed'
+    })
+    this.opts.onClearAlert?.(this.workflowAlertId(issueNumber))
+  }
+
+  /** Whether this issue's worktree already holds its task. */
+  private hasTask(issueNumber: number, slug: string | undefined): boolean {
+    if (!slug) return false
+    const entry = readIndex({
+      homeDir: this.opts.homeDir,
+      parentRepoId: this.opts.parentRepoId
+    }).entries.find((e) => e.slug === slug && e.issueNumber === issueNumber)
+    if (!entry) return false
+    const { tasksDir } = this.opts.parentEngine.getProjectConfig()
+    return fs.existsSync(path.join(entry.worktreeDir, tasksDir, slug, 'data', 'manifest.json'))
+  }
+
   /**
    * Processes one issue record through stages 0..7.
    * Returns `true` if halted due to hourly or concurrency cap.
@@ -473,9 +554,7 @@ export class IntakeWorker {
     )
 
     if (issueRes.status === 404 || issueRes.status === 410) {
-      await this.opts.store.update((s) => {
-        setIssueStage(s, issueNumber, 'closed', { githubPostingDisabled: true })
-      })
+      await this.closeRecord(issueNumber, { githubPostingDisabled: true })
       this.opts.onAlert({
         id: `github-issue-gone-${this.opts.projectId}-${issueNumber}`,
         severity: 'warning',
@@ -501,25 +580,13 @@ export class IntakeWorker {
     }
 
     if (issue.pull_request) {
-      await this.opts.store.update((s) => {
-        const cur = s.issues[String(issueNumber)]
-        if (cur) {
-          s.processedTriggers[cur.triggerId] = { at: nowIso, outcome: 'not-a-trigger' }
-          cur.stage = 'closed'
-        }
-      })
+      await this.closeRecord(issueNumber, { trigger: { at: nowIso, outcome: 'not-a-trigger' } })
       return false
     }
 
     const authorLogin = issue.user?.login ?? ''
     if (!isAuthorAllowed(authorLogin, cfg)) {
-      await this.opts.store.update((s) => {
-        const cur = s.issues[String(issueNumber)]
-        if (cur) {
-          s.processedTriggers[cur.triggerId] = { at: nowIso, outcome: 'rejected-author' }
-          cur.stage = 'closed'
-        }
-      })
+      await this.closeRecord(issueNumber, { trigger: { at: nowIso, outcome: 'rejected-author' } })
       this.opts.onAlert({
         id: `github-rejected-author-${this.opts.projectId}-${issueNumber}`,
         severity: 'info',
@@ -530,8 +597,12 @@ export class IntakeWorker {
       return false
     }
 
+    // An existing task has its workflow. Only its own page can change it.
+    const taskExists = this.hasTask(issueNumber, rec.slug)
+    if (taskExists) this.opts.onClearAlert?.(this.workflowAlertId(issueNumber))
+
     // ── Stage 1.5: Workflow selection & validation ─────────────────────
-    if (rec.workflow === undefined) {
+    if (!taskExists && rec.workflow === undefined) {
       const selected = await this.selectWorkflowForIssue(issueNumber, issue.labels, cfg, signal)
       if (!selected.ok) {
         return this.requeueWithWorkflowAlert(issueNumber, {
@@ -540,12 +611,7 @@ export class IntakeWorker {
         })
       }
       const checked = this.checkWorkflowChoice(selected.choice)
-      if (!checked.ok) {
-        return this.requeueWithWorkflowAlert(issueNumber, {
-          title: `GitHub issue #${issueNumber} cannot use workflow '${checked.name}'`,
-          detail: `${checked.reason}. Valid workflows: ${checked.validNames.join(', ')}.`
-        })
-      }
+      if (!checked.ok) return this.requeueUnusableWorkflow(issueNumber, checked)
       await this.opts.store.update((s) => {
         const cur = s.issues[String(issueNumber)]
         if (cur) cur.workflow = selected.choice
@@ -592,9 +658,7 @@ export class IntakeWorker {
           )
         )
         if (claimRes.status === 404 || claimRes.status === 410) {
-          await this.opts.store.update((s) => {
-            setIssueStage(s, issueNumber, 'closed', { githubPostingDisabled: true })
-          })
+          await this.closeRecord(issueNumber, { githubPostingDisabled: true })
           return false
         }
         if (claimRes.status < 200 || claimRes.status >= 300) {
@@ -643,13 +707,7 @@ export class IntakeWorker {
           )
         ).catch(() => {})
 
-        await this.opts.store.update((s) => {
-          const c = s.issues[String(issueNumber)]
-          if (c) {
-            s.processedTriggers[c.triggerId] = { at: nowIso, outcome: 'lost-claim' }
-            c.stage = 'closed'
-          }
-        })
+        await this.closeRecord(issueNumber, { trigger: { at: nowIso, outcome: 'lost-claim' } })
         return false
       }
 
@@ -750,14 +808,9 @@ export class IntakeWorker {
       })
     }
 
-    if (rec.stage !== 'task-created') {
-      const checkedBeforeWorktree = this.checkWorkflowChoice(rec.workflow ?? null)
-      if (!checkedBeforeWorktree.ok) {
-        return this.requeueWithWorkflowAlert(issueNumber, {
-          title: `GitHub issue #${issueNumber} cannot use workflow '${checkedBeforeWorktree.name}'`,
-          detail: `${checkedBeforeWorktree.reason}. Valid workflows: ${checkedBeforeWorktree.validNames.join(', ')}.`
-        })
-      }
+    if (!taskExists && rec.stage !== 'task-created') {
+      const checked = this.checkWorkflowChoice(rec.workflow ?? null)
+      if (!checked.ok) return this.requeueUnusableWorkflow(issueNumber, checked)
       this.opts.onClearAlert?.(this.workflowAlertId(issueNumber))
     }
 
@@ -787,12 +840,20 @@ export class IntakeWorker {
     const manifestPath = path.join(wtTaskDir, 'data', 'manifest.json')
 
     if (!fs.existsSync(manifestPath)) {
-      await this.opts.parentEngine.createTask({
-        slug,
-        workflow: rec.workflow ?? null,
-        briefContent: brief.markdown,
-        allowIndexedWorktree: true
-      })
+      try {
+        await this.opts.parentEngine.createTask({
+          slug,
+          workflow: rec.workflow ?? null,
+          briefContent: brief.markdown,
+          allowIndexedWorktree: true
+        })
+      } catch (err) {
+        // The workflow can disappear while the worktree is created.
+        if (!(err instanceof UnknownWorkflowError || err instanceof WorkflowUnavailableError)) {
+          throw err
+        }
+        return this.requeueUnusableWorkflow(issueNumber, this.describeWorkflowError(err))
+      }
     }
 
     const provenancePath = path.join(wtTaskDir, 'data', '00-github-intake.json')
@@ -833,6 +894,9 @@ export class IntakeWorker {
         setIssueStage(s, issueNumber, 'running')
       })
       this.opts.afterStagePersist?.('running', issueNumber)
+
+      // Someone planned the task by hand. A second batch would repeat paid runs.
+      if (hasProposals(wtTaskDir)) return false
 
       const operation = this.opts.trackOperation?.(slug, 'plan')
       const runPromise = this.opts.parentEngine

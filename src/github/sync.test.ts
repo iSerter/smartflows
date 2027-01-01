@@ -500,6 +500,7 @@ describe('GateSyncer.syncMilestone', () => {
       }
     })
     const alerts: DoctorAlert[] = []
+    const cleared: string[] = []
     /** Ordinary git commands that sync ran in the worktree. */
     const plainGit: string[][] = []
     const syncer = new GateSyncer({
@@ -516,6 +517,7 @@ describe('GateSyncer.syncMilestone', () => {
           github: { enabled: true, allowedActors: ['alice'], createDraftPr: true }
         }).github,
       onAlert: (a) => alerts.push(a),
+      onClearAlert: (id) => cleared.push(id),
       workbenchBaseUrl: () => 'https://devbox.tail.ts.net',
       gitSync: (args, { cwd }) => {
         plainGit.push(args)
@@ -533,7 +535,7 @@ describe('GateSyncer.syncMilestone', () => {
     })
     const comments = () => fake.getComments('acme/app', 7).map((c) => c.body)
     return {
-      ...t, fake, store, syncer, alerts, plainGit, outcomes, comments,
+      ...t, fake, store, syncer, alerts, cleared, parentRepoId, plainGit, outcomes, comments,
       record: () => store.read().issues['7']!,
       statusComments: () => comments().filter(status),
       pings: () => comments().filter((b) => !status(b)),
@@ -603,6 +605,8 @@ describe('GateSyncer.syncMilestone', () => {
     expect(t.pings()).toHaveLength(1)
     expect(t.record().stage).toBe('paused')
     expect(t.remoteTip()).toBe(t.tip())
+    const workflowAlert = `github-workflow-${t.parentRepoId}-7`
+    expect(t.cleared).not.toContain(workflowAlert)
     expect(sh(['log', '--format=%s', '-1', branch])).toBe(`smartflows(${SLUG}): IMPLEMENTATION_PAUSED`)
 
     // What the server does when the run's lease is gone.
@@ -621,6 +625,7 @@ describe('GateSyncer.syncMilestone', () => {
     expect(t.statusComments()[0]).toContain('READY_TO_MERGE')
     expect(t.pings()).toHaveLength(2)
     expect(t.record().stage).toBe('closed')
+    expect(t.cleared).toContain(workflowAlert)
     expect(await t.syncer.enqueue(SLUG)).toEqual({ synced: false, skipped: 'unchanged' })
 
     expect(t.remoteTip()).toBe(t.tip())

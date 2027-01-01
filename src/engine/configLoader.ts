@@ -142,6 +142,63 @@ function findLegacySandboxNames(parsedJson: any): string[] {
   ]
 }
 
+/** The default workflow, if it is one of the project's own and not a preset. */
+function customDefaultWorkflow(raw: RawSmartFlowsConfig): string | undefined {
+  const name = raw.defaultWorkflow
+  return name && raw.workflows && Object.hasOwn(raw.workflows, name) ? name : undefined
+}
+
+/** The agents that a slot of the file names. */
+function slotAgentIds(slot: any): string[] {
+  if (Array.isArray(slot)) {
+    return slot.flatMap((pass) => (Array.isArray(pass.reviewers) ? pass.reviewers : []))
+  }
+  return [
+    ...(slot.enabled === false ? [] : [slot.agent]),
+    slot.decomposerAgent,
+    ...(slot.agents ?? []),
+    ...Object.values(slot.perWave ?? {}),
+    ...Object.values(slot.perSubtask ?? {})
+  ].filter((id): id is string => typeof id === 'string')
+}
+
+/**
+ * Turns the path of a broken setting in a resolved config into a path that exists in the
+ * file. `followsProject` is false for a workflow chosen by name, which ignores the
+ * project's process slots.
+ */
+function savedIssuePath(
+  raw: RawSmartFlowsConfig,
+  errorPath: string,
+  workflowName: string | undefined,
+  followsProject: boolean
+): string {
+  // Pass IDs in brackets may contain dots.
+  const [section, key] = errorPath.split('[')[0]!.split('.') as ['planning' | 'implementation', string]
+  const defines = (layer: { planning?: object; implementation?: object } | undefined) => {
+    const slots = layer?.[section]
+    return Boolean(slots && Object.hasOwn(slots, key))
+  }
+  const workflow = workflowName === undefined ? undefined : raw.workflows![workflowName]!
+
+  if (defines(workflow)) return `workflows.${workflowName}.${errorPath}`
+
+  const inherited = followsProject || (section === 'implementation' && key === 'builder')
+  if (inherited && defines(raw)) {
+    if (workflow?.agents) {
+      const agents = raw.agents ?? BUILTIN_PRESETS[workflow.extends].agents
+      const slot = (raw[section] as Record<string, unknown>)[key]
+      if (slotAgentIds(slot).every((id) => Object.hasOwn(agents, id))) {
+        return `workflows.${workflowName}.agents`
+      }
+    }
+    return errorPath
+  }
+
+  // A preset slot: the agents map lacks the agent that it needs.
+  return workflow?.agents ? `workflows.${workflowName}.agents` : 'agents'
+}
+
 export function saveProjectConfig(
   repoRoot: string,
   rawInput: unknown
@@ -155,14 +212,12 @@ export function saveProjectConfig(
       throw new ConfigValidationError([{ path: 'defaultWorkflow', message: err.message }])
     }
     if (err instanceof WorkflowUnavailableError) {
-      const isCustomDefault = Boolean(
-        raw.defaultWorkflow && raw.workflows && Object.hasOwn(raw.workflows, raw.defaultWorkflow)
-      )
-      const issuePath = isCustomDefault
-        ? err.path
-          ? `workflows.${raw.defaultWorkflow}.${err.path}`
-          : `workflows.${raw.defaultWorkflow}`
-        : err.path ?? ''
+      const name = customDefaultWorkflow(raw)
+      const issuePath = err.path
+        ? savedIssuePath(raw, err.path, name, true)
+        : name
+          ? `workflows.${name}`
+          : ''
       throw new ConfigValidationError([{ path: issuePath, message: err.reason }])
     }
     throw err
@@ -176,9 +231,14 @@ export function saveProjectConfig(
         resolveWorkflow(raw, wfName)
       } catch (err) {
         if (err instanceof WorkflowUnavailableError) {
+          const issuePath = err.path
+            ? savedIssuePath(raw, err.path, wfName, false)
+            : `workflows.${wfName}`
+          const namesWorkflow =
+            issuePath === `workflows.${wfName}` || issuePath.startsWith(`workflows.${wfName}.`)
           issues.push({
-            path: err.path ? `workflows.${wfName}.${err.path}` : `workflows.${wfName}`,
-            message: err.reason
+            path: issuePath,
+            message: namesWorkflow ? err.reason : `Workflow '${wfName}': ${err.reason}`
           })
         } else if (err instanceof ZodError) {
           for (const iss of toIssues(err)) {
@@ -284,8 +344,16 @@ export interface SandboxReadinessSection {
   git: GitVersionCheck
   /** Logins copied into a sandbox. Empty for local builds and while implementation is disabled. */
   logins: BuilderLoginDoctorEntry[]
-  /** Local builds only: why no builder or reviewer is available. */
+  /** Local builds only: why the project has no builder or reviewer available. */
   agentProblem?: string
+  /** Local builds only: the same for each named workflow. Absent when there is none. */
+  workflowAgentProblems?: { workflow: string; detail: string }[]
+}
+
+/** A config that enables implementation. A `null` workflow is the project's own config. */
+export interface BuildingConfig {
+  workflow: string | null
+  config: EffectiveSmartFlowsConfig
 }
 
 export interface SandboxDoctorSection extends SandboxReadinessSection {
@@ -502,10 +570,10 @@ function evaluateNamedWorkflows(
   providers: Record<CliProviderId, DetectionResult>
 ): {
   workflowWarnings: WorkflowAlertInput[]
-  buildingConfigs: EffectiveSmartFlowsConfig[]
+  buildingConfigs: BuildingConfig[]
 } {
   const workflowWarnings: WorkflowAlertInput[] = []
-  const buildingConfigs: EffectiveSmartFlowsConfig[] = []
+  const buildingConfigs: BuildingConfig[] = []
   if (!raw.workflows) return { workflowWarnings, buildingConfigs }
 
   for (const wfName of Object.keys(raw.workflows)) {
@@ -514,7 +582,7 @@ function evaluateNamedWorkflows(
       const resolved = resolveWorkflow(raw, wfName)
       const wfConfig = resolved.config
       if (wfConfig.implementation.enabled) {
-        buildingConfigs.push(wfConfig)
+        buildingConfigs.push({ workflow: wfName, config: wfConfig })
       }
       const uncallableAgents: Array<{ agentId: string; reason: string }> = []
       for (const agentId of requiredAgentIds(wfConfig)) {
@@ -586,12 +654,14 @@ async function collectSandboxReadiness(
   opts: SandboxProbeOptions & {
     readOnly: boolean
     providers: Record<CliProviderId, DetectionResult>
-    buildingConfigs?: EffectiveSmartFlowsConfig[]
+    buildingConfigs?: BuildingConfig[]
+    /** Set when the project's default is one of its own workflows. */
+    defaultWorkflow?: string
   }
 ): Promise<SandboxReadinessSection> {
   const { sandbox } = config.implementation
   const effectiveBuildingConfigs =
-    opts.buildingConfigs ?? (config.implementation.enabled ? [config] : [])
+    opts.buildingConfigs ?? (config.implementation.enabled ? [{ workflow: null, config }] : [])
   const enabled = effectiveBuildingConfigs.length > 0
   const local = sandbox.backend === 'local'
   const skipTart = local
@@ -612,7 +682,10 @@ async function collectSandboxReadiness(
     ),
     (opts.gitVersionProbe ?? checkGitVersion)(),
     enabled && !local
-      ? probeBuilderLogins(effectiveBuildingConfigs, opts.credentialBridge ?? createCredentialBridge())
+      ? probeBuilderLogins(
+          effectiveBuildingConfigs.map((b) => b.config),
+          opts.credentialBridge ?? createCredentialBridge()
+        )
       : []
   ])
 
@@ -632,8 +705,10 @@ async function collectSandboxReadiness(
     }
   })
   let agentProblem: string | null = null
+  const workflowAgentProblems: { workflow: string; detail: string }[] = []
   if (enabled && local) {
-    for (const bc of effectiveBuildingConfigs) {
+    // The project's own config is first, so its problem is known for the comparison.
+    for (const { workflow, config: bc } of effectiveBuildingConfigs) {
       const { builder } = bc.implementation
       const problem = findMissingAgent(
         bc,
@@ -641,15 +716,20 @@ async function collectSandboxReadiness(
         opts.providers,
         opts.providers
       )
-      if (problem) {
-        agentProblem = problem
-        break
+      if (!problem) continue
+      if (workflow === null) agentProblem = problem
+      else if (workflow !== opts.defaultWorkflow || problem !== agentProblem) {
+        workflowAgentProblems.push({ workflow, detail: problem })
       }
+    }
+    if (agentProblem && opts.defaultWorkflow) {
+      agentProblem = `Default workflow '${opts.defaultWorkflow}': ${agentProblem}`
     }
   }
   return {
     enabled,
     ...(agentProblem ? { agentProblem } : {}),
+    ...(workflowAgentProblems.length > 0 ? { workflowAgentProblems } : {}),
     configuredBackend: sandbox.backend,
     selected: selection.ok ? selection.driverId : null,
     ...(selection.ok ? {} : { detail: selection.detail, remediation: selection.remediation }),
@@ -758,8 +838,8 @@ export async function collectAlertsForProject(params: SandboxProbeOptions & {
   }
 
   const wfEval = evaluateNamedWorkflows(loaded.raw, providers)
-  const buildingConfigs = [
-    ...(config.implementation.enabled ? [config] : []),
+  const buildingConfigs: BuildingConfig[] = [
+    ...(config.implementation.enabled ? [{ workflow: null, config }] : []),
     ...wfEval.buildingConfigs
   ]
 
@@ -772,7 +852,13 @@ export async function collectAlertsForProject(params: SandboxProbeOptions & {
               config: config.implementation.sandbox,
               homeDir: params.homeDir
             }),
-          { ...params, providers, readOnly: true, buildingConfigs }
+          {
+            ...params,
+            providers,
+            readOnly: true,
+            buildingConfigs,
+            defaultWorkflow: customDefaultWorkflow(loaded.raw)
+          }
         )
       : undefined
 
@@ -867,8 +953,8 @@ export async function runDoctor(params: SandboxProbeOptions & {
   })
 
   const wfEval = evaluateNamedWorkflows(loaded.raw, providers)
-  const buildingConfigs = [
-    ...(config.implementation.enabled ? [config] : []),
+  const buildingConfigs: BuildingConfig[] = [
+    ...(config.implementation.enabled ? [{ workflow: null, config }] : []),
     ...wfEval.buildingConfigs
   ]
 
@@ -883,7 +969,8 @@ export async function runDoctor(params: SandboxProbeOptions & {
       ...params,
       providers,
       readOnly: false,
-      buildingConfigs
+      buildingConfigs,
+      defaultWorkflow: customDefaultWorkflow(loaded.raw)
     }),
     reapSandboxes(sandboxRegistry),
     measureSandboxDisk(params)
