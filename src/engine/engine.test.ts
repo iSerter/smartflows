@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { CliAgentRegistry, FakeProvider, whichBinary } from '@iserter/cli-agents'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CasConflictError,
   REQUIRED_PLAN_HEADINGS,
@@ -26,7 +26,8 @@ import {
 } from '../index'
 import { TaskGraphArtifactSchema, type SubtaskNode } from '../schemas/artifacts'
 import { installLandingFixture, put, SLUG } from './implementation/testing/landingFixture'
-import { node, setupEngine } from './implementation/testing/fixtures'
+import { node, planMarkdown, revisionSteps, setupEngine } from './implementation/testing/fixtures'
+import { CommandConflictError, loadLiveRuns, loadManifest, saveManifestUnsafe } from './locks'
 
 function buildValidPlanMarkdown(title: string, extraBody = ''): string {
   return [
@@ -1286,5 +1287,137 @@ describe('split sizing', () => {
     }
     expect(TaskGraphArtifactSchema.parse(graph)).toEqual(graph)
     expect(TaskGraphArtifactSchema.parse(graph)).not.toHaveProperty('sizing')
+  })
+})
+
+describe('conflict choices are tied to the seen conflict', () => {
+  installLandingFixture()
+
+  async function conflicted(
+    opts: Parameters<typeof setupEngine>[0] = {},
+    prepare: (masterAbs: string) => void = (abs) => fs.appendFileSync(abs, '\nHuman edit.\n')
+  ) {
+    const t = await setupEngine({ host: revisionSteps(planMarkdown('Merged.')), ...opts })
+    const masterAbs = path.join(t.taskDir, '02-master-plan.md')
+    const expected = sha256File(masterAbs)
+    prepare(masterAbs)
+    const outcome = await commitMasterPlanWithCas({
+      taskDir: t.taskDir,
+      expectedTargetSha256: expected === 'x' ? null : 'stale',
+      briefSha256: sha256File(path.join(t.taskDir, '00-task-brief.md')),
+      newMasterMarkdown: planMarkdown('Candidate.'),
+      ledger: { version: 1, updatedAt: 'now', targetMasterSha256: 'x', entries: [] },
+      decisions: {
+        version: 1,
+        updatedAt: 'now',
+        targetMasterSha256: 'x',
+        executiveSummary: 'Candidate',
+        decisions: []
+      },
+      agentId: 'claude-opus'
+    })
+    expect(outcome.status).toBe('conflict')
+    const conflict = () => loadManifest(t.taskDir).conflict
+    const resolve = (strategy: 'keep-human' | 'accept-candidate' | 'merge') =>
+      t.engine.resolveConflict({ slug: SLUG, strategy })
+    return { ...t, masterAbs, conflict, resolve }
+  }
+
+  /** Stages the conflict again right after the `nth` read of the manifest from now. */
+  function replaceConflictAfterRead(taskDir: string, nth: number): void {
+    const manifestPath = path.join(taskDir, 'data', 'manifest.json')
+    const read = fs.readFileSync
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((file: any, options: any) => {
+      const content = read(file, options)
+      if (file === manifestPath && --nth === 0) {
+        spy.mockRestore()
+        const manifest = loadManifest(taskDir)
+        manifest.conflict!.detectedAt = '2000-01-01T00:00:00.000Z'
+        saveManifestUnsafe(taskDir, manifest)
+      }
+      return content
+    }) as typeof fs.readFileSync)
+  }
+
+  it('keeps the conflict when the merge synthesis fails', async () => {
+    const t = await conflicted({ host: [{ error: { code: 'unknown', message: 'agent broke' } }] as never })
+    const before = t.conflict()
+    await expect(t.resolve('merge')).rejects.toThrow('agent broke')
+    expect(t.conflict()).toEqual(before)
+    expect(loadLiveRuns(t.taskDir)).toEqual([])
+  })
+
+  it('merges and clears the conflict with the commit', async () => {
+    const t = await conflicted()
+    const state = await t.resolve('merge')
+    expect(state.conflict).toBeNull()
+    expect(fs.readFileSync(t.masterAbs, 'utf-8')).toContain('Merged.')
+  })
+
+  it('stages a new candidate when the plan is edited during a merge', async () => {
+    const t = await conflicted()
+    const first = t.conflict()!
+    const run = t.host.run.bind(t.host)
+    let edited: string | undefined
+    t.host.run = (req) => {
+      if (!edited) {
+        fs.appendFileSync(t.masterAbs, '\nEdited during the merge.\n')
+        edited = fs.readFileSync(t.masterAbs, 'utf-8')
+      }
+      return run(req)
+    }
+    const state = await t.resolve('merge')
+    expect(fs.readFileSync(t.masterAbs, 'utf-8')).toBe(edited)
+    expect(state.conflict).not.toBeNull()
+    expect(t.conflict()!.humanSha256).not.toBe(first.humanSha256)
+  })
+
+  it('does not overwrite an edit made after the conflict was detected', async () => {
+    const t = await conflicted()
+    fs.appendFileSync(t.masterAbs, '\nLater edit.\n')
+    const edited = fs.readFileSync(t.masterAbs, 'utf-8')
+    t.events.length = 0
+
+    const refused = t.resolve('accept-candidate')
+    await expect(refused).rejects.toBeInstanceOf(CommandConflictError)
+    await expect(refused).rejects.toThrow('Nothing was overwritten')
+    expect(fs.readFileSync(t.masterAbs, 'utf-8')).toBe(edited)
+    expect(t.conflict()!.humanSha256).toBe(sha256File(t.masterAbs))
+    expect(t.events).toContainEqual(expect.objectContaining({ type: 'task-updated', badge: 'CONFLICT' }))
+
+    expect((await t.resolve('accept-candidate')).conflict).toBeNull()
+    expect(fs.readFileSync(t.masterAbs, 'utf-8')).toContain('Candidate.')
+  })
+
+  // `accept-candidate` reads the manifest once more, to resolve the task's workflow.
+  it.each([['keep-human', 1], ['accept-candidate', 2]] as const)(
+    'refuses %s for a conflict that was replaced',
+    async (strategy, read) => {
+      const t = await conflicted()
+      const text = fs.readFileSync(t.masterAbs, 'utf-8')
+      replaceConflictAfterRead(t.taskDir, read)
+      await expect(t.resolve(strategy)).rejects.toBeInstanceOf(CommandConflictError)
+      expect(fs.readFileSync(t.masterAbs, 'utf-8')).toBe(text)
+      expect(loadManifest(t.taskDir).masterPlan!.lastAuthor).toBe('agent')
+      expect(t.conflict()!.detectedAt).toBe('2000-01-01T00:00:00.000Z')
+    }
+  )
+
+  it('accepts the candidate for a plan that the human deleted', async () => {
+    const t = await conflicted({}, (abs) => fs.rmSync(abs))
+    expect(t.conflict()!.humanSha256).toBe('(deleted)')
+    const before = t.conflict()
+    await expect(t.resolve('merge')).rejects.toThrow('ENOENT')
+    expect(t.conflict()).toEqual(before)
+    expect((await t.resolve('accept-candidate')).conflict).toBeNull()
+    expect(fs.readFileSync(t.masterAbs, 'utf-8')).toContain('Candidate.')
+  })
+
+  it('does not overwrite a deleted plan that was created again', async () => {
+    const t = await conflicted({}, (abs) => fs.rmSync(abs))
+    fs.writeFileSync(t.masterAbs, '# Written again\n')
+    await expect(t.resolve('accept-candidate')).rejects.toBeInstanceOf(CommandConflictError)
+    expect(fs.readFileSync(t.masterAbs, 'utf-8')).toBe('# Written again\n')
+    expect(t.conflict()).toBeDefined()
   })
 })

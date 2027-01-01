@@ -195,6 +195,11 @@ export function countActiveAgentRuns(
   return count
 }
 
+/** True while a `master` run is live, from this server or the CLI. It blocks conflict choices. */
+export function hasLiveMasterRun(state: Pick<EvaluatedTaskStateDto, 'inFlightRuns'>): boolean {
+  return state.inFlightRuns.some((run) => run?.command === 'master')
+}
+
 /** True when the task is blocked by a missing/unavailable workflow and no run is live. */
 export function hasActiveWorkflowIssue(
   state: Pick<EvaluatedTaskStateDto, 'badge' | 'inFlightRuns' | 'workflowIssue'>
@@ -493,7 +498,10 @@ export function deriveNextAction(
 
   // 1. Highest precedence: CONFLICT, unless agents are already merging both versions
   if (state.conflict || state.badge === 'CONFLICT') {
-    if (activity?.operations.some((op) => op.action === 'resolve-conflict')) {
+    if (
+      hasLiveMasterRun(state) ||
+      activity?.operations.some((op) => op.action === 'resolve-conflict')
+    ) {
       return watchRuns(state, secondaryChips)
     }
     if (state.unansweredClarificationsCount > 0) {

@@ -198,6 +198,20 @@ describe('taskPresentation & deriveNextAction', () => {
     expect(during('review')).toBe('resolve-conflict')
   })
 
+  it('offers to watch a master run that was started from the CLI', () => {
+    const conflict = {
+      target: '02-master-plan.md',
+      expectedSha256: 'a',
+      humanSha256: 'b',
+      candidatePath: 'c.md',
+      detectedAt: '2026-01-01T00:00:00.000Z'
+    }
+    const during = (command: string) =>
+      deriveNextAction(makeState({ badge: 'RUNNING', conflict, inFlightRuns: [{ runId: 'r1', command }] })).action
+    expect(during('master')).toBe('watch-live')
+    expect(during('review')).toBe('resolve-conflict')
+  })
+
   it('handles master/no-master, APPROVED canSplit, and stale-brief chip overlay', () => {
     const noMaster = deriveNextAction(makeState({ badge: 'WORKBENCH_READY', activeProposalCount: 2 }))
     expect(noMaster.action).toBe('synthesize-master')

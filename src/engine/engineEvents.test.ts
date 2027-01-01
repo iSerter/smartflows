@@ -1,9 +1,21 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { node, setupEngine, type EngineFixtureOptions } from './implementation/testing/fixtures'
+import {
+  node,
+  planMarkdown,
+  revisionSteps,
+  setupEngine,
+  type EngineFixtureOptions
+} from './implementation/testing/fixtures'
 import { SLUG as slug, installLandingFixture, put, repo } from './implementation/testing/landingFixture'
-import { CommandConflictError, registerInFlightCommand } from './locks'
+import {
+  CommandConflictError,
+  commitMasterPlanWithCas,
+  loadLiveRuns,
+  loadManifest,
+  registerInFlightCommand
+} from './locks'
 import { TaskNotFoundError, type SmartFlowsEngine, type SmartFlowsLiveEvent } from './workflows'
 
 installLandingFixture()
@@ -148,5 +160,72 @@ describe('typed errors', () => {
     const { engine } = await setup()
     put(`tasks/${slug}/data/manifest.json`, '{')
     await expect(engine.getTaskStatus(slug)).rejects.toBeInstanceOf(SyntaxError)
+  })
+})
+
+describe('conflict choices during a merge', () => {
+  async function conflicted() {
+    const t = await setup({ host: revisionSteps(planMarkdown('Merged.')) })
+    const taskDir = t.engine.getTaskDir(slug)
+    await commitMasterPlanWithCas({
+      taskDir,
+      expectedTargetSha256: 'stale',
+      briefSha256: 'b',
+      newMasterMarkdown: planMarkdown('Candidate.'),
+      ledger: { version: 1, updatedAt: 'now', targetMasterSha256: 'x', entries: [] },
+      decisions: {
+        version: 1,
+        updatedAt: 'now',
+        targetMasterSha256: 'x',
+        executiveSummary: 'Candidate',
+        decisions: []
+      },
+      agentId: 'claude-opus'
+    })
+    return { ...t, taskDir }
+  }
+
+  it('refuses every choice while the merge is live', async () => {
+    const t = await conflicted()
+    let release!: () => void
+    let entered!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const running = new Promise<void>((r) => (entered = r))
+    const run = t.host.run.bind(t.host)
+    t.host.run = async (req) => {
+      entered()
+      await gate
+      return run(req)
+    }
+    const merge = t.engine.resolveConflict({ slug, strategy: 'merge' })
+    await running
+    try {
+      for (const strategy of ['keep-human', 'accept-candidate', 'merge'] as const) {
+        const refused = t.engine.resolveConflict({ slug, strategy })
+        await expect(refused, strategy).rejects.toBeInstanceOf(CommandConflictError)
+        await expect(refused, strategy).rejects.toThrow("'master' run")
+      }
+      expect(loadManifest(t.taskDir).conflict).toBeDefined()
+    } finally {
+      release()
+    }
+    expect((await merge).conflict).toBeNull()
+  })
+
+  it('lets a keep-human that wins before the merge registers its run', async () => {
+    const t = await conflicted()
+    const onStarted = vi.fn()
+    const detect = t.engine.registry.detectAll.bind(t.engine.registry)
+    vi.spyOn(t.engine.registry, 'detectAll').mockImplementationOnce(async () => {
+      await t.engine.resolveConflict({ slug, strategy: 'keep-human' })
+      return detect()
+    })
+    const run = vi.spyOn(t.host, 'run')
+    await expect(
+      t.engine.resolveConflict({ slug, strategy: 'merge', onStarted })
+    ).rejects.toBeInstanceOf(CommandConflictError)
+    expect(onStarted).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+    expect(loadLiveRuns(t.taskDir)).toEqual([])
   })
 })
