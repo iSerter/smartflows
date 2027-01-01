@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import React from 'react'
 import {
+  listAgentOptions,
   reorderArray,
   resetRawSlot,
   type RawConfigObject
@@ -169,7 +170,8 @@ export function PassesTab({
                     onChange={(e) => {
                       const val = e.target.value
                       if (val === 'explicit') {
-                        updatePass(idx, { reviewers: agentIds.slice(0, 1) })
+                        // A new list starts with a defined agent, never an empty or unknown one.
+                        if (agentIds[0]) updatePass(idx, { reviewers: [agentIds[0]] })
                       } else {
                         updatePass(idx, { reviewers: val })
                       }
@@ -217,7 +219,7 @@ export function PassesTab({
               {isExplicit && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <span className="text-fg-muted">Explicit reviewers:</span>
-                  {agentIds.map((id) => {
+                  {listAgentOptions(agentIds, p.reviewers).map(({ id, label }) => {
                     const selected = (p.reviewers as string[]).includes(id)
                     return (
                       <button
@@ -237,7 +239,7 @@ export function PassesTab({
                             : 'rounded-md border border-hairline bg-canvas px-2 py-0.5 text-fg-secondary cursor-pointer'
                         }
                       >
-                        {id}
+                        {label}
                       </button>
                     )
                   })}

@@ -433,3 +433,29 @@ describe('resolveSelectedWorkflow', () => {
     expect(resolveSelectedWorkflow('removed', raw)).toBe('bugfix')
   })
 })
+
+describe('resolveSelectedWorkflow with names that do not exist', () => {
+  const workflows = { bugfix: { extends: 'quick-build' } }
+
+  it('never selects an unknown default', () => {
+    expect(resolveSelectedWorkflow(null, { version: 1, defaultWorkflow: 'gone' })).toBe('plan-standard')
+    expect(resolveSelectedWorkflow(null, { version: 1, defaultWorkflow: 'gone', workflows })).toBe(
+      'bugfix'
+    )
+  })
+
+  it('falls back to a valid raw.preset, then to the first preset', () => {
+    const raw = { version: 1 as const, defaultWorkflow: 'gone', preset: 'plan-deep' }
+    expect(resolveSelectedWorkflow(null, raw)).toBe('plan-deep')
+    expect(resolveSelectedWorkflow(null, { version: 1, preset: 'gone' })).toBe('plan-standard')
+    const odd = { version: 1, defaultWorkflow: 5, preset: {} } as unknown as RawConfigObject
+    expect(resolveSelectedWorkflow(null, odd)).toBe('plan-standard')
+  })
+
+  it('selects an existing entry after a removal', () => {
+    const removed = removeWorkflow({ version: 1, preset: 'gone', workflows }, 'bugfix')
+    if (!removed.ok) throw new Error(removed.error)
+    expect(resolveSelectedWorkflow(null, removed.raw)).toBe('plan-standard')
+    expect(resolveSelectedWorkflow('bugfix', removed.raw)).toBe('plan-standard')
+  })
+})

@@ -442,3 +442,118 @@ it('previews a config whose review passes are not a usable list while it is edit
     }
   }
 })
+
+describe('findAgentReferences in project scope', () => {
+  const agent = { provider: 'opencode', model: 'm', family: 'other' }
+  const known = { provider: 'claude-code', model: 'm', family: 'anthropic' }
+  const agents = { x: agent, y: agent, a: known }
+  const planning = {
+    clarify: { enabled: false, agent: 'a' },
+    proposals: { agents: ['a'] },
+    synthesis: { agent: 'a', decomposerAgent: 'a' },
+    masterReviewPasses: []
+  }
+  const presets = {
+    'plan-standard': { agents, planning, fallbacks: {} },
+    base: {
+      agents,
+      planning: { ...planning, synthesis: { agent: 'y', decomposerAgent: 'a' } },
+      fallbacks: {}
+    }
+  }
+  const refs = (id: string, raw: RawConfigObject) =>
+    findAgentReferences(id, computeProjectPreviewEffective(raw, presets), raw, presets)
+
+  it('ignores project and preset slots that the default workflow overrides', () => {
+    const raw: RawConfigObject = {
+      version: 1,
+      defaultWorkflow: 'feature',
+      planning: { proposals: { agents: ['x'] } },
+      workflows: {
+        feature: {
+          extends: 'base',
+          planning: { proposals: { agents: ['a'] }, synthesis: planning.synthesis }
+        }
+      }
+    }
+    expect(refs('x', raw)).toEqual([])
+    expect(refs('y', raw)).toEqual([])
+  })
+
+  it('blocks a reviewer when the default workflow turns on implementation', () => {
+    const pass = { id: 'r', rubric: 'builtin:code-review', reviewers: ['x'], defaultReviseRounds: 1 }
+    const raw: RawConfigObject = {
+      version: 1,
+      defaultWorkflow: 'feature',
+      implementation: { builder: { agent: 'a' }, codeReviewPasses: [pass] },
+      workflows: { feature: { extends: 'plan-standard', implementation: { enabled: true } } }
+    }
+    expect(refs('x', raw)).toEqual(['implementation.codeReviewPasses[r].reviewers'])
+  })
+
+  it('checks only the project fallbacks when the default workflow has its own agents', () => {
+    const raw: RawConfigObject = {
+      version: 1,
+      defaultWorkflow: 'feature',
+      planning: { proposals: { agents: ['x'] } },
+      fallbacks: { a: ['x'] },
+      workflows: { feature: { extends: 'base', agents } }
+    }
+    expect(refs('x', raw)).toEqual(['fallbacks.a'])
+  })
+
+  it('names each place once, where the slot is set', () => {
+    const raw: RawConfigObject = {
+      version: 1,
+      defaultWorkflow: 'feature',
+      planning: { proposals: { agents: ['y'] } },
+      implementation: { enabled: true, builder: { agent: 'y' } },
+      fallbacks: { a: ['y'] },
+      workflows: { feature: { extends: 'base' }, other: { extends: 'plan-standard' } }
+    }
+    expect(refs('y', raw)).toEqual([
+      'planning.proposals.agents',
+      'workflows.feature.planning.synthesis.agent',
+      'implementation.builder.agent',
+      'fallbacks.a'
+    ])
+  })
+
+  it('uses plain paths for a preset slot without a named default workflow', () => {
+    for (const raw of [
+      { version: 1, preset: 'base' },
+      { version: 1, defaultWorkflow: 'base' }
+    ] as RawConfigObject[]) {
+      expect(refs('y', raw)).toEqual(['planning.synthesis.agent'])
+    }
+  })
+})
+
+describe('preset lookup', () => {
+  const standard = computePreviewEffective({ version: 1 }, BUILTIN_PRESETS)
+
+  it('uses plan-standard for a name that is not a preset', () => {
+    const raws = [
+      { version: 1, defaultWorkflow: 'w', workflows: { w: { extends: 'constructor' } } },
+      { version: 1, defaultWorkflow: 'w', workflows: { w: { extends: null } } },
+      { version: 1, preset: 'toString' },
+      { version: 1, preset: null }
+    ] as unknown as RawConfigObject[]
+    for (const raw of raws) {
+      for (const preview of [computePreviewEffective, computeProjectPreviewEffective]) {
+        expect(preview(raw, BUILTIN_PRESETS)).toEqual(standard)
+      }
+    }
+  })
+
+  it('does not break on a default workflow or preset that is not a string', () => {
+    for (const value of [5, {}, { toString: 1 }, null]) {
+      for (const key of ['defaultWorkflow', 'preset']) {
+        const raw = { version: 1, [key]: value, workflows: {} } as unknown as RawConfigObject
+        for (const preview of [computePreviewEffective, computeProjectPreviewEffective]) {
+          expect(preview(raw, BUILTIN_PRESETS)).toEqual(standard)
+        }
+      }
+    }
+  })
+})

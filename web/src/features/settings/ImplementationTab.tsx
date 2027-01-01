@@ -6,6 +6,7 @@ import {
   DEFAULT_IMPLEMENTATION_CONFIG,
   getImplementationDraft,
   isImplementationSlotOverridden,
+  listAgentOptions,
   reorderArray,
   resetRawSlot,
   setImplementationField,
@@ -526,7 +527,7 @@ function PassListEditor({
             findIssue(issues, issuePrefix, `${slot}.${idx}.${field}`, `${slot}[${p.id}].${field}`)
           const duplicateId = passes.some((other, i) => i !== idx && other.id === p.id)
           const limited = (explicit ?? []).filter((id) => sandboxLimit(agents, id, 'review'))
-          const reviewerIds = [...new Set([...agentIds, ...(explicit ?? [])])]
+          const reviewers = listAgentOptions(agentIds, explicit ?? [])
           return (
             <li key={idx} className="space-y-3 rounded-xl border border-hairline bg-canvas p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -634,7 +635,7 @@ function PassListEditor({
                   aria-label={`Chosen reviewers for ${p.id}`}
                   className="flex flex-wrap items-center gap-2"
                 >
-                  {reviewerIds.map((id) => {
+                  {reviewers.map(({ id, label }) => {
                     const selected = explicit.includes(id)
                     const limit = sandboxLimit(agents, id, 'review')
                     return (
@@ -655,7 +656,7 @@ function PassListEditor({
                             : 'border-hairline bg-surface text-fg-secondary disabled:text-fg-muted'
                         )}
                       >
-                        {limit ? `${id} (${limit})` : id}
+                        {limit ? `${label} (${limit})` : label}
                       </button>
                     )
                   })}

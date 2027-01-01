@@ -200,8 +200,7 @@ export function WorkflowsTab({
     const res = removeWorkflow(raw, name)
     if (!res.ok) return
     onChangeRaw(res.raw)
-    const remaining = projectWorkflowNames.filter((n) => n !== name)
-    setSelectedName(remaining[0] ?? defaultWorkflowName(res.raw))
+    setSelectedName(null)
     setAction(null)
   }
 

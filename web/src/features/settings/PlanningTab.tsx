@@ -2,7 +2,12 @@ import { RotateCcw } from 'lucide-react'
 import React, { useState } from 'react'
 import { DEFAULT_TARGET_SUBTASKS, type TargetSubtasks } from '../../../../src/schemas/subtaskSizing'
 import { cn } from '../../lib/cn'
-import { editTargetSubtasks, resetRawSlot, type RawConfigObject } from '../../model/settingsModel'
+import {
+  editTargetSubtasks,
+  listAgentOptions,
+  resetRawSlot,
+  type RawConfigObject
+} from '../../model/settingsModel'
 import { Button, StatusPill, Switch } from '../../ui'
 
 function TargetSubtasksInput({
@@ -75,6 +80,16 @@ export function PlanningTab({
           tone: overridden ? ('human' as const) : ('neutral' as const)
         }
   const targetSubtasks: TargetSubtasks = { ...DEFAULT_TARGET_SUBTASKS, ...effPlan.synthesis?.targetSubtasks }
+  const clarifyAgent: string = effPlan.clarify?.agent ?? agentIds[0] ?? ''
+  const synthesizer: string = effPlan.synthesis?.agent ?? agentIds[0] ?? ''
+  const decomposer: string = effPlan.synthesis?.decomposerAgent ?? agentIds[0] ?? ''
+  const proposalAgents: string[] = effPlan.proposals?.agents ?? []
+  const agentOptions = (used: unknown[]) =>
+    listAgentOptions(agentIds, used).map(({ id, label }) => (
+      <option key={id} value={id}>
+        {label}
+      </option>
+    ))
   const commitTargetSubtasks = (next: TargetSubtasks) => updateSlot('synthesis', { targetSubtasks: next })
 
   const updateSlot = <K extends 'clarify' | 'proposals' | 'crossReview' | 'synthesis'>(
@@ -127,15 +142,11 @@ export function PlanningTab({
           <div className="flex items-center gap-2">
             <span className="text-fg-secondary shrink-0">Clarify agent:</span>
             <select
-              value={effPlan.clarify?.agent ?? agentIds[0] ?? ''}
+              value={clarifyAgent}
               onChange={(e) => updateSlot('clarify', { agent: e.target.value })}
               className="flex-1 rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-fg"
             >
-              {agentIds.map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
+              {agentOptions([clarifyAgent])}
             </select>
           </div>
         </div>
@@ -169,8 +180,8 @@ export function PlanningTab({
         <div className="space-y-2">
           <div className="text-fg-secondary">Default blind planning agents:</div>
           <div className="flex flex-wrap gap-2">
-            {agentIds.map((id) => {
-              const cur: string[] = effPlan.proposals?.agents ?? []
+            {listAgentOptions(agentIds, proposalAgents).map(({ id, label }) => {
+              const cur = proposalAgents
               const active = cur.includes(id)
               return (
                 <button
@@ -190,7 +201,7 @@ export function PlanningTab({
                       : 'border-hairline bg-canvas text-fg-secondary hover:bg-surface-subtle'
                   )}
                 >
-                  {id}
+                  {label}
                 </button>
               )
             })}
@@ -304,29 +315,21 @@ export function PlanningTab({
           <div className="space-y-1">
             <label className="block text-fg-secondary">Synthesizer agent</label>
             <select
-              value={effPlan.synthesis?.agent ?? agentIds[0] ?? ''}
+              value={synthesizer}
               onChange={(e) => updateSlot('synthesis', { agent: e.target.value })}
               className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-fg"
             >
-              {agentIds.map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
+              {agentOptions([synthesizer])}
             </select>
           </div>
           <div className="space-y-1">
             <label className="block text-fg-secondary">Decomposer agent (Split)</label>
             <select
-              value={effPlan.synthesis?.decomposerAgent ?? agentIds[0] ?? ''}
+              value={decomposer}
               onChange={(e) => updateSlot('synthesis', { decomposerAgent: e.target.value })}
               className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-fg"
             >
-              {agentIds.map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
+              {agentOptions([decomposer])}
             </select>
           </div>
           <div className="space-y-1">
