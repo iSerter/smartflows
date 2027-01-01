@@ -1,6 +1,7 @@
 import type { Command } from 'commander'
 import { loadProjectConfig } from '../engine/configLoader'
 import { WorkflowChangeRefusedError } from '../engine/workflowChange'
+import type { SmartFlowsEngine } from '../engine/workflows'
 import type { RawSmartFlowsConfig } from '../schemas/config'
 import type {
   TaskWorkflowWire,
@@ -14,7 +15,8 @@ import type { WorkflowChoice } from '../schemas/workflowLayers'
 import type { CliContext } from './implementCommands'
 import {
   delegateSetWorkflowToServer,
-  delegateWorkflowPreviewToServer
+  delegateWorkflowPreviewToServer,
+  ServerOutcomeUnknownError
 } from './serverClient'
 
 export function formatNamedDefaultHint(workflowName: string): string {
@@ -124,6 +126,20 @@ export function formatWorkflowChangePreview(preview: WorkflowChangePreviewWire):
   return lines
 }
 
+/** Reads only. Null unless the task's choice on disk is the one that was asked for. */
+async function badgeIfApplied(
+  engine: SmartFlowsEngine,
+  slug: string,
+  target: WorkflowChoice
+): Promise<string | null> {
+  try {
+    const { workflow, state } = await engine.getTaskStatus(slug)
+    return workflow.choice === target ? state.badge : null
+  } catch {
+    return null
+  }
+}
+
 export function registerWorkflowCommands(program: Command, ctx: CliContext): void {
   program
     .command('workflows')
@@ -223,22 +239,36 @@ export function registerWorkflowCommands(program: Command, ctx: CliContext): voi
         try {
           let nextBadge: string
           if (viaServer && !ctx.direct()) {
-            const applied = await delegateSetWorkflowToServer({
-              config: projectConfig,
-              repoRoot,
-              slug,
-              workflow: targetChoice,
-              token: preview.token
-            })
-            if (applied.delegated) {
-              nextBadge = applied.state.badge
-            } else {
-              const state = await engine.setTaskWorkflow({
+            try {
+              const applied = await delegateSetWorkflowToServer({
+                config: projectConfig,
+                repoRoot,
                 slug,
                 workflow: targetChoice,
                 token: preview.token
               })
-              nextBadge = state.badge
+              if (applied.delegated) {
+                nextBadge = applied.state.badge
+              } else {
+                const state = await engine.setTaskWorkflow({
+                  slug,
+                  workflow: targetChoice,
+                  token: preview.token
+                })
+                nextBadge = state.badge
+              }
+            } catch (err) {
+              if (!(err instanceof ServerOutcomeUnknownError)) throw err
+              // Never write again: the server may still be applying the first request.
+              const badge = await badgeIfApplied(engine, slug, targetChoice)
+              if (badge === null) {
+                ctx.warn(
+                  `Lost the connection to smartflows serve while changing the workflow of '${slug}'. The change may have been applied or may still be in progress. Check it with: smartflows workflow ${slug}`
+                )
+                ctx.setExitCode(1)
+                return
+              }
+              nextBadge = badge
             }
           } else {
             const state = await engine.setTaskWorkflow({

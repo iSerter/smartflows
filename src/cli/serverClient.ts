@@ -46,7 +46,7 @@ export async function probeLocalServer(config: EffectiveSmartFlowsConfig): Promi
 export type PostToServerResult<T = unknown> =
   | { kind: 'ok'; status: number; json: T }
   | { kind: 'http-error'; status: number; json: unknown }
-  | { kind: 'offline'; error: string }
+  | { kind: 'offline'; error: string; code?: string }
   | { kind: 'no-token' }
 
 /**
@@ -105,7 +105,9 @@ export async function postToServer<T = any>(params: {
     const msg = err?.cause?.code
       ? `${err.cause.code}: ${err.message}`
       : err?.message ?? String(err)
-    return { kind: 'offline', error: msg }
+    // An abort has a numeric legacy `code`, which is not a connection error code.
+    const code: unknown = err?.cause?.code ?? err?.code
+    return { kind: 'offline', error: msg, ...(typeof code === 'string' ? { code } : {}) }
   } finally {
     if (timer) clearTimeout(timer)
   }
@@ -176,6 +178,14 @@ export async function delegateActionToServer<T = any>(params: {
   }
 
   return { delegated: true, data: res.json.result as T }
+}
+
+/** A workflow change was sent, but no answer says whether the server applied it. */
+export class ServerOutcomeUnknownError extends Error {
+  constructor(reason: string) {
+    super(reason)
+    this.name = 'ServerOutcomeUnknownError'
+  }
 }
 
 interface WorkflowServerErrorBody {
@@ -299,11 +309,17 @@ export async function delegateSetWorkflowToServer(params: {
     homeDir: params.homeDir
   })
 
-  if (res.kind === 'no-token' || res.kind === 'offline') {
-    return { delegated: false }
+  if (res.kind === 'no-token') return { delegated: false }
+  if (res.kind === 'offline') {
+    // A refused connection never carried the request. After any other failure it may have arrived.
+    if (res.code === 'ECONNREFUSED') return { delegated: false }
+    throw new ServerOutcomeUnknownError(res.error)
   }
   if (res.kind === 'http-error') {
     throwWorkflowServerError(res.status, res.json as WorkflowServerErrorBody | null, params.workflow)
+  }
+  if (res.kind === 'ok' && (!res.json || (res.json.ok !== false && !res.json.state))) {
+    throw new ServerOutcomeUnknownError(`HTTP ${res.status} without a readable result`)
   }
   if (!res.json || res.json.ok === false || !res.json.state) {
     throwWorkflowServerError(res.status, res.json as WorkflowServerErrorBody | null, params.workflow)
