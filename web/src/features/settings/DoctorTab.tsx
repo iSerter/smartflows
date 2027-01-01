@@ -38,6 +38,8 @@ export interface SandboxReport {
   remediation?: string
   /** Local builds only: why no builder or reviewer is available. */
   agentProblem?: string
+  /** Local builds only: the same for each named workflow. */
+  workflowAgentProblems?: Array<{ workflow: string; detail: string }>
   tried: BackendId[]
   backends: Array<{
     driverId: BackendId
@@ -236,6 +238,16 @@ export function SandboxSection({ sandbox }: { sandbox: SandboxReport | undefined
         <p className="text-fg-secondary">
           {summary.text} Configured backend: <code>{sandbox.configuredBackend}</code>.
         </p>
+        {sandbox.workflowAgentProblems?.map((p) => (
+          <p
+            key={p.workflow}
+            role="note"
+            className="break-words rounded-xl border border-attention-border/40 bg-attention-bg p-3 text-attention-fg"
+          >
+            <span className="font-semibold">No agent available for workflow {p.workflow}:</span>{' '}
+            {p.detail}
+          </p>
+        ))}
         {sandbox.enabled && !sandbox.selected && !explainedByBackend && (
           <>
             {sandbox.detail && <p className="text-fg-secondary">{sandbox.detail}</p>}

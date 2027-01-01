@@ -133,6 +133,11 @@ export function resolveCallableAgentId(params: {
   }
 }
 
+export type ProposalForCrossReview = Pick<
+  ProposalManifestRecord,
+  'id' | 'agentId' | 'family' | 'configuredModel' | 'reportedModel'
+>
+
 /**
  * Enforces §3.1 step 3 cross-review pairing rules in code:
  * - Primary reviewer pool is the active planning team (`proposals` authors +
@@ -144,11 +149,6 @@ export function resolveCallableAgentId(params: {
  * - Never self-reviews; prefers distinct `family` first; tags `sameFamilyWarning: true`
  *   only when falling back to same-family different-harness peers.
  */
-export type ProposalForCrossReview = Pick<
-  ProposalManifestRecord,
-  'id' | 'agentId' | 'family' | 'configuredModel' | 'reportedModel'
->
-
 export function assignCrossReviewers(params: {
   proposals: Array<ProposalManifestRecord | ProposalForCrossReview>
   candidatePoolIds?: string[]

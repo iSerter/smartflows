@@ -738,6 +738,24 @@ describe('text', () => {
     expect(github).not.toContain('git -C')
   })
 
+  it('lists the workflows that cannot build', () => {
+    const lines = describeSandbox({
+      enabled: true,
+      configuredBackend: 'local',
+      selected: 'local',
+      workflowAgentProblems: [{ workflow: 'one', detail: 'No builder.' }],
+      tried: ['local'],
+      backends: [],
+      git: { ok: true, version: '2.50.0', minimum: '2.40.0' },
+      logins: [],
+      disk: { dependencyCacheBytes: 0, buildTreeBytes: 0 },
+      reaped: [],
+      teardownFailures: [],
+      unreadableOwnerRecords: []
+    })
+    expect(lines).toContain("  ✖ Workflow 'one': No builder.")
+  })
+
   it('shows sandbox readiness for doctor', () => {
     const lines = describeSandbox({
       enabled: true,

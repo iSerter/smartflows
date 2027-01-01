@@ -504,6 +504,9 @@ export function describeSandbox(sandbox: NonNullable<DoctorReport['sandbox']>): 
     `${local ? 'Builds on this machine' : 'Sandbox'}: ${sandbox.enabled ? '' : 'implementation is disabled · '}backend=${sandbox.configuredBackend} · ${sandbox.selected ? `selected=${sandbox.selected}` : 'none ready'}`
   ]
   if (sandbox.agentProblem) lines.push(`  ✖ ${indent(sandbox.agentProblem)}`)
+  for (const { workflow, detail } of sandbox.workflowAgentProblems ?? []) {
+    lines.push(`  ✖ Workflow '${workflow}': ${indent(detail)}`)
+  }
   if (!sandbox.selected) {
     lines.push(`  ${indent([sandbox.detail, sandbox.remediation].filter(Boolean).join(' '))}`)
   }

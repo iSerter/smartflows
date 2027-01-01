@@ -147,3 +147,127 @@ describe('configLoader workflow validation', () => {
     expect(() => saveProjectConfig(repoRoot, mismatch)).toThrow(ConfigValidationError)
   })
 })
+
+describe('where a save error is reported', () => {
+  const issuesOf = (config: object) => {
+    try {
+      saveProjectConfig(repoRoot, { version: 1, ...config })
+    } catch (err) {
+      expect(err).toBeInstanceOf(ConfigValidationError)
+      return (err as ConfigValidationError).issues
+    }
+    throw new Error('expected the save to fail')
+  }
+  const pathOf = (config: object) => issuesOf(config)[0]?.path
+
+  const claude = { provider: 'claude-code', model: 'opus', family: 'anthropic' }
+  const gemini = { provider: 'antigravity', model: 'gemini', family: 'google' }
+  const two = { 'claude-opus': claude, 'agy-gemini': gemini }
+  const ghostClarify = { clarify: { enabled: true, agent: 'ghost' } }
+  const pass = (id: string) => ({
+    id,
+    rubric: 'builtin:code-review',
+    reviewers: ['ghost'],
+    defaultReviseRounds: 1
+  })
+
+  it('points into the default workflow for a slot that it defines', () => {
+    const path = pathOf({
+      defaultWorkflow: 'mine',
+      workflows: { mine: { extends: 'plan-standard', planning: ghostClarify } }
+    })
+    expect(path).toBe('workflows.mine.planning.clarify.agent')
+  })
+
+  it('points at the top level for a top-level slot', () => {
+    expect(pathOf({ planning: ghostClarify })).toBe('planning.clarify.agent')
+    expect(
+      pathOf({
+        defaultWorkflow: 'mine',
+        workflows: { mine: { extends: 'plan-standard' } },
+        planning: ghostClarify
+      })
+    ).toBe('planning.clarify.agent')
+  })
+
+  it('points at the inherited top-level builder from another workflow', () => {
+    // The project itself does not build, so only the workflow notices.
+    const issues = issuesOf({
+      implementation: { builder: { agent: 'ghost' } },
+      workflows: { other: { extends: 'quick-build' } }
+    })
+    expect(issues).toEqual([
+      expect.objectContaining({
+        path: 'implementation.builder.agent',
+        message: expect.stringContaining("Workflow 'other'")
+      })
+    ])
+  })
+
+  it('finds the slot of a pass list, even with a dot in the pass ID', () => {
+    expect(pathOf({ planning: { masterReviewPasses: [pass('v1.2')] } })).toBe(
+      'planning.masterReviewPasses[v1.2].reviewers'
+    )
+    expect(
+      pathOf({ implementation: { enabled: true, codeReviewPasses: [pass('v1.2')] } })
+    ).toBe('implementation.codeReviewPasses[v1.2].reviewers')
+    expect(
+      pathOf({
+        workflows: {
+          other: { extends: 'quick-build', implementation: { codeReviewPasses: [pass('v1.2')] } }
+        }
+      })
+    ).toBe('workflows.other.implementation.codeReviewPasses[v1.2].reviewers')
+  })
+
+  it('blames the agents of a workflow that breaks a valid top-level slot', () => {
+    const agents = { 'claude-opus': claude }
+    const proposals = { proposals: { agents: ['agy-gemini'] } }
+    expect(
+      pathOf({
+        defaultWorkflow: 'mine',
+        agents: two,
+        planning: proposals,
+        workflows: { mine: { extends: 'plan-standard', agents } }
+      })
+    ).toBe('workflows.mine.agents')
+    expect(
+      pathOf({
+        agents: two,
+        implementation: { builder: { agent: 'agy-gemini' } },
+        workflows: { other: { extends: 'quick-build', agents } }
+      })
+    ).toBe('workflows.other.agents')
+  })
+
+  it('points at the agents map that lacks the agent of a preset slot', () => {
+    const agents = { 'claude-opus': claude }
+    expect(pathOf({ agents })).toBe('agents')
+    expect(
+      pathOf({
+        defaultWorkflow: 'mine',
+        workflows: { mine: { extends: 'plan-standard', agents } }
+      })
+    ).toBe('workflows.mine.agents')
+    expect(pathOf({ workflows: { other: { extends: 'plan-standard', agents } } })).toBe(
+      'workflows.other.agents'
+    )
+  })
+
+  it('does not blame a top-level slot that a named workflow ignores', () => {
+    const issues = issuesOf({
+      agents: { 'claude-opus': claude },
+      planning: {
+        proposals: { agents: ['claude-opus'] }
+      },
+      workflows: { other: { extends: 'plan-standard' } }
+    })
+    expect(issues).toEqual([
+      expect.objectContaining({
+        path: 'agents',
+        message: expect.stringContaining("Workflow 'other'")
+      })
+    ])
+  })
+})
+

@@ -196,8 +196,12 @@ describe('sandbox alerts', () => {
         ...sandbox
       }
     })
-  const login = (agentId: string, available: boolean) => ({
-    provider: 'claude-code' as const,
+  const login = (
+    agentId: string,
+    available: boolean,
+    provider: 'claude-code' | 'codex' | 'opencode' = 'claude-code'
+  ) => ({
+    provider,
     agentIds: [agentId],
     available,
     ...(available ? {} : { detail: 'In the Keychain.', remediation: 'Run `claude setup-token`.' })
@@ -228,14 +232,117 @@ describe('sandbox alerts', () => {
   it('names the token setup of a builder, less urgently when a fallback has a login', () => {
     const find = (logins: SandboxReadinessSection['logins']) =>
       evaluate({ logins }).find((a) => a.id === 'sandbox-builder-login-claude-opus')
-    expect(find([login('claude-opus', false), login('codex', false)])).toMatchObject({
+    expect(find([login('claude-opus', false), login('codex', false, 'codex')])).toMatchObject({
       severity: 'critical',
       remediation: 'Run `claude setup-token`.'
     })
-    const covered = find([login('claude-opus', false), login('codex', true)])
+    const covered = find([login('claude-opus', false), login('codex', true, 'codex')])
     expect(covered?.severity).toBe('warning')
     expect(covered?.detail).toContain("fall back to 'codex'")
     // Only builders matter here.
-    expect(evaluate({ logins: [login('codex', false)] })).toEqual([])
+    expect(evaluate({ logins: [login('codex', false, 'codex')] })).toEqual([])
+  })
+
+  const factory = () => resolveEffectiveConfig({ version: 1, preset: 'full-factory' })
+  /** A full factory whose `claude-opus` runs on another provider or model. */
+  const rebound = (provider: 'codex' | 'opencode', model: string, fallbacks: string[] = []) => {
+    const config = factory()
+    config.agents['claude-opus'] = { ...config.agents['claude-opus']!, provider, model }
+    config.fallbacks['claude-opus'] = fallbacks
+    return config
+  }
+  const evaluateConfigs = (
+    configs: ReturnType<typeof factory>[],
+    logins: SandboxReadinessSection['logins']
+  ) =>
+    collectAuthAlerts({
+      config: factory(),
+      agents: [],
+      ghInstalled: false,
+      headless: BASE_HEADLESS,
+      hostname: 'laptop',
+      buildingConfigs: configs.map((config, i) => ({ workflow: i === 0 ? null : `w${i}`, config })),
+      sandbox: {
+        enabled: true,
+        configuredBackend: 'auto',
+        selected: 'docker',
+        tried: ['docker'],
+        backends: [],
+        git: { ok: true, version: '2.50', minimum: '2.41' },
+        logins
+      }
+    })
+
+  it('names the login of the provider that the config binds the agent to', () => {
+    const alerts = evaluateConfigs(
+      [rebound('codex', 'gpt')],
+      [login('claude-opus', true), login('claude-opus', false, 'codex')]
+    )
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toMatchObject({ id: 'sandbox-builder-login-claude-opus' })
+    expect(alerts[0]!.title).toContain('(codex)')
+  })
+
+  it('tells two OpenCode models of one agent apart', () => {
+    const alerts = evaluateConfigs(
+      [rebound('opencode', 'a/one'), rebound('opencode', 'b/two')],
+      [
+        { ...login('claude-opus', true, 'opencode'), model: 'a/one' },
+        { ...login('claude-opus', false, 'opencode'), model: 'b/two' }
+      ]
+    )
+    expect(alerts.map((a) => a.id)).toEqual(['sandbox-builder-login-claude-opus-opencode-b/two'])
+    expect(alerts[0]!.title).toContain('b/two')
+  })
+
+  it('lets the worst severity win, whatever the order', () => {
+    const covered = factory()
+    covered.fallbacks['claude-opus'] = ['codex']
+    const bare = factory()
+    bare.fallbacks['claude-opus'] = []
+    const logins = [login('claude-opus', false), login('codex', true, 'codex')]
+    for (const configs of [[covered, bare], [bare, covered]]) {
+      const alerts = evaluateConfigs(configs, logins)
+      expect(alerts).toHaveLength(1)
+      expect(alerts[0]).toMatchObject({ severity: 'critical' })
+      expect(alerts[0]!.detail).not.toContain('fall back')
+    }
+  })
+
+  it('keeps the alert ID of one binding while another one starts to work', () => {
+    const configs = [factory(), rebound('codex', 'gpt')]
+    const ids = (claudeWorks: boolean) =>
+      evaluateConfigs(configs, [
+        login('claude-opus', claudeWorks),
+        login('claude-opus', false, 'codex')
+      ]).map((a) => a.id)
+    expect(ids(false)).toEqual([
+      'sandbox-builder-login-claude-opus-claude-code',
+      'sandbox-builder-login-claude-opus-codex'
+    ])
+    expect(ids(true)).toEqual(['sandbox-builder-login-claude-opus-codex'])
+  })
+
+  it('skips fallbacks that the config does not define', () => {
+    const config = factory()
+    delete config.agents['agy-gemini']
+    delete config.agents['opencode']
+    const logins = [login('claude-opus', false), login('codex', true, 'codex')]
+    expect(evaluateConfigs([config], logins)[0]?.detail).toContain("fall back to 'codex'")
+    expect(evaluateConfigs([config], [login('claude-opus', false)])[0]?.severity).toBe('critical')
+  })
+
+  it('warns about each workflow that cannot build', () => {
+    const alerts = evaluate({
+      workflowAgentProblems: [
+        { workflow: 'a', detail: 'No builder.' },
+        { workflow: 'b', detail: 'No reviewer.' }
+      ]
+    })
+    expect(alerts.map((a) => [a.id, a.severity, a.detail])).toEqual([
+      ['local-build-agents-a', 'warning', 'No builder.'],
+      ['local-build-agents-b', 'warning', 'No reviewer.']
+    ])
+    expect(alerts[0]!.title).toContain("'a'")
   })
 })

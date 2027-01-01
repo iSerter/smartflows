@@ -698,3 +698,58 @@ describe('config errors', () => {
     expect(loadProjectConfig(own)).toMatchObject({ existsOnDisk: true, raw: { version: 1 } })
   })
 })
+
+describe('build problems per workflow', () => {
+  const ok = { installed: true, authStatus: 'ok', authMethod: 'oauth' }
+  const withoutCodex = (config: object) => {
+    const params = setup(config, { sandboxRegistry: registryOf([]) })
+    params.registry = {
+      detectAll: async () => ({
+        'claude-code': ok,
+        antigravity: ok,
+        codex: { installed: false, authStatus: 'missing' },
+        opencode: ok
+      })
+    } as unknown as CliAgentRegistry
+    return params
+  }
+  const codexOnly = {
+    extends: 'full-factory',
+    implementation: { builder: { agent: 'codex' } },
+    fallbacks: { codex: [] }
+  }
+  const buildAlerts = (alerts: { id: string }[]) =>
+    alerts.filter((a) => a.id.startsWith('local-build-agents'))
+
+  it('names every broken workflow of a healthy project', async () => {
+    const params = withoutCodex({
+      preset: 'full-factory',
+      workflows: { one: codexOnly, two: codexOnly }
+    })
+    const report = await runDoctor(params)
+    expect(report.sandbox!.agentProblem).toBeUndefined()
+    expect(report.sandbox!.workflowAgentProblems?.map((p) => p.workflow)).toEqual(['one', 'two'])
+    for (const alerts of [report.alerts, await collectAlertsForProject(params)]) {
+      expect(buildAlerts(alerts)).toMatchObject([
+        { id: 'local-build-agents-one', severity: 'warning' },
+        { id: 'local-build-agents-two', severity: 'warning' }
+      ])
+    }
+  })
+
+  it('names a broken default workflow once', async () => {
+    const params = withoutCodex({ defaultWorkflow: 'mine', workflows: { mine: codexOnly } })
+    const report = await runDoctor(params)
+    expect(report.sandbox!.agentProblem).toMatch(/^Default workflow 'mine': /)
+    expect(report.sandbox).not.toHaveProperty('workflowAgentProblems')
+    for (const alerts of [report.alerts, await collectAlertsForProject(params)]) {
+      expect(buildAlerts(alerts)).toMatchObject([
+        {
+          id: 'local-build-agents',
+          severity: 'critical',
+          detail: expect.stringMatching(/^Default workflow 'mine': /)
+        }
+      ])
+    }
+  })
+})
