@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-31T08:46:45.639Z",
+  "id": "run-01-end",
+  "runId": "run-01",
+  "outcome": "paused",
+  "reasons": [
+    {
+      "reason": "baseline-red",
+      "scopeId": "baseline",
+      "message": "The base already fails before any subtask ran. 1 of 2 check(s) failed: `pnpm test --maxWorkers=4 --minWorkers=1` (exit code 1) Commit a fix to branch 'smartflows/11-workflow-followups', or acknowledge the failure to continue anyway.",
+      "evidencePaths": [
+        "baseline/check-01.json"
+      ]
+    }
+  ],
+  "tipSha": "fd17fd60ddb0aa2d978a8e2ff4b998ba91921e5c"
+}

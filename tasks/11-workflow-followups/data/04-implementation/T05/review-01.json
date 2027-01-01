@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T09:33:00.294Z",
+  "id": "review-01",
+  "scopeId": "T05",
+  "kind": "code",
+  "runId": "run-02",
+  "buildId": "build-01",
+  "passId": "code-review",
+  "rubric": "builtin:code-review",
+  "reviewerAgentId": "claude-opus-medium",
+  "family": "anthropic",
+  "configuredModel": "opus",
+  "reportedModel": "claude-opus-5-6",
+  "authorAgentIds": [
+    "claude-sonnet"
+  ],
+  "sameFamilyWarning": true,
+  "treeSha": "f21ebae28cb43610bea14557b24499035bffd831",
+  "codeTreeSha": "ad3128bbaa50f0fe7af9298909fb1c1b0776ff37",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved with no blocking findings. I read the full intake worker and manager, the end of the gate sync, and `createTask`, `ensureTaskWorktree` and the worktree index. I did not run the tests.\n\n- #15: the task lookup sits right after the author check and requires a matching `issueNumber`. It skips both workflow checks, and a task that already has proposals gets no second batch.\n- #16: only the two workflow errors are caught. `createTask` resolves the workflow before it writes anything, so the worktree can be reused cleanly.\n- #17: all five close paths, `removeTask` and the closing sync clear the alert. Trigger outcomes and `githubPostingDisabled` are kept.\n- #18: the runner matches the plan. `drainPromise` never rejects, `drainOnce` is async, waiting drains re-check synchronously, and a restart in `finally` cannot overlap another pass.\n- #19: `reconcileProject` kicks on every path except the early returns.\n\nThe new tests cover rows 15 to 19 of the matrix, and the diff weakens no existing test.",
+  "findings": [],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "If a pass fails and the project is then disabled, `teardownProject` leaves `github-intake-error-<projectId>` in `alertsByProject`, because only a later successful pass clears it. Other automation alerts already behave this way and the spec does not ask for more. Clearing it on teardown would avoid a stale warning.",
+    "In `intake.test.ts`, the comment on `countReads` says it counts passes, but its only use asserts that the store is not read at all after `stop()`. The helper could be inlined.",
+    "`docs/dev-guide/github-automation.md` is not updated here. The plan assigns documentation to a later subtask, so this is expected."
+  ],
+  "unsandboxed": true
+}

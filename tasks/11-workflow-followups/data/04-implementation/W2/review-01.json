@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T10:31:43.487Z",
+  "id": "review-01",
+  "scopeId": "W2",
+  "kind": "integration",
+  "runId": "run-02",
+  "passId": "integration-review",
+  "rubric": "builtin:integration-review",
+  "reviewerAgentId": "agy-gemini",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-high",
+  "authorAgentIds": [
+    "claude-sonnet"
+  ],
+  "sameFamilyWarning": false,
+  "treeSha": "1239033d9ab93d471b260e3a72d5f0761758a881",
+  "codeTreeSha": "cf984263cd33f3c8f02abb9df13f9a4bca8d2e9f",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved for merge. Reviewed wave 2 (T08: browser tests, developer guides, and CHANGELOG.md) together with the integrated build across all 20 findings in the approved Master Plan. Verified all shared contracts and invariants across server, engine, CLI, GitHub automation, and web UI: no leftovers of workflowSummariesEqual, old buildingConfigs shapes, or fresh diskSha in resolveConflict accept-candidate; WorkflowCatalogEntryWire.differsFromProject, SandboxReadinessSection.workflowAgentProblems (matched with DoctorTab SandboxReport), ConflictIdentity/expectedConflict with HTTP 409 handling and CLI exit code 42, gateReadyToMerge, statusAfterRun across all 11 post-work exits, ServerOutcomeUnknownError with read-only verification in workflowCommands, GitHub intake existing-task bypass, worktree-race requeue, alert clearing across all close paths, single-runner kick/drain with github-intake-error-<projectId>, and standby-host reconcile kicks without disk-watch triggers; Settings agent reference checks, (not defined) rendering across all three editors, own-property preset/defaultWorkflow guards, and safe workflow selection; New Task form Open the task and unavailable/deleted workflow handling; and documentation accuracy across architecture.md, github-automation.md, quickstart.md, and CHANGELOG.md. All deterministic checks in check-results.json passed (pnpm typecheck and 144 test files / 2032 tests).",
+  "findings": [],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "check-results.json verifies pnpm typecheck and pnpm test (144 files, 2032 tests), while pnpm test:browser is not part of the automated wave check runner; confirm pnpm test:browser has passed before merging.",
+    "Follow-up recorded in the Master Plan remains intentionally out of scope: delegateActionToServer treats a lost connection as offline and could start a planning run twice without a change token.",
+    ".agents/skills/smartflows/SKILL.md was intentionally left untouched as manual work per the T08 specification."
+  ],
+  "unsandboxed": true
+}

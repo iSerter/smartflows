@@ -1,0 +1,153 @@
+{
+  "version": 1,
+  "id": "M-R02",
+  "createdAt": "2026-12-31T08:24:04.140Z",
+  "passId": "sufficiency",
+  "rubric": "builtin:plan-sufficiency",
+  "reviewerAgentId": "agy-gemini",
+  "configuredModel": "gemini-4-neon-high",
+  "modelSource": "configured",
+  "family": "google",
+  "briefSha256": "bd425b1c211136d37a406ed06de4b47a8e933badcdd519e919176b013deb2e78",
+  "targetSha256": "9512c3051d6fe0d1ea2e6442e93c287c6b2213729c807f846a33bd9eb8639245",
+  "inputNoteIds": [],
+  "approved": true,
+  "summary": "Master Plan `02-master-plan.md` passes sufficiency review (`M-R02`) with zero BLOCKER or MAJOR issues. All 20 open findings from `00-task-brief.md` are concretely specified against the codebase at `fd17fd6` with explicit data contracts, error handling, locking/CAS concurrency guarantees (fully resolving `M-R01-B01`), a comprehensive test matrix, and disjoint Wave 1 file ownership suitable for deterministic subtask decomposition. All 19 `adopted` entries in `data/02-findings-ledger.json` were spot-checked and verified in substance under their cited headings.",
+  "rubricChecks": [
+    {
+      "criterion": "Concrete data contracts and file paths for deterministic subtask decomposition",
+      "passed": true,
+      "notes": "All wire/internal contract additions (`WorkflowCatalogEntryWire.differsFromProject`, `SandboxReadinessSection.workflowAgentProblems` mirrored in `DoctorTab.tsx`'s `SandboxReport`, `ConflictIdentity` and `expectedConflict` in `locks.ts`, `PostToServerResult` `code` and `ServerOutcomeUnknownError` in `serverClient.ts`) are explicitly typed and verified against existing codebase files (`wireTypes.ts`, `configLoader.ts`, `DoctorTab.tsx`, `locks.ts`, `serverClient.ts`, `workflows.ts`, `state.ts`, `intake.ts`, `settingsModel.ts`, `workflowSettings.ts`, `NewTaskSheet.tsx`). Every cited file path and line reference matches the repository at `fd17fd6`."
+    },
+    {
+      "criterion": "Error handling, failure modes, and edge cases",
+      "passed": true,
+      "notes": "All 20 findings from `00-task-brief.md` have explicit dispositions (19 fixed with tests, #14 comment-only closed with reason). Edge cases are thoroughly enumerated: undefined fallback agents (#1), multi-workflow local build problems and default deduplication (#2), bracketed pass-list paths and non-inherited top-level slots (#5), deleted plan `(deleted)` handling and post-conflict edits (#11), narrow config-load failure guard in `statusAfterRun` across all 11 exit points plus `addHumanNote` (#20), `ECONNREFUSED` vs unknown network/2xx body outcomes (#12), already-requeued records and hand-planned tasks (#15), selective workflow-error catch around `createTask` (#16), five close paths plus `removeTask` and `sync` (#17), unhandled rejection elimination and failure alerting (#18), and prototype/non-string config values (#6, #9)."
+    },
+    {
+      "criterion": "Concurrency, locking, and CAS invariants",
+      "passed": true,
+      "notes": "`M-R01-B01` is fully resolved: early `manifest.conflict = undefined` clears are removed from both `accept-candidate` and `merge`; `accept-candidate` passes `conflict.humanSha256` (or `null` for `(deleted)`) instead of a freshly read `diskSha` and runs `assertSameConflict` and `assertNoLiveMaster` inside `commitMasterPlanWithCas`'s `task.lock`; `keep-human` runs both assertions inside its existing `withTaskLock`; `merge` checks `expectedConflict` inside `registerInFlightCommand`'s lock before creating a lease or invoking `onStarted` and binds CAS to the SHA of the human text read for the merge note. `task.lock` remains short-lived and non-reentrant with `reapStaleInFlightRuns` preceding it. For #18, the shared `IntakeWorker` runner (`startPasses`/`runPasses`) prevents overlapping passes, preserves kicks arriving during both normal and failing passes, and relies on `async drainOnce` yielding before `finally`."
+    },
+    {
+      "criterion": "Verification strategy, regression tests, and final gate",
+      "passed": true,
+      "notes": "The test matrix maps every finding (#1–#20, excluding comment-only #14) to concrete test files and scenarios, including 9 explicit concurrency/CAS scenarios for #11, preservation of `engine.test.ts:934-940`, CLI coverage for #13, browser E2E tests for #4 and #8, doc/changelog updates, leftover searches, and the required `pnpm typecheck && pnpm test` and `pnpm test:browser` final gates."
+    },
+    {
+      "criterion": "Subtask decomposition and disjoint file ownership",
+      "passed": true,
+      "notes": "Work is decomposed into 3 waves (Wave 0: S1 catalog contract; Wave 1: S2–S7 with completely disjoint file ownership including `locks.ts` owned exclusively by S3 and render tests separated from `implementationSettings.test.ts`; Wave 2: S8 E2E tests and docs), enabling deterministic parallel decomposition without merge conflicts."
+    },
+    {
+      "criterion": "Adoption spot-check of data/02-findings-ledger.json",
+      "passed": true,
+      "notes": "All 19 `adopted` entries in `data/02-findings-ledger.json` (including `M-R01-B01` and all `P01-R01` / `P02-R01` findings and must-adopts) were checked against `02-master-plan.md` under their cited `targetHeading` and verified to appear in full technical substance."
+    }
+  ],
+  "spotChecks": [
+    {
+      "findingId": "M-R01-B01",
+      "targetHeading": "### Conflict choices during a resolution (#11)",
+      "verifiedInSubstance": true,
+      "notes": "Substantively addressed in `### Conflict choices during a resolution (#11)`: `accept-candidate` removes the fresh `diskSha` read and passes `conflict.humanSha256 === '(deleted)' ? null : conflict.humanSha256` plus `expectedConflict` into `commitMasterPlanWithCas`, where `assertNoLiveMaster` and `assertSameConflict` execute inside the commit lock; `merge` checks `expectedConflict` inside `registerInFlightCommand`'s lock before recording a lease or calling `onStarted`, throwing `CommandConflictError` (HTTP 409); S3 owns `locks.ts` with 9 concrete test scenarios."
+    },
+    {
+      "findingId": "P01-R01-A01",
+      "targetHeading": "### Conflict choices during a resolution (#11)",
+      "verifiedInSubstance": true,
+      "notes": "Removes early `manifest.conflict = undefined` in both `merge` (`workflows.ts:3528-3532`) and `accept-candidate` (`workflows.ts:3489-3493`), relying on `commitMasterPlanWithCas` to clear or replace `manifest.conflict` atomically."
+    },
+    {
+      "findingId": "P01-R01-F01",
+      "targetHeading": "### Conflict choices during a resolution (#11)",
+      "verifiedInSubstance": true,
+      "notes": "`accept-candidate` no longer clears the conflict prior to commit, checks commit outcome, emits `emitTaskUpdated(slug, 'CONFLICT', ...)` on `conflict`, leaves the user's file untouched, and throws `CommandConflictError`."
+    },
+    {
+      "findingId": "P02-R01-A07",
+      "targetHeading": "### Conflict choices during a resolution (#11)",
+      "verifiedInSubstance": true,
+      "notes": "`resolveConflict` calls `reapStaleInFlightRuns` first; `keep-human` and `accept-candidate` call `assertNoLiveMaster` inside their respective `withTaskLock` sections and throw `CommandConflictError` (409), while `registerInFlightCommand` blocks a second `master` for `merge`."
+    },
+    {
+      "findingId": "P02-R01-F01",
+      "targetHeading": "### Conflict choices during a resolution (#11)",
+      "verifiedInSubstance": true,
+      "notes": "`keep-human` guards against live `master` runs in its lock; `merge` checks conflict identity in `registerInFlightCommand` and uses the SHA of the human text read for the merge note; UI offers \"Watch live\" and disables conflict actions for any live `master` run in `inFlightRuns`."
+    },
+    {
+      "findingId": "P01-R01-A02",
+      "targetHeading": "### GitHub intake (#15 to #19)",
+      "verifiedInSubstance": true,
+      "notes": "Provides concrete `startPasses`/`runPasses` implementation catching failed drains, raising warning `github-intake-error-<projectId>`, and clearing it on the next successful pass."
+    },
+    {
+      "findingId": "P01-R01-F02",
+      "targetHeading": "### GitHub intake (#15 to #19)",
+      "verifiedInSubstance": true,
+      "notes": "`kick()` attaches `.catch(() => {})` to `startPasses(...)`, `drainPromise = run.catch(() => {})` never rejects, and Test Matrix #18 verifies an HTTP 500 in a kicked pass raises an alert without unhandled rejection and allows a later kick to recover."
+    },
+    {
+      "findingId": "P02-R01-F02",
+      "targetHeading": "### GitHub intake (#15 to #19)",
+      "verifiedInSubstance": true,
+      "notes": "Single shared runner (`kick` + `drain` -> `startPasses`/`runPasses`) handles rejections, re-checks `rerunRequested && !this.stopped` in `finally` after failures without looping, and serializes overlapping `drain()` callers in a `while (this.drainPromise)` loop."
+    },
+    {
+      "findingId": "P02-R01-A09",
+      "targetHeading": "### GitHub intake (#15 to #19)",
+      "verifiedInSubstance": true,
+      "notes": "`processOne` checks `readIndex` for `rec.slug` and `data/manifest.json` right after issue and author checks, skipping workflow selection and both workflow checks, clearing the workflow alert (repairing already-requeued records), and skipping a second batch if proposals already exist."
+    },
+    {
+      "findingId": "P02-R01-A01",
+      "targetHeading": "### Sandbox login alerts (#1)",
+      "verifiedInSubstance": true,
+      "notes": "Groups sandbox login alerts by agent ID, provider, and OpenCode model with worst-severity-wins semantics (critical without fallback if any workflow lacks a usable fallback), independent of workflow order; also counts distinct bindings across all building configs for stable IDs."
+    },
+    {
+      "findingId": "P02-R01-F03",
+      "targetHeading": "### Sandbox login alerts (#1)",
+      "verifiedInSubstance": true,
+      "notes": "`loginForAgent` explicitly checks `Object.hasOwn` on `config.agents` and returns `undefined` for undefined fallback agents, with a regression test covering custom `agents` + inherited preset fallbacks + missing login."
+    },
+    {
+      "findingId": "P02-R01-A02",
+      "targetHeading": "### Build problems per workflow (#2)",
+      "verifiedInSubstance": true,
+      "notes": "Adds `workflowAgentProblems?: { workflow: string; detail: string }[]` alongside `agentProblem`, updates `alerts.ts`, `describeSandbox`, and `DoctorTab.tsx`, keeps `SandboxDoctorSection` and `SandboxReport` equal, and deduplicates a named default workflow's matching problem."
+    },
+    {
+      "findingId": "P02-R01-A10",
+      "targetHeading": "### Where a save error is reported (#5)",
+      "verifiedInSubstance": true,
+      "notes": "Specifies the three-step attribution helper in `configLoader.ts` (workflow slot -> inherited top-level slot or `workflows.<name>.agents` if workflow replaced `agents` -> missing `agents` map), cuts bracketed pass-list paths at `[` before lookup, and limits named-workflow top-level inheritance to `implementation.builder`."
+    },
+    {
+      "findingId": "P02-R01-A05",
+      "targetHeading": "### Settings (#3, #4, #6, #9)",
+      "verifiedInSubstance": true,
+      "notes": "Shared unknown-agent helper renders `<id> (not defined)` across `PlanningTab`, `PassesTab`, and explicit reviewers in `PassListEditor` inside `ImplementationTab`."
+    },
+    {
+      "findingId": "P02-R01-A06",
+      "targetHeading": "### New Task form (#8)",
+      "verifiedInSubstance": true,
+      "notes": "Refuses submission only when `(!created || sendToPlanning) && !selectedAvailable`, disables \"Start planning\" while unavailable even after creation, keeps \"Open the task\" working once created, and treats a named workflow removed from the catalog as unavailable."
+    },
+    {
+      "findingId": "P02-R01-A11",
+      "targetHeading": "### Documentation",
+      "verifiedInSubstance": true,
+      "notes": "`### Documentation` lists every doc file and `CHANGELOG.md` to update, `### Outcome per finding` gives the closing record for all 20 findings (including #14's reason), and `### Subtasks and file ownership` assigns disjoint files to all Wave 1 subtasks."
+    }
+  ],
+  "blockingIssues": [],
+  "nonBlockingNotes": [
+    "For #11 (`commitMasterPlanWithCas`), if `expectedConflict` is provided, consider calling `reapStaleInFlightRuns(params.taskDir)` before `withTaskLock` inside `commitMasterPlanWithCas` (in addition to `resolveConflict`) so direct callers and unit tests in `locks.conflict.test.ts` cannot be blocked by dead `master` leases.",
+    "For #5 (`configLoader.ts`), since S2 does not modify `src/schemas/presets.ts`, the helper checking step 2 (\"workflow replaces `agents` and so breaks a valid top-level slot\") can verify the top-level slot against top-level/preset `agents` directly in `configLoader.ts` without needing a new field on `WorkflowUnavailableError`.",
+    "For #3 (`findAgentReferences` in `settingsModel.ts`), when `defaultWorkflow` is a named project workflow without its own `agents`, ensure preset-inherited slots of `defaultWorkflow` use the same `workflows.<defaultWorkflow>.` prefix in both the default evaluation and the workflow loop so deduplication collapses them cleanly.",
+    "For #8 (`NewTaskSheet.tsx`), treat a missing catalog entry as unavailable only when `selectedChoice !== null` so an empty/loading catalog does not falsely mark the default `Project default` selection unavailable."
+  ]
+}

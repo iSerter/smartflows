@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T08:33:59.765Z",
+  "id": "build-01",
+  "scopeId": "T04",
+  "runId": "run-02",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "eac7de7cdf466382ad0886ccaace7d33e4029ce1",
+  "baseTreeSha": "5cb7d1feb71c67cfd0066b666d63cba9757a50da",
+  "startTreeSha": "5cb7d1feb71c67cfd0066b666d63cba9757a50da",
+  "treeSha": "f5fb72fb765c66f5987f45c2faa22acb569acd76",
+  "codeTreeSha": "f872b97c22f941737b8a80db8886195808b78bae",
+  "checkpointRef": "refs/smartflows/11-workflow-followups/T04/build-01",
+  "subtaskSpecSha256": "affa4444b24959ea57e361bb5fbb08b8a89de1366a002e54428266ce967089ec",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/cli/serverClient.test.ts",
+      "src/cli/serverClient.ts",
+      "src/cli/workflowCommands.test.ts",
+      "src/cli/workflowCommands.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented finding #12 and added the #13 tests. `pnpm typecheck` passes, and `serverClient.test.ts`, `workflowCommands.test.ts` and `trigger.test.ts` pass (43 tests). I did not run the full suite.\n\n**#12, `serverClient.ts`:**\n- An `offline` result now carries the connection error `code` when there is one. A non-string code, such as an abort's numeric one, is left out.\n- `delegateSetWorkflowToServer` falls back to the local write only for a missing token, a server already offline, or `ECONNREFUSED`.\n- Any other lost connection, or a 2xx answer with no readable result, now throws the new `ServerOutcomeUnknownError`.\n\n**#12, `workflowCommands.ts`:** on that error the CLI reads the task from disk. If the choice matches the target, it prints the normal success line. Otherwise, or if the read fails, it exits 1 with the specified message and writes nothing more.\n\n**#13:** the new tests found no bug, so no file belonging to another subtask changed.\n- The `review` preview counts the task workflow's first proposal agent. The review run itself can pick a different reviewer, so the test checks only the preview line.\n- The `implement` preview test stubs sandbox selection, because a source checkout has no built `guest-runner.mjs`.\n\nI wrote the #12 fix and its tests together, so I did not watch those tests fail on the old code first, as the Master Plan asks.",
+    "testsAdded": [
+      "src/cli/serverClient.test.ts",
+      "src/cli/workflowCommands.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T10:02:52.382Z",
+  "id": "review-01",
+  "scopeId": "T07",
+  "kind": "code",
+  "runId": "run-02",
+  "buildId": "build-01",
+  "passId": "code-review",
+  "rubric": "builtin:code-review",
+  "reviewerAgentId": "claude-opus-medium",
+  "family": "anthropic",
+  "configuredModel": "opus",
+  "reportedModel": "claude-opus-5-6",
+  "authorAgentIds": [
+    "claude-sonnet"
+  ],
+  "sameFamilyWarning": true,
+  "treeSha": "54e0bfb041fc756b2665a370b2d46790e637337a",
+  "codeTreeSha": "1bcd0afa8c56f23dd467b9417b52cb7a5943e037",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved with no findings. I read the form, the model, its tests, the server's catalog builder and the preview hook.\n\n- **#7:** The hint depends only on `differsFromProject === true`, which `describeWorkflows` sets on the named default entry. `workflowSummariesEqual`, the browser's `namedDefaultDiffersFromProject` and `stringArrayEqual` are gone from the source, and no fallback comparison remains.\n- **#8 availability:** `workflowAvailability` covers all the specified cases: a catalog entry, a vanished named workflow, and \"Project default\" with an empty catalog.\n- **#8 form:** The submit guard matches the required condition. \"Open the task\" works once the task exists, and both planning buttons are disabled while the workflow is unavailable. The select keeps the picked name, the reason is shown without a catalog entry, and the preview request is off.\n- **Tests:** They exercise the new flag and availability decisions and would fail under the old behaviour. The replaced test covered only the removed comparison.\n\nI ran no tests myself. The recorded typecheck, full test run and `guards.test.ts` all passed. The component wiring was checked by reading only, because its browser test belongs to T08.",
+  "findings": [],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "While the workflow is unavailable, the preview query is disabled, so `BatchPreviewBox` keeps showing \"calculating…\" although no count is coming. Unavailable catalog entries already behaved this way; vanished workflows now do too. The spec only asks for the preview to stay off, and the planning button is disabled, so this is cosmetic.",
+    "In `NewTaskSheet.tsx`, the `selectedEntry &&` before `differsFromDefault` is logically redundant, but it narrows the type for `selectedEntry.name`, so it is fine to keep."
+  ],
+  "unsandboxed": true
+}

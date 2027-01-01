@@ -1,0 +1,218 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-31T08:28:44.465Z",
+  "decomposerAgentId": "claude-opus",
+  "approvedMasterSha256": "9512c3051d6fe0d1ea2e6442e93c287c6b2213729c807f846a33bd9eb8639245",
+  "autoSerializedOverlaps": [],
+  "manualWork": [
+    {
+      "path": ".agents/skills/smartflows/SKILL.md",
+      "instructions": "After T03 has landed, update guardrail 3 (\"Exit Code `42` Means Human Gate Reached\"). Add `smartflows resolve-conflict` to the list of commands that exit with `42`, and add this sentence: \"`smartflows resolve-conflict` exits with `42` when the task still has a conflict afterwards, for example because the plan was edited again during a merge. Show it to the human and let them choose again.\" The rest of the file does not describe behavior that this plan changes."
+    }
+  ],
+  "sizing": {
+    "targetSubtasks": {
+      "min": 3,
+      "max": 10
+    }
+  },
+  "subtasks": [
+    {
+      "id": "T01",
+      "slug": "catalog-contract",
+      "title": "Catalog contract: the server and CLI share `differsFromProject`",
+      "wave": 0,
+      "isSharedContractWave0": true,
+      "dependsOn": [],
+      "ownedPaths": [
+        "src/schemas/wireTypes.ts",
+        "src/schemas/workflowCatalog.ts",
+        "src/schemas/workflowLayers.test.ts",
+        "src/cli/workflowCommands.ts",
+        "src/cli/bin.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test src/schemas/workflowLayers.test.ts src/schemas/wireTypes.test.ts src/cli/workflowCommands.test.ts src/engine/configLoader.workflows.test.ts"
+      ],
+      "specMarkdown": "# T01: Catalog contract (finding #7, server and CLI part)\n\nMaster Plan sections: \"Difference from the project default (#7)\", \"Proposed Architecture & Data Flow\", and row 7 of \"Test matrix\".\n\nThis lands first because T07 reads the new flag, and T03 and T04 continue to edit `bin.ts` and `workflowCommands.ts` after the imports have moved.\n\n## Changes\n\n1. `src/schemas/wireTypes.ts`: add `differsFromProject?: boolean` to `WorkflowCatalogEntryWire`, with a short comment: set only on the entry named like the project's default when its full config differs from following the project. The file must stay free of imports from Node, Zod and the engine.\n2. `src/schemas/workflowCatalog.ts`: move `stableStringify` and `namedDefaultDiffersFromProject(raw, workflowName)` here from `src/cli/workflowCommands.ts:21-56`, with their doc comment. Export `namedDefaultDiffersFromProject`. Keep `stableStringify` private.\n3. `describeWorkflows`: set `differsFromProject: true` on the entry whose name is the project's default and whose full config differs. That can be a project workflow or a built-in preset. Otherwise **omit the key** (do not write `false`). Never set it on the `project-default` entry (`choice: null`) or on an unavailable entry. `describeWorkflows` must still never throw because of a broken workflow.\n4. `src/cli/workflowCommands.ts` and `src/cli/bin.ts` (import near line 41, use near line 359): import the function from `../schemas/workflowCatalog`. Do not leave a re-export behind. CLI output stays the same, except that `smartflows workflows --json` now includes the new optional field.\n\nLeave the separate `stableStringify` in `src/engine/workflowChange.ts` alone. The browser part (`web/`) belongs to T07: its function of the same name in `workflowModel.ts` stays until then.\n\n## Tests (`workflowLayers.test.ts`)\n\nWrite them first.\n\n- The project's default is a named workflow or preset, and a top-level slot changes only the synthesis agent. The summaries are equal, but `differsFromProject` is `true` on the default's named entry and absent on every other entry.\n- Equal configs: the key is absent (check with `'differsFromProject' in entry`).\n- A broken default workflow: no throw and no flag.\n\n## Acceptance criteria\n\n- There is exactly one implementation of the full-config comparison for the server and CLI.\n- Existing CLI tests pass unchanged."
+    },
+    {
+      "id": "T02",
+      "slug": "alerts-and-config-errors",
+      "title": "Sandbox login alerts, build problems per workflow and save error paths",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01"
+      ],
+      "ownedPaths": [
+        "src/engine/alerts.ts",
+        "src/engine/alerts.test.ts",
+        "src/engine/configLoader.ts",
+        "src/engine/configLoader.implementation.test.ts",
+        "src/engine/configLoader.workflows.test.ts",
+        "src/engine/pairing.ts",
+        "src/cli/implementCommands.ts",
+        "src/cli/implementCommands.test.ts",
+        "web/src/features/settings/DoctorTab.tsx",
+        "web/src/features/settings/implementationSettings.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test src/engine/alerts.test.ts src/engine/configLoader.implementation.test.ts src/engine/configLoader.workflows.test.ts src/cli/implementCommands.test.ts web/src/features/settings/implementationSettings.test.ts"
+      ],
+      "specMarkdown": "# T02: Alerts and config (findings #1, #2, #5, #14)\n\nMaster Plan sections: \"Sandbox login alerts (#1)\", \"Build problems per workflow (#2)\", \"Where a save error is reported (#5)\", \"Doc comment (#14)\", the matching rows of \"Edge Cases & Failure Modes\", and rows 1, 2, 5 and 14 of \"Test matrix\".\n\nWrite each regression test first and see it fail.\n\n## #1 Sandbox login alerts (`collectSandboxAlerts` in `alerts.ts`)\n\n- Replace `loginOf` with `loginForAgent(agentId, config, logins)`. It returns `undefined` when the config does not define the agent (`Object.hasOwn(config.agents, agentId)`). Otherwise it matches agent ID **and** provider, plus the model for OpenCode. `BuilderLoginDoctorEntry.model` is set only for OpenCode.\n- Look up fallbacks through the same function with the same config. Fallback chains may name undefined agents: skip them and never throw.\n- Remove `seenBuilderIds`. Group results by agent ID, provider and OpenCode model. The worst severity wins, whatever the order: if one workflow has a usable fallback and another has none, there is one critical alert that names no fallback.\n- Alert IDs: `sandbox-builder-login-<agentId>` while the agent has one binding. With several, **every** ID gets the provider suffix, plus the model for OpenCode. Count an agent's distinct bindings as builder across **all** building configs, including those whose login works. The OpenCode title names the model.\n\n## #2 Build problems per workflow\n\n- `buildingConfigs` becomes a list of `{ workflow: string | null; config }`. `null` is the project's own config. Export one named type for it. Update `evaluateNamedWorkflows`, `probeBuilderLogins`, `collectSandboxReadiness`, `collectAuthAlerts` (including its default of `[config]`), and both callers, `runDoctor` and `collectAlertsForProject`. `probeBuilderLogins` and `collectSandboxAlerts` receive plain configs.\n- `findMissingAgent` lives in `src/engine/implementation/preflight.ts`. Use it as it is.\n- Add `workflowAgentProblems?: { workflow: string; detail: string }[]` to `SandboxReadinessSection`. Leave it out when empty.\n- The loop at lines 634-649 no longer stops at the first problem. `agentProblem` describes only the `null` entry. Every named workflow with a problem gets its own entry.\n- Both callers pass the default workflow's name to `collectSandboxReadiness`, but only if `raw.defaultWorkflow` is an own key of `raw.workflows`. The `agentProblem` text then starts with `Default workflow '<name>':`. Skip the default workflow's own entry if its text equals the project's. Compare **before** adding the prefix.\n- `alerts.ts`: `local-build-agents` stays critical and keeps its ID. Each workflow problem becomes the warning `local-build-agents-<workflow>`, whose title names the workflow.\n- `describeSandbox` (`implementCommands.ts:506`): one extra line per workflow problem, in the style of the existing `agentProblem` line.\n- `DoctorTab.tsx`: add the same optional field to `SandboxReport` and show one notice per workflow. The summary pill still depends only on `agentProblem`. The type test in `implementationSettings.test.ts` must keep both types equal.\n\n## #5 Path of save errors (`saveProjectConfig`)\n\nAdd one pure helper that both the default check and the loop over workflows use. It turns the path of a `WorkflowUnavailableError` into a path that exists in the file, in the three steps of the plan section.\n\n- Slot lookup: cut the path at the first `[`, then take its first two parts. This also covers `implementation.builder.perWave[0]` and pass IDs that contain a dot. In steps 1 and 2 the reported path keeps its full form.\n- Step 2 (top level): for the project's own config, every top-level slot applies. For a **named** workflow, only `implementation.builder` of the checked slots is inherited, so never blame a top-level `planning.*` slot or a top-level review pass list.\n- Step 2, agents replaced by the workflow: report `workflows.<name>.agents` if the workflow has its own `agents` and the top-level slot is valid without them. Decide this directly in `configLoader.ts`, by checking the IDs in the top-level slot against `raw.agents`, or the base preset's agents if `raw.agents` is not set. `src/schemas/presets.ts` and the error class do not change.\n- Step 3 (preset slot): report the `agents` map that lacks the ID, which is `workflows.<name>.agents` if the workflow defines `agents`, otherwise `agents`.\n- If the loop reports a path outside `workflows.<name>`, add the workflow's name to the message.\n- An error without a path keeps today's behavior. Use `Object.hasOwn` for every lookup by a name from the config.\n\n## #14\n\nMove the type `ProposalForCrossReview` above the doc comment in `src/engine/pairing.ts:136-152`, so that the comment belongs to `assignCrossReviewers`. No behavior change and no test.\n\n## Tests\n\n- `alerts.test.ts`: give the `login()` helper a provider parameter. One agent ID with two providers, and with two OpenCode models: the right one is named. Critical wins in both orders. With two bindings the ID is the same whether one or both logins are missing. Custom `agents` with inherited preset fallbacks and a missing login does not throw. Workflow problems become warnings.\n- `configLoader.implementation.test.ts`: a healthy project with two broken workflows gives two named warnings and no `local-build-agents`. A broken named default is named once, both in `runDoctor` and in `collectAlertsForProject`.\n- `configLoader.workflows.test.ts`: slot from the workflow, the top level and the preset, each for the default and for another workflow. An unknown reviewer in `masterReviewPasses` and in `codeReviewPasses`, one with a dot in the pass ID. A workflow that replaces `agents` gives `workflows.<name>.agents`. A named workflow that fails on a preset slot does not blame the same top-level slot. A top-level `agents` that lacks a preset slot's agent gives `agents`.\n- `implementationSettings.test.ts`: Doctor renders one notice per workflow. T06 needs this file to keep working but does not edit it.\n\n## Acceptance criteria\n\n- No caller uses the old `buildingConfigs` shape.\n- `/api/alerts` and Doctor never throw because of an undefined fallback agent.\n- Alerts contain no secrets, only agent IDs, providers, models and the existing kind of detail text."
+    },
+    {
+      "id": "T03",
+      "slug": "engine-conflicts-and-status",
+      "title": "Conflict choices tied to the seen conflict, ready-to-merge gate and status after a run",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01"
+      ],
+      "ownedPaths": [
+        "src/engine/workflows.ts",
+        "src/engine/locks.ts",
+        "src/engine/state.ts",
+        "src/engine/locks.conflict.test.ts",
+        "src/engine/engine.test.ts",
+        "src/engine/engineEvents.test.ts",
+        "src/engine/taskWorkflow.test.ts",
+        "src/cli/bin.ts",
+        "web/src/model/taskPresentation.ts",
+        "web/src/model/taskPresentation.test.ts",
+        "web/src/features/workbench/TaskWorkspace.tsx",
+        "web/src/features/workbench/sheets/ConflictSheet.tsx"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test src/engine/locks.conflict.test.ts src/engine/locks.matrix.test.ts src/engine/engine.test.ts src/engine/engineEvents.test.ts src/engine/taskWorkflow.test.ts src/engine/state.implementation.test.ts web/src/model/taskPresentation.test.ts"
+      ],
+      "specMarkdown": "# T03: Engine (findings #10, #11, #20)\n\nMaster Plan sections: \"Ready to merge without a workflow (#10)\", \"Conflict choices during a resolution (#11)\", \"Broken config at the end of a run (#20)\", the matching rows of \"Edge Cases & Failure Modes\", \"Security & Policy Guardrails\", rows 10, 11 and 20 of \"Test matrix\", and the list \"Scenarios for #11\".\n\nThese findings stay together because all three change `workflows.ts`. Write each regression test first and see it fail.\n\n## #11 Conflict choices\n\n### `src/engine/locks.ts`\n\n- Add `ConflictIdentity { detectedAt; candidatePath }`, `assertSameConflict(manifest, expected)` and `assertNoLiveMaster(taskDir)`. Both throw `CommandConflictError` with a clear message. They must be called only while `task.lock` is held and must not take it themselves, because it is not reentrant.\n- `candidatePath` alone does not identify a conflict: a candidate that is staged again for the same revision reuses the path. Compare `detectedAt` too.\n- `registerInFlightCommand`: new optional `expectedConflict`. Check it inside the lock, next to `expectedWorkflow` and before the run is recorded.\n- `commitMasterPlanWithCas`: new optional `expectedConflict`. If it is set, run both checks first inside the lock, before any file is read or written. A refusal changes neither the plan, the manifest nor the staging files.\n- If `expectedConflict` is set, `commitMasterPlanWithCas` also calls `reapStaleInFlightRuns(params.taskDir)` **before** `withTaskLock`, so that a dead `master` lease cannot block a direct caller. Never call it inside the lock.\n\n### `resolveConflict` in `src/engine/workflows.ts`\n\nCall `reapStaleInFlightRuns`, then read `manifest.conflict` **once**. Take the identity and `humanSha256` from that read. Then follow the table in the plan section:\n\n- `keep-human`: both checks inside the existing `withTaskLock` that changes the manifest.\n- `accept-candidate`: remove the early `manifest.conflict = undefined` and the fresh `diskSha` read. Pass `expectedTargetSha256` from `conflict.humanSha256` (`null` for `(deleted)`) and `expectedConflict`. On the outcome `conflict`, call `emitTaskUpdated(slug, 'CONFLICT', …)` and then throw a `CommandConflictError` saying that the plan changed again and nothing was overwritten.\n- `merge`: remove the early clear. Run both checks under the lock before the note is added. Hash the human text that goes into the note, and pass the identity and that SHA to `runMaster` through an internal option.\n- `runMaster` passes the identity to `startCommand`/`registerInFlightCommand` and uses the given SHA as the initial `expectedTargetSha256`, instead of its own read. Its synthesis commits do **not** pass `expectedConflict`, because its own live run would be refused. The option must survive the delegation to a worktree engine.\n- The server route in `src/server/app.ts` already passes named fields only. Do not add the internal option there.\n\nEvery failure before the commit must leave `manifest.conflict` on disk. The merge note may remain.\n\n### CLI (`resolve-conflict` in `bin.ts`)\n\nIf the returned state still has `conflict`, print it in the style of the `master` command (`CAS CONFLICT: …` with the candidate path) and set `process.exitCode = 42`. Do not print \"Conflict resolved\". A `CommandConflictError` stays a normal error with exit code 1.\n\n### UI\n\n- Put one small helper in `taskPresentation.ts` that tells whether `state.inFlightRuns` contains a `master` run. `deriveNextAction` offers \"Watch live\" for a conflict if that is true or a `resolve-conflict` operation is running. A live run of another kind, such as `review`, still leads to `resolve-conflict`.\n- Use the helper to disable the conflict menu item (`TaskWorkspace.tsx:880`) and the confirm button in `ConflictSheet`.\n\n## #10 Ready to merge\n\nExtract the gate at `state.ts:263-267` into one exported function that takes the implementation state, the workflow issue and whether the task is closed. It returns `readyToMerge: false` for an open task with an issue, and leaves closed tasks alone. `evaluateTaskState` and `getImplementation` both use it. `getImplementation` finds the issue in `workflow.issue` from `getImplementationOwner`. No stored state.\n\n## #20 Status after a run\n\n- Extract the evaluation part of `getTaskStatus` (lines 875-894) into a private method that takes a resolved config, workflow and issue.\n- Add `statusAfterRun(slug, used)`, where `used` holds the config and workflow of the run. It calls `getTaskStatus`. Only if that throws **and** `loadProjectConfig(this.configRoot)` fails too does it evaluate the state with `used`. Rethrow the original error in every other case.\n- Replace `getTaskStatus` at the ten places in the plan's table, including both exits of `runPlanBatch`, all four of `runMaster` and the milestone in `runImplement`. `runMaster` also needs `manifest` from the result. Do not change calls that come **before** work starts.\n- `runImplement`: pass the run's `config` to `addHumanNote` after the build (line 3771).\n- The fallback describes finished work only and never starts a run. A valid file with a deleted task workflow keeps today's behavior.\n\n## Tests\n\n- `locks.conflict.test.ts` (new): scenario 6 with a resolved conflict, a replaced conflict and a live `master` run; a dead `master` lease does not block; `registerInFlightCommand` with a gone or changed conflict records nothing.\n- `engine.test.ts`, `engineEvents.test.ts`, `taskWorkflow.test.ts`: scenarios 1 to 5, 7 and 8. For scenario 4, let the fake registry's `detectAll` perform the `keep-human`. For scenario 5 no timing is needed. Also cover a plan edit during a merge: a new candidate is staged and nothing is overwritten.\n- The existing `accept-candidate` test (`engine.test.ts:934-940`) must pass **unchanged**.\n- `taskPresentation.test.ts`: scenario 9.\n- `taskWorkflow.test.ts`: #10 with a build that is ready to merge and a deleted workflow, checked through `getImplementation` and `getTaskStatus`. #20: break the file during Clarify and during the last review for `runPlanBatch`, and during `runMaster`, `runSplit` and `runImplement` with a note. Another error is still thrown.\n- Use fake agents and a temporary `SMARTFLOWS_HOME`.\n\n## Acceptance criteria\n\n- `resolveConflict` passes no freshly read SHA as `expectedTargetSha256`.\n- No agent run or network call happens under `task.lock`. The command conflict matrix and the length limits of the merge note do not change."
+    },
+    {
+      "id": "T04",
+      "slug": "cli-lost-connection",
+      "title": "CLI: unknown outcome after a lost connection, and missing workflow tests",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01"
+      ],
+      "ownedPaths": [
+        "src/cli/serverClient.ts",
+        "src/cli/serverClient.test.ts",
+        "src/cli/workflowCommands.ts",
+        "src/cli/workflowCommands.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test src/cli/serverClient.test.ts src/cli/workflowCommands.test.ts src/cli/trigger.test.ts"
+      ],
+      "specMarkdown": "# T04: CLI (findings #12, #13)\n\nMaster Plan sections: \"Lost connection after a workflow change (#12)\", \"CLI tests (#13)\", the two #12 rows of \"Edge Cases & Failure Modes\", and rows 12 and 13 of \"Test matrix\".\n\n## #12 `src/cli/serverClient.ts`\n\n- The `offline` variant of `PostToServerResult` gains `code?: string`. Fill it from `err.cause.code` (or `err.code`) and leave it out if there is none. Keep the `error` text as it is. `trigger.ts` and `implementCommands.ts` also use this type and need no change.\n- Export `class ServerOutcomeUnknownError extends Error`.\n- `delegateSetWorkflowToServer`:\n  - It returns `{ delegated: false }` only for a missing token, a server that was offline before the request, or `code === 'ECONNREFUSED'`.\n  - Any other `offline` result throws `ServerOutcomeUnknownError`.\n  - So does a 2xx answer without a readable body. `postToServer` reports that as `kind: 'ok'` with `json: null`. Treat a 2xx body without `state` that is not an explicit `ok: false` the same way.\n  - HTTP errors, 409 refusals and `ok: false` keep today's handling.\n- Do **not** change `delegateActionToServer` or the read-only `delegateWorkflowPreviewToServer`. See \"Explicit Non-Goals\".\n\n## #12 `src/cli/workflowCommands.ts`\n\nCatch `ServerOutcomeUnknownError` around the delegated change and read the task's current choice from disk through the engine.\n\n- If it equals the target (`null` means follow the project), print the normal success line with the task's current badge.\n- If it differs, or if reading fails, stop with exit code 1 and exactly this message:\n\n  `Lost the connection to smartflows serve while changing the workflow of '<slug>'. The change may have been applied or may still be in progress. Check it with: smartflows workflow <slug>`\n\n- Never send a second write, neither to the server nor through `engine.setTaskWorkflow`. Never say \"not applied\" in this case. The existing stale-token branch must not catch this error.\n- No message may contain the server token.\n\n## Tests for #12\n\nExtend the existing `startFakeWorkflowServer` and `createWorkflowHarness`:\n\n- The server applies the change and destroys the socket: success with the current badge.\n- The server destroys the socket without applying it: the message above, exit code 1, one write request in total, an unchanged manifest, and no \"not applied\".\n- A partial 200 body, once with the change applied and once without: same handling.\n- `ECONNREFUSED` after a successful probe: the local path applies the change.\n- `postToServer` returns the `code` for a refused connection.\n\n## Tests for #13 (tests only)\n\nAdd these to `workflowCommands.test.ts`:\n\n- The `review` preview counts the task workflow's first agent, not the project's.\n- The `implement` preview shows the task workflow's builder while the project has implementation off.\n- `split`, `approve`, `check`, `ack-protected-paths` and `ack-baseline` refuse a task whose workflow is missing.\n\nThese may pass at once. If one fails, it has found a real bug that belongs to this task. If the fix lies in a file of another wave 1 subtask (`bin.ts`, `workflows.ts` or `implementCommands.ts`), keep it minimal and name it in your report."
+    },
+    {
+      "id": "T05",
+      "slug": "github-intake",
+      "title": "GitHub intake: existing tasks, workflow errors, alerts and one runner",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01"
+      ],
+      "ownedPaths": [
+        "src/github/intake.ts",
+        "src/github/intake.test.ts",
+        "src/github/manager.ts",
+        "src/github/manager.test.ts",
+        "src/github/sync.ts",
+        "src/github/sync.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test src/github/intake.test.ts src/github/manager.test.ts src/github/sync.test.ts src/server/githubAutomation.e2e.test.ts"
+      ],
+      "specMarkdown": "# T05: GitHub intake (findings #15 to #19)\n\nMaster Plan sections: \"GitHub intake (#15 to #19)\", the #15 to #18 rows of \"Edge Cases & Failure Modes\", \"Risk with existing tests (#18)\", the GitHub point of \"Security & Policy Guardrails\", and rows 15 to 19 of \"Test matrix\".\n\nWrite each regression test first and see it fail. Reuse `FakeGhTransport`, `afterStagePersist` and the `gitExec` hook.\n\n## #15 Find the existing task first (`processOne`)\n\n- Right after the issue and author checks, look up `rec.slug` in the worktree index (`readIndex`) and check whether `<worktreeDir>/<tasksDir>/<slug>/data/manifest.json` exists. The index entry must belong to this issue (`issueNumber`).\n- If it exists, clear the workflow alert, and skip workflow selection **and** both workflow checks (stage 1.5 and the one before `ensureTaskWorktree`).\n- A record that the bug already requeued has the stage `queued` and no `workflow`. It must pass the remaining stages. Caps, claims and allowlists still apply, and `createTask` is skipped because the manifest exists.\n- If the manifest already lists proposals, set the stage to `running` without calling `runPlanBatch`. Otherwise planning starts as usual, and a missing workflow is reported on the task.\n\n## #16 Workflow removed while the worktree is created\n\nAround `createTask`, catch only `UnknownWorkflowError` and `WorkflowUnavailableError` and return `requeueWithWorkflowAlert(…)` with the same kind of title and detail as the existing checks. The slug stays on the record, so the worktree is reused. Every other error still propagates, because the crash tests depend on that.\n\n## #17 Clear the alert on every close path\n\n- One helper in `intake.ts` closes the record and clears `github-workflow-<projectId>-<issue>`. Use it for all five paths: issue gone, pull request, rejected author, claim refused with 404/410, and lost claim. Keep what each path writes today, such as `processedTriggers` and `githubPostingDisabled`.\n- `removeTask` in `manager.ts`: clear the alert of each record it closes.\n- `sync.ts:988`: clear it when the next stage is `closed`.\n\n## #18 One runner\n\nImplement `kick`, `drain`, `startPasses` and `runPasses` as shown in the plan section. They replace `drainLoop`. Keep these points:\n\n- `drainOnce` stays `async`. Otherwise `finally` could clear `drainPromise` before `startPasses` sets it.\n- `drainPromise` never rejects. `drain()` rejects for its own caller. `kick()` never causes an unhandled rejection.\n- A failed pass raises the warning `github-intake-error-<projectId>` (source `automation`), and the next successful pass clears it. A stopped worker or an aborted signal raises nothing and starts no further pass.\n- `reportIntakeError` must not throw, so that `finally` always runs with the original error.\n- `waitForIdle()` and `stop()` keep working when a pass restarts in `finally`.\n\n## #19 Kick on every reconcile\n\n`reconcileProject` always ends with `rt.worker.kick()`, not only for a new runtime, and also on a standby host. The early returns for disabled or invalid projects stay. A change on disk alone must still start nothing (`src/server/app.ts:235`).\n\n## Tests\n\nCover rows 15 to 19 of the matrix:\n\n- #15: a crash right after `createTask`, then the workflow is removed: not requeued. A record that is already requeued with its slug is repaired and its alert is cleared. A task with proposals gets no second batch.\n- #16: remove the first issue's workflow through the `gitExec` hook. It is requeued with an alert, and the second issue proceeds in the same pass.\n- #17: all five close paths, `removeTask`, and the sync of a finished task.\n- #18: a kick during `drain()`; a kick during a failing pass; HTTP 500 in a kicked pass gives an alert and no unhandled rejection, and a later kick clears it; a broken `smartflows.json` during a kick gives a warning only; an aborted `drain(signal)` with a kick and a second waiting `drain()` never overlap; a stopped worker with a pending rerun does nothing more.\n- #19: a standby host with a queued issue starts it after the config is fixed and reconciled. A change on disk alone starts nothing.\n\n`drain()` now runs again if a kick arrives during its pass. An existing test that expects exactly one pass may need an explicit cap or a blocked run. Adjust such a setup, but do not weaken the rerun or the assertion.\n\n## Out of scope\n\nNo general isolation of errors per issue, no new trigger, and no change to caps, claims or allowlists."
+    },
+    {
+      "id": "T06",
+      "slug": "settings-agents-and-workflows",
+      "title": "Settings: agent references, unknown agents, preset lookup and selection",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01"
+      ],
+      "ownedPaths": [
+        "web/src/model/settingsModel.ts",
+        "web/src/model/settingsModel.test.ts",
+        "web/src/model/workflowSettings.ts",
+        "web/src/model/workflowSettings.test.ts",
+        "web/src/features/settings/PlanningTab.tsx",
+        "web/src/features/settings/PassesTab.tsx",
+        "web/src/features/settings/ImplementationTab.tsx",
+        "web/src/features/settings/WorkflowsTab.tsx",
+        "web/src/features/settings/unknownAgents.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test web/src/model/settingsModel.test.ts web/src/model/workflowSettings.test.ts web/src/features/settings/unknownAgents.test.ts web/src/features/settings/implementationSettings.test.ts web/src/guards.test.ts"
+      ],
+      "specMarkdown": "# T06: Settings (findings #3, #4, #6, #9)\n\nMaster Plan sections: \"Settings (#3, #4, #6, #9)\", the #4, #6 and #9 rows of \"Edge Cases & Failure Modes\", and rows 3, 4, 6 and 9 of \"Test matrix\". The browser part of row 4 belongs to T08.\n\nWrite each regression test first and see it fail.\n\n## #3 `findAgentReferences` in project scope (`settingsModel.ts`)\n\nKeep both call forms, so that `AgentsTab.tsx` needs no change: four arguments for the project scope and two for the workflow scope. In project scope, compute the references from `raw` and `presets`, not from the passed preview, which leaves out the default workflow.\n\n- **Project:** check `computePreviewEffective(raw, presets, null)`. If the default workflow has its own `agents`, check only `raw.fallbacks`.\n- **Each project workflow without its own `agents`:** check `computePreviewEffective(raw, presets, name)`, as today.\n- **Place of each reference:**\n  - The workflow defines the slot: `workflows.<name>.<path>`.\n  - The slot comes from the project: the plain path. For a named workflow that applies only to project facts, such as `fallbacks` and `implementation.builder`. `getWorkflowSlotSource` already knows this.\n  - A named workflow takes the slot from its preset: `workflows.<name>.<path>`.\n- **Default workflow without its own `agents`:** in the project check, a slot that it takes from its preset gets the same prefix `workflows.<defaultWorkflow>.` as in the workflow loop, so that removing duplicates merges both entries. When the default is a built-in preset, or none is set, use the plain path.\n- Drop duplicates and keep a stable order. No path may point to a place that is wrong for the user to edit.\n\n`workflowSettings.ts` imports only types from `settingsModel.ts` today. If you import `getWorkflowSlotSource` the other way, keep it like that, so that no runtime import cycle appears.\n\n## #4 Unknown agents\n\nAdd a shared pure helper in `settingsModel.ts`. It takes the defined agents and the used IDs and returns the defined ones first, then the unknown ones, each marked. Unknown IDs appear as `<id> (not defined)`, like `BuilderSelect` (`ImplementationTab.tsx:335`) does.\n\n- `PlanningTab`: clarify agent, synthesizer and decomposer selects, and the proposal agent buttons.\n- `PassesTab`: explicit reviewers.\n- `ImplementationTab`: explicit reviewers in `PassListEditor`. They are already listed, but without the label.\n\nThe option value stays the plain ID. An unknown agent can be deselected. The rule that the last agent cannot be removed stays: the user adds a known one first. A new explicit list must start with a defined agent, not an unknown one.\n\n## #6 Preset lookup\n\n- `computePreviewEffective`: use the preset name only if it is a string and an own property of `presets`. Otherwise use `plan-standard`, also in the returned `preset` field.\n- `computeProjectPreviewEffective`: use `raw.defaultWorkflow` for lookups only if it is a string. A number, object or `null` must not break the preview. The same applies to `raw.preset` as its base.\n\n## #9 Selected workflow\n\n- `resolveSelectedWorkflow` returns the first of these that exists: the user's pick, the first project workflow, the default, `raw.preset`, the first preset. Check the default and `raw.preset` against the project workflows and presets, and accept only strings.\n- `handleConfirmRemove` in `WorkflowsTab.tsx` calls `setSelectedName(null)` and drops its own logic.\n\n## Tests\n\n- `settingsModel.test.ts`, #3: the default workflow overrides a slot, so an agent used only by the masked project slot or preset can be removed. The default workflow turns on implementation, so a used reviewer is blocked. The default workflow has its own `agents`: only `raw.fallbacks` counts. Assert the **exact** list, without duplicates, including a preset slot of the default workflow.\n- `settingsModel.test.ts`, #6: `extends: 'constructor'`, `preset: 'toString'` and `null` give the `plan-standard` preview. A `defaultWorkflow` that is a number or an object does not throw.\n- `workflowSettings.test.ts`, #9: an unknown default with and without project workflows, a valid and an unknown `raw.preset`, and the state after a removal.\n- `unknownAgents.test.ts` (new, with `renderToStaticMarkup` and `createElement` as in `implementationSettings.test.ts`): `ghost (not defined)` appears in every select and list of the three editors.\n\n`implementationSettings.test.ts` belongs to T02. Do not edit it, but it must keep passing. The two-argument tests of `findAgentReferences` must pass unchanged."
+    },
+    {
+      "id": "T07",
+      "slug": "new-task-form",
+      "title": "New Task form: server flag, open a created task and vanished workflows",
+      "wave": 1,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T01"
+      ],
+      "ownedPaths": [
+        "web/src/features/home/NewTaskSheet.tsx",
+        "web/src/model/workflowModel.ts",
+        "web/src/model/workflowModel.test.ts"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm test web/src/model/workflowModel.test.ts web/src/guards.test.ts"
+      ],
+      "specMarkdown": "# T07: New Task form (finding #8 and the browser part of #7)\n\nMaster Plan sections: \"New Task form (#8)\", \"Difference from the project default (#7)\", the #8 row of \"Edge Cases & Failure Modes\", and rows 7 and 8 of \"Test matrix\". The browser test for #8 belongs to T08.\n\n## #7 Use the server's flag\n\n- The hint in `NewTaskSheet.tsx` appears only if the selected entry has `differsFromProject === true` (added to `WorkflowCatalogEntryWire` by T01). An absent flag means no hint.\n- Remove `workflowSummariesEqual`, the browser's own `namedDefaultDiffersFromProject` and helpers that become unused, such as `stringArrayEqual`. Do not keep a fallback comparison.\n\n## #8 Availability\n\nPut the decision into a small pure function in `workflowModel.ts`, so that it can be tested without a browser. It takes the catalog and the selected value, and returns whether the workflow is available and, if not, the reason.\n\n- An entry in the catalog: use its `available` and `unavailableReason`.\n- No entry and a **named** choice: unavailable. The reason says that the workflow is no longer defined in `smartflows.json`.\n- No entry and `choice === null`: available. A catalog that is empty or still loading must not mark the preselected \"Project default\" as unavailable.\n\nIn `NewTaskSheet.tsx`:\n\n- `handleSubmit` refuses only if `(!created || sendToPlanning) && !selectedAvailable`, with the reason from the function.\n- \"Open the task\" works as soon as the task exists. \"Create brief only\" still needs an available workflow.\n- \"Start planning\" and \"Create & start planning\" are disabled while the workflow is unavailable, also for a created task.\n- Show the reason for a vanished workflow as well. Today the whole summary block needs `selectedEntry`, so a missing entry shows nothing. The workflow select should keep showing the name that was picked, although the catalog no longer lists it.\n- The run preview stays off while the workflow is unavailable.\n\n## Tests (`workflowModel.test.ts`)\n\n- Replace the tests of the removed comparison. Two entries have equal summaries and only the flag differs: the form's decision follows the flag. No flag: no hint.\n- Availability: available entry, unavailable entry with its reason, vanished named workflow, and `Project default` with an empty catalog.\n\n## Acceptance criteria\n\n- `workflowSummariesEqual` no longer appears anywhere in the repository's source.\n- `web/src/guards.test.ts` stays green.\n- No redesign of the form."
+    },
+    {
+      "id": "T08",
+      "slug": "browser-tests-and-docs",
+      "title": "Browser tests, documentation and final gate",
+      "wave": 2,
+      "isSharedContractWave0": false,
+      "dependsOn": [
+        "T02",
+        "T03",
+        "T04",
+        "T05",
+        "T06",
+        "T07",
+        "T01"
+      ],
+      "ownedPaths": [
+        "web/e2e/workflows.e2e.ts",
+        "docs/dev-guide/architecture.md",
+        "docs/dev-guide/github-automation.md",
+        "docs/dev-guide/quickstart.md",
+        "docs/dev-guide/sandboxing.md",
+        "README.md",
+        "CHANGELOG.md"
+      ],
+      "verifyCommands": [
+        "pnpm typecheck",
+        "pnpm build:web",
+        "pnpm exec vitest run --config vitest.browser.config.ts web/e2e/workflows.e2e.ts"
+      ],
+      "specMarkdown": "# T08: Browser tests, documentation and final gate\n\nMaster Plan sections: \"Documentation\", \"Final gate\", rows 4 and 8 of \"Test matrix\", and \"Outcome per finding\".\n\n## Browser tests (`web/e2e/workflows.e2e.ts`)\n\nUse the existing `Harness`, `ui`, `expectVisible`, `expectGone` and `focusWindow`. See `web/e2e/failures.e2e.ts` and `web/e2e/start-and-duplicates.e2e.ts` for ways to make a start fail.\n\n1. **#8, unavailable workflow:** create a task with a named workflow in the New Task form and let the plan start fail. Make the workflow unavailable in `smartflows.json` and let the page load it again. \"Start planning\" is disabled, and \"Open the task\" opens the task.\n2. **#8, deleted workflow:** the same with the workflow removed from the file. The form also says that it is no longer defined in `smartflows.json`.\n3. **#4, unknown agent:** a workflow or project slot uses an agent that is not defined. Settings shows `<id> (not defined)`. Add a known agent, remove the unknown one and save. The file no longer contains it.\n\n## Documentation\n\nDescribe the behavior as built. Read the merged code first, and keep to the terms and style of each guide.\n\n| File | Change |\n|---|---|\n| `docs/dev-guide/architecture.md` | The conflict stays until the commit. Each choice applies only to the conflict it was made for. Which choices are refused while a `master` run is live (409). The state after a run with a broken config. The current text is near line 237 |\n| `docs/dev-guide/github-automation.md` | A workflow removed during worktree creation, existing tasks that skip the workflow checks, the warning `github-intake-error-<projectId>`, and that saving in Settings starts queued issues also on a standby host, while editing the file by hand does not |\n| `docs/dev-guide/quickstart.md` | Where save errors point. `resolve-conflict` during a merge or after another edit, and its exit code 42 if a conflict remains (command table near line 364) |\n| `docs/dev-guide/sandboxing.md` | Alerts per workflow, only if the guide describes the Doctor output |\n| `README.md` | Only where it describes changed behavior |\n| `CHANGELOG.md` | An \"Unreleased\" section with the fixes |\n\nDo not edit `.agents/skills/smartflows/SKILL.md`. That change is listed as manual work. Do not add files under `tasks/`.\n\n## Final gate\n\nRun once, after everything else is done:\n\n1. `pnpm typecheck && pnpm test --maxWorkers=4 --minWorkers=1`\n2. `pnpm test:browser`\n3. Search `src/` and `web/` for leftovers: `workflowSummariesEqual`, callers with the old `buildingConfigs` shape, and any `diskSha` passed as `expectedTargetSha256` in `resolveConflict`.\n\nDo not run the smoke scripts. If the gate finds a defect in the work of an earlier subtask, make the smallest fix with a test and report it as a deviation. Never weaken a test to make it pass.\n\n## Closing record\n\nRepeat the table \"Outcome per finding\" in the commit body or, if you do not commit yourself, in your final report. Add any deviation found during the build, and that #14 is closed without a test because it only moves a comment. Record the follow-up from \"Explicit Non-Goals\": `delegateActionToServer` treats a lost connection as \"offline\" and might start a planning run twice."
+    }
+  ]
+}

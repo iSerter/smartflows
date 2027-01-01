@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T08:46:00.681Z",
+  "id": "build-01",
+  "scopeId": "T03",
+  "runId": "run-02",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "63ff79ffed74b670d49fde1a85e76a81bef29172",
+  "baseTreeSha": "5afe3a5d66dba33ce8b2aef43182da1a4d36ef5d",
+  "startTreeSha": "5afe3a5d66dba33ce8b2aef43182da1a4d36ef5d",
+  "treeSha": "7c542f846fd473c900d077bdb025c5dc94d8cffb",
+  "codeTreeSha": "7ef4c5da8af79c3fe73fbbe2acbeb1ac44029c48",
+  "checkpointRef": "refs/smartflows/11-workflow-followups/T03/build-01",
+  "subtaskSpecSha256": "e4f9c765c57b372aff158c700d1eeadc3d74b663e4e1ad52ed386f615b15f393",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/cli/bin.ts",
+      "src/engine/engine.test.ts",
+      "src/engine/engineEvents.test.ts",
+      "src/engine/locks.conflict.test.ts",
+      "src/engine/locks.ts",
+      "src/engine/state.ts",
+      "src/engine/taskWorkflow.test.ts",
+      "src/engine/workflows.ts",
+      "web/src/features/workbench/TaskWorkspace.tsx",
+      "web/src/features/workbench/sheets/ConflictSheet.tsx",
+      "web/src/model/taskPresentation.test.ts",
+      "web/src/model/taskPresentation.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented T03 (findings #10, #11, #20). `pnpm typecheck` passes, and the required test files pass (269 tests). I also started the full suite as an extra check, but it was stopped at the background time limit before finishing, so it has no result. The new regression tests failed on the old code before the fix. The browser tests were not run.\n\n#11: The conflict now stays on disk until the commit. Each choice is tied to the `detectedAt` and `candidatePath` the user saw, and is refused while a `master` run is live. `accept-candidate` expects the human SHA recorded with the conflict, so a later edit is staged as a new conflict and reported with a `CommandConflictError`. `merge` passes the conflict identity and the SHA of the human text to `runMaster`, and the check runs when the run is registered. `resolve-conflict` in the CLI now prints `CAS CONFLICT` and exits 42 if a conflict remains. The UI offers \"Watch live\" during any `master` run and disables the conflict menu item and confirm button.\n\n#10: `gateReadyToMerge` in `state.ts` is now used by both `evaluateTaskState` and `getImplementation`.\n\n#20: `statusAfterRun` replaces `getTaskStatus` after finished work at every call in the plan's table. The table has eleven calls, not the ten the spec mentions, and all are replaced. The note added after a build now uses the run's config.\n\nTest fixture fix: in `taskWorkflow.test.ts`, the fake registry's split answer never matched the real prompt and lacked `sizeJustification` and `manualWork`. I fixed both, and updated the \"Decomposer never started\" assertion to the real prompt text, which made it meaningful.",
+    "testsAdded": [
+      "src/engine/locks.conflict.test.ts",
+      "src/engine/engine.test.ts",
+      "src/engine/engineEvents.test.ts",
+      "src/engine/taskWorkflow.test.ts",
+      "web/src/model/taskPresentation.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

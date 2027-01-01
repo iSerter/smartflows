@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T09:34:39.497Z",
+  "id": "build-01",
+  "scopeId": "T06",
+  "runId": "run-02",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "0487b0ab636f1b17bb882c7e81326a25c59918d2",
+  "baseTreeSha": "f54e46d05c489c5ef35a48ff8ac6adc65cccf1f6",
+  "startTreeSha": "f54e46d05c489c5ef35a48ff8ac6adc65cccf1f6",
+  "treeSha": "a41dda5864b1cedd2a020d2e9a31d8459a3e1de0",
+  "codeTreeSha": "91756bca8e7e1f0b30c83cd34246579a45ff54a1",
+  "checkpointRef": "refs/smartflows/11-workflow-followups/T06/build-01",
+  "subtaskSpecSha256": "d24b44f770d557d8597526daac0b7258b14d258b71cfec29d6d0c3b5322073e6",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "web/src/features/settings/ImplementationTab.tsx",
+      "web/src/features/settings/PassesTab.tsx",
+      "web/src/features/settings/PlanningTab.tsx",
+      "web/src/features/settings/WorkflowsTab.tsx",
+      "web/src/features/settings/unknownAgents.test.ts",
+      "web/src/model/settingsModel.test.ts",
+      "web/src/model/settingsModel.ts",
+      "web/src/model/workflowSettings.test.ts",
+      "web/src/model/workflowSettings.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Fixed findings #3, #4, #6 and #9 in the Settings UI. I wrote the regression tests first and saw them fail. `pnpm typecheck` and the five required test files now pass (73 tests); I did not run the full suite or the browser tests.\n\n- **#3:** With `raw` and `presets`, `findAgentReferences` now checks the same configs as the server and ignores the passed preview. It reports each reference where the slot is set, without duplicates. The two-argument form behaves as before.\n- **#4:** The new `listAgentOptions` helper shows unknown agents as `<id> (not defined)` in all three editors. A new explicit reviewer list in `PassesTab` now starts with a defined agent, and does not change if there is none.\n- **#6:** A preset is used only if its name is a string and an own property of `presets`; otherwise the preview uses `plan-standard`. Non-string `defaultWorkflow` and `preset` values are ignored.\n- **#9:** `resolveSelectedWorkflow` only returns entries that exist. After a removal, `WorkflowsTab` just clears the pick.\n\nI did not update docs, the README or the changelog, which are outside this subtask's owned paths (the plan assigns documentation to S8).",
+    "testsAdded": [
+      "web/src/model/settingsModel.test.ts",
+      "web/src/model/workflowSettings.test.ts",
+      "web/src/features/settings/unknownAgents.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

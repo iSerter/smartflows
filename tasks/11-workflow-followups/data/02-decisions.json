@@ -1,0 +1,184 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-31T08:19:10.788Z",
+  "targetMasterSha256": "9512c3051d6fe0d1ea2e6442e93c287c6b2213729c807f846a33bd9eb8639245",
+  "executiveSummary": "All 20 open findings from task 08 still apply. 19 are fixed with tests; #14 is a comment move and is closed without one. The plan takes its level of detail and test scenarios from P02 and its safeguards from P01. All 19 required review items are adopted, including `M-R01-B01` from the master review.\n\nThis revision mainly changes the conflict handling (#11):\n- `accept-candidate` compares the file with the human text recorded in the conflict, not with a fresh read. An edit saved after the conflict was detected is therefore kept.\n- Its checks for a live `master` run and for the same conflict run inside the commit lock, so `keep-human` cannot slip in between.\n- A merge whose conflict is gone or changed fails with `CommandConflictError` before its run is registered. The server can then answer 409.\n\nThe other main decisions are unchanged:\n- GitHub intake uses one runner that keeps every kick and reports failed passes.\n- After a lost connection, the CLI checks the task and never sends the change twice.\n- Alerts and save errors name the workflow, agent or setting that is really at fault.\n\nThe four non-blocking notes of the master review are included too. The work is split into 8 subtasks in 3 waves. The plan is based on reading the source at `fd17fd6`; nothing was run or reproduced.",
+  "decisions": [
+    {
+      "id": "D01",
+      "topic": "Conflict choices during a merge or acceptance (#11)",
+      "chosenDesign": "Keep `manifest.conflict` until the compare-and-swap commit succeeds, for both `merge` and `accept-candidate`. Tie each choice to the conflict the user saw, by `detectedAt` and `candidatePath`. Run the identity and live-`master` checks in the same lock section as the change they protect. `accept-candidate` expects `conflict.humanSha256`; `merge` expects the SHA of the human text it read, and its identity check runs when its run is registered. Refusals are `CommandConflictError`.",
+      "rejectedAlternatives": [
+        "P02: keep the conflict without a guard. `keep-human` could succeed and then be overwritten by the merge.",
+        "P01: keep the conflict only for `merge`. A failed acceptance would still lose the choices.",
+        "Rely on compare-and-swap alone. `keep-human` leaves the file unchanged, so the comparison cannot detect it.",
+        "Read the file's SHA just before the commit, as today. The comparison then always succeeds and newer human edits are overwritten.",
+        "Check for a live run in a separate lock before the commit. `keep-human` could succeed between the two locks.",
+        "Check the merge's conflict only after its lease is registered. The lease would need cleaning up, and `onStarted` would already have reported the run as started."
+      ],
+      "rationale": "Every failure before the commit keeps the user's choices, and no human edit or decision is overwritten. Checking in the same lock section leaves no gap between check and change. A refused merge never starts, so the server can answer 409.",
+      "sourceIds": [
+        "P01",
+        "P02",
+        "P01-R01",
+        "P02-R01",
+        "M-R01"
+      ]
+    },
+    {
+      "id": "D02",
+      "topic": "Unknown outcome after a lost connection (#12)",
+      "chosenDesign": "Fall back to the local path only if the request was never sent, for example on `ECONNREFUSED`. After any other lost connection or an unreadable 2xx body, read the task's current choice. Report success if it equals the target; otherwise stop and name the command to check it.",
+      "rejectedAlternatives": [
+        "P01: apply the change locally with the same token and read again if the token is stale. It is safe, but adds paths for little gain.",
+        "P02: always stop with an error, even if the task already shows that the change was applied."
+      ],
+      "rationale": "The user gets a definite answer in the common case, and the CLI never sends a second write while the first may still be running.",
+      "sourceIds": [
+        "P01",
+        "P02",
+        "P01-R01",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D03",
+      "topic": "Scope of the fallback for a broken config (#20)",
+      "chosenDesign": "A shared `statusAfterRun` helper for `runPlanBatch`, `runMaster`, `runApprove`, `runSplit`, `runImplement` and `runCheck`. It uses the run's own config only if the project config cannot be loaded, and rethrows every other error.",
+      "rejectedAlternatives": [
+        "P02: change only the two exits of `runPlanBatch`. The more expensive commands would keep the same fault.",
+        "P02: catch every `getTaskStatus` error. This would hide unrelated causes."
+      ],
+      "rationale": "The fault is the same wherever the state is read after finished work. The narrow condition keeps other errors visible, and the fallback only describes results and never starts a run.",
+      "sourceIds": [
+        "P01",
+        "P02",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D04",
+      "topic": "Where a save error is reported (#5)",
+      "chosenDesign": "Report the workflow if it defines the slot, then the top level if the workflow inherits that slot, then the `agents` map that lacks the ID. If the workflow replaces `agents` and so breaks a valid top-level slot, report `workflows.<name>.agents`. To find the slot, cut pass-list paths at the first `[`.",
+      "rejectedAlternatives": [
+        "P02: report the workflow whenever the top level does not define the slot. It is still blamed when the top-level `agents` is the broken setting.",
+        "P01's order without checking inheritance. It would blame top-level planning slots that a named workflow ignores.",
+        "Look up the path with its brackets. Slots of pass lists would never be found."
+      ],
+      "rationale": "The report points to the setting that has to be fixed, also for unknown reviewers in pass lists.",
+      "sourceIds": [
+        "P01",
+        "P02",
+        "P02-R01",
+        "M-R01"
+      ]
+    },
+    {
+      "id": "D05",
+      "topic": "Detecting an existing task during intake (#15)",
+      "chosenDesign": "Look for the task's manifest right after the issue and author checks. If it exists, skip workflow selection and both workflow checks, and clear the alert. If the task already has proposals, start no second planning batch.",
+      "rejectedAlternatives": [
+        "P02: check just before the worktree step. Records that were already requeued fail at workflow selection and never reach that check."
+      ],
+      "rationale": "It repairs issues that the bug has already requeued and does not repeat paid runs. Allowlists, claims and caps still apply.",
+      "sourceIds": [
+        "P01",
+        "P02",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D06",
+      "topic": "Running intake passes (#18, #19)",
+      "chosenDesign": "`kick()` and `drain()` share one runner. It repeats while a kick is pending, checks again in `finally`, reports failures as an alert and never lets passes overlap. Every reconcile kicks the worker.",
+      "rejectedAlternatives": [
+        "P02: separate reruns in `drain()` and `drainLoop()`. Failures stay unhandled, a kick during a failing pass is lost, and a restart can overlap with a waiting `drain()`.",
+        "Start intake when the file changes on disk. This breaks the rule that a change on disk never starts a GitHub sync."
+      ],
+      "rationale": "More frequent kicks would make an unhandled rejection more likely, and that can end the server process. One runner fixes the lost kick, the failure handling and the overlap together.",
+      "sourceIds": [
+        "P01",
+        "P02",
+        "P01-R01",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D07",
+      "topic": "Matching and naming sandbox login alerts (#1)",
+      "chosenDesign": "Match logins by agent ID, provider and OpenCode model, and skip agents that the config does not define. The worst severity wins. Keep the plain alert ID while an agent has one binding, and add the provider and model to every ID once there are several. Count bindings across all building configs, not only the failing ones.",
+      "rejectedAlternatives": [
+        "P01: keep the plain ID for the first variant and add a suffix only to later ones. The IDs would then depend on the order of workflows.",
+        "Count only failing bindings. An alert ID would change when another login starts or stops working.",
+        "Look up fallback agents without a guard. An undefined agent would break Doctor and `/api/alerts`."
+      ],
+      "rationale": "The result depends neither on the order of workflows nor on which logins work at the moment, and existing alert IDs stay the same in the normal case.",
+      "sourceIds": [
+        "P01",
+        "P02",
+        "P02-R01",
+        "M-R01"
+      ]
+    },
+    {
+      "id": "D08",
+      "topic": "Reporting build problems of workflows (#2)",
+      "chosenDesign": "Keep `agentProblem` and the critical alert for the project's own config, naming the default workflow if it is a project workflow. Both callers pass that name to `collectSandboxReadiness`. List all other problems in `workflowAgentProblems` and show each as a warning that names its workflow.",
+      "rejectedAlternatives": [
+        "Stop at the first problem and report it for the whole machine, as today.",
+        "P02: leave the default workflow's name out of the project alert. The user would not see which workflow is affected."
+      ],
+      "rationale": "No problem is dropped, each one names its workflow, and existing readers of `agentProblem` keep working.",
+      "sourceIds": [
+        "P01",
+        "P02",
+        "P02-R01",
+        "M-R01"
+      ]
+    },
+    {
+      "id": "D09",
+      "topic": "Difference between a named default and the project (#7)",
+      "chosenDesign": "The server compares the full configs in `workflowCatalog.ts` and sends the optional flag `differsFromProject`. The browser reads only this flag, and its own summary comparison is removed.",
+      "rejectedAlternatives": [
+        "P02: keep the summary comparison in the browser as a fallback when the flag is absent."
+      ],
+      "rationale": "The server ships the UI, so a version mismatch is not expected. A fallback would only keep the incomplete comparison alive.",
+      "sourceIds": [
+        "P01",
+        "P02",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D10",
+      "topic": "Checking agent removal in Settings (#3)",
+      "chosenDesign": "Check the same configs the server validates: the project's effective config, unless the default workflow has its own `agents`, and each workflow that inherits the project's agents. Report each reference once, at the place where the slot is set.",
+      "rejectedAlternatives": [
+        "Keep using the project preview that leaves out the default workflow. It misses real uses and blocks unused agents.",
+        "P02: list the references of the default workflow with and without its prefix. One of the two paths does not exist in the file."
+      ],
+      "rationale": "The browser and the server then agree on what can be removed, and the user sees where to reassign the agent.",
+      "sourceIds": [
+        "P01",
+        "P02",
+        "P02-R01"
+      ]
+    },
+    {
+      "id": "D11",
+      "topic": "Subtasks and parallel work",
+      "chosenDesign": "One contract subtask in wave 0, six subtasks with separate files in wave 1, and browser tests with documentation in wave 2. S3 also owns `locks.ts`, which no other wave 1 subtask changes.",
+      "rejectedAlternatives": [
+        "P02's five work areas without file ownership. Parallel builders could then change the same files."
+      ],
+      "rationale": "Separate files let wave 1 run in parallel without merge conflicts. The shared catalog contract lands first.",
+      "sourceIds": [
+        "P01",
+        "P02",
+        "P02-R01",
+        "M-R01"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T09:02:26.144Z",
+  "id": "review-01",
+  "scopeId": "T03",
+  "kind": "code",
+  "runId": "run-02",
+  "buildId": "build-01",
+  "passId": "code-review",
+  "rubric": "builtin:code-review",
+  "reviewerAgentId": "claude-opus-medium",
+  "family": "anthropic",
+  "configuredModel": "opus",
+  "reportedModel": "claude-opus-5-6",
+  "authorAgentIds": [
+    "claude-sonnet"
+  ],
+  "sameFamilyWarning": true,
+  "treeSha": "7c542f846fd473c900d077bdb025c5dc94d8cffb",
+  "codeTreeSha": "7ef4c5da8af79c3fe73fbbe2acbeb1ac44029c48",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved. The change delivers #10, #11 and #20 as specified, and I found only two MINOR test issues. This was a source review; I did not run the tests.\n\n#11:\n- `resolveConflict` reaps dead leases, then reads the conflict once.\n- `keep-human` runs both checks in the same lock section that changes the manifest.\n- `accept-candidate` passes the recorded `humanSha256` (or null for a deleted plan) and the conflict identity. `commitMasterPlanWithCas` checks these before it reads or writes any file, and it reaps outside the non-reentrant lock.\n- `merge` hashes the exact bytes used in its note. The identity is checked inside the registration lock before the run is recorded, and the synthesis commits correctly omit `expectedConflict`.\n- The internal option survives worktree delegation through the params spread.\n- Failures before the commit keep the conflict on disk.\n\n#10: `gateReadyToMerge` is shared by `evaluateTaskState` and `getImplementation`, and closed tasks are left alone.\n\n#20: `statusAfterRun` is used at every site in the plan's table. It falls back only when the project config cannot be loaded either, and rethrows the original error otherwise. The path to `evaluateTask` does not read the broken config again. `runImplement` passes the run's config to `addHumanNote`.\n\nCLI and UI: `resolve-conflict` exits with 42 when a conflict remains. The \"Watch live\" action, the menu item and the confirm button all use the `master`-run helper.\n\nThe engine tests cover the nine listed #11 scenarios, and by reading they would fail without the change.",
+  "findings": [
+    {
+      "id": "T03-build-01-code-review-review-01-F01",
+      "category": "tests",
+      "severity": "MINOR",
+      "title": "The new exit code 42 path of `resolve-conflict` has no test in this diff",
+      "evidence": "The action now prints `CAS CONFLICT: …`, sets `process.exitCode = 42` and returns when `state.conflict` is set. The diff adds no CLI test. The engine test 'stages a new candidate when the plan is edited during a merge' only checks the returned state, so a regression that prints 'Conflict resolved' again would go unnoticed.",
+      "suggestedFix": "Add a small CLI test that stubs `SmartFlowsEngine.prototype.resolveConflict` to return a state with a conflict. Assert the stderr text, exit code 42 and that 'Conflict resolved' is not printed.",
+      "anchor": {
+        "kind": "code_location",
+        "file": "src/cli/bin.ts",
+        "startLine": 800,
+        "endLine": 808
+      }
+    },
+    {
+      "id": "T03-build-01-code-review-review-01-F02",
+      "category": "tests",
+      "severity": "MINOR",
+      "title": "Dead conditional in the conflict test fixture",
+      "evidence": "`expectedTargetSha256: expected === 'x' ? null : 'stale'` compares a SHA-256 hex digest with 'x', which can never be equal. The value is always 'stale', and the `expected` variable has no other use. It suggests a case that does not exist.",
+      "suggestedFix": "Remove `expected` and pass `expectedTargetSha256: 'stale'` directly.",
+      "anchor": {
+        "kind": "code_location",
+        "file": "src/engine/engine.test.ts",
+        "startLine": 1302,
+        "endLine": 1306
+      }
+    }
+  ],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "The broken-config tests do not cover the conflict and needs-direction exits of `runMaster`, nor `runApprove` and `runCheck`. They all use the same helper, so the risk is low.",
+    "The import of `gateReadyToMerge` in `src/engine/workflows.ts:166-167` is split unevenly across two lines.",
+    "The guides and README that describe the new conflict behavior are not in this subtask's owned paths, so they need to be updated elsewhere in the plan."
+  ],
+  "unsandboxed": true
+}

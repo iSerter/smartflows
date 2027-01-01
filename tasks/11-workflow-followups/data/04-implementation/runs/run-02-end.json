@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T10:31:44.106Z",
+  "id": "run-02-end",
+  "runId": "run-02",
+  "outcome": "ready-to-merge",
+  "reasons": [],
+  "tipSha": "6136b46debc921aed22449b91ab35ad6448ffe79"
+}

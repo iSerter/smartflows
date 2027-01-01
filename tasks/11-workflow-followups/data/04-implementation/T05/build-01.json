@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T09:01:28.460Z",
+  "id": "build-01",
+  "scopeId": "T05",
+  "runId": "run-02",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "d7aea8baf8d40f75640534d4a917c9f2fc4e693e",
+  "baseTreeSha": "f5fb72fb765c66f5987f45c2faa22acb569acd76",
+  "startTreeSha": "f5fb72fb765c66f5987f45c2faa22acb569acd76",
+  "treeSha": "f21ebae28cb43610bea14557b24499035bffd831",
+  "codeTreeSha": "ad3128bbaa50f0fe7af9298909fb1c1b0776ff37",
+  "checkpointRef": "refs/smartflows/11-workflow-followups/T05/build-01",
+  "subtaskSpecSha256": "a4beb88b47a7317e060218f3efba98309e2ac2e12189b8c5b44aaac4573e9d99",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/github/intake.test.ts",
+      "src/github/intake.ts",
+      "src/github/manager.test.ts",
+      "src/github/manager.ts",
+      "src/github/sync.test.ts",
+      "src/github/sync.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Fixed findings #15 to #19 in GitHub intake. `pnpm typecheck` passes, and the four required test files pass (61 tests). The new intake, manager and sync tests failed before the fixes.\n\n- **#15:** if the worktree indexed for the issue already holds the task manifest, the workflow alert is cleared and workflow selection and both workflow checks are skipped. A task that already has proposals goes to `running` without a second planning batch. An unreadable manifest counts as unplanned, so the planning run reports the problem on the task instead of stopping the queue.\n- **#16:** `UnknownWorkflowError` and `WorkflowUnavailableError` from `createTask` requeue the issue with an alert. Other errors still propagate.\n- **#17:** all five close paths go through one `closeRecord` helper, which clears the workflow alert. `removeTask` and the sync of a finished task clear it too.\n- **#18:** `kick`, `drain`, `startPasses` and `runPasses` replace `drainLoop`, following the plan. A failed pass raises `github-intake-error-<projectId>`, and the next successful pass clears it.\n- **#19:** `reconcileProject` now always ends with `rt.worker.kick()`.\n\nAs the plan's code has it, a kick that arrives during a `drain(signal)` that is then aborted still runs afterwards, using the worker's own signal. Guides and the changelog are unchanged, because they are outside this subtask's owned files.",
+    "testsAdded": [
+      "src/github/intake.test.ts",
+      "src/github/manager.test.ts",
+      "src/github/sync.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

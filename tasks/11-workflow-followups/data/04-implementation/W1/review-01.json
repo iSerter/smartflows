@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T10:12:38.195Z",
+  "id": "review-01",
+  "scopeId": "W1",
+  "kind": "integration",
+  "runId": "run-02",
+  "passId": "integration-review",
+  "rubric": "builtin:integration-review",
+  "reviewerAgentId": "agy-gemini",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-high",
+  "authorAgentIds": [
+    "claude-sonnet"
+  ],
+  "sameFamilyWarning": false,
+  "treeSha": "e9d9ab689f69d19c9a9c57645231fe7fa02d3d56",
+  "codeTreeSha": "ecfec3d61c3c77ddf490f5adac4776e9842bc60d",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved wave 1 integration review across T02–T07. Verified all shared contracts and cross-subtask boundaries against the Master Plan, subtask specs, and full diff: (1) T02's BuildingConfig, workflowAgentProblems, sandbox login matching, and savedIssuePath align across configLoader.ts, alerts.ts, implementCommands.ts, DoctorTab.tsx, and Settings validation consumers with no old buildingConfigs callers remaining; (2) T03's ConflictIdentity checks under task.lock (with reapStaleInFlightRuns outside the lock), worktree delegation, server named-field isolation and 409 handling, CLI exit code 42, UI hasLiveMasterRun guards, shared gateReadyToMerge in state.ts/workflows.ts, and statusAfterRun across all post-run sites integrate cleanly; (3) T04's ServerOutcomeUnknownError and offline error code contract between serverClient.ts and workflowCommands.ts match /actions/set-workflow without double-writing or leaking tokens; (4) T05's single IntakeWorker runner, existing-task detection, createTask workflow error requeuing, alert cleanup across all close paths/removeTask/sync, and reconcileProject kick align with app.ts while keeping disk edits passive; (5) T06's findAgentReferences, listAgentOptions, own-property preset/default lookups, and resolveSelectedWorkflow align with server validation and avoid runtime import cycles with workflowSettings.ts; (6) T07 consumes T01's differsFromProject flag cleanly with workflowSummariesEqual removed and enforces NewTaskSheet availability rules ready for Wave 2 browser tests and docs. All deterministic checks passed (pnpm typecheck and 144 test files / 2032 tests).",
+  "findings": [],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [],
+  "unsandboxed": true
+}

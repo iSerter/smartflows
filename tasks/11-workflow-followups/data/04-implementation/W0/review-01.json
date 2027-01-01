@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T08:07:26.671Z",
+  "id": "review-01",
+  "scopeId": "W0",
+  "kind": "integration",
+  "runId": "run-02",
+  "passId": "integration-review",
+  "rubric": "builtin:integration-review",
+  "reviewerAgentId": "agy-gemini",
+  "family": "google",
+  "configuredModel": "gemini-4-neon-high",
+  "authorAgentIds": [
+    "claude-sonnet"
+  ],
+  "sameFamilyWarning": false,
+  "treeSha": "5afe3a5d66dba33ce8b2aef43182da1a4d36ef5d",
+  "codeTreeSha": "765ee710425a3e6ad514ef20cfd78c23dcb0d20e",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved Wave 0 integration review (T01). Verified that `WorkflowCatalogEntryWire.differsFromProject?: boolean` in `src/schemas/wireTypes.ts` remains zero-import and matches server and browser wire usage; `namedDefaultDiffersFromProject` and private `stableStringify` moved cleanly into `src/schemas/workflowCatalog.ts` with no re-export left in `src/cli/workflowCommands.ts`; `describeWorkflows` sets `differsFromProject: true` only on an available named entry matching the project default whose full resolved config differs from following the project, omitting the key otherwise and never throwing on broken workflows; both server endpoints (`/api/config` GET/PUT via `describeWorkflows`) and CLI callers (`src/cli/bin.ts` and `src/cli/workflowCommands.ts`) share the single implementation; unit tests in `src/schemas/workflowLayers.test.ts` cover named workflow defaults, built-in preset defaults, equal configs, and broken defaults; and Wave 1 subtasks (T03, T04, T07) can build directly on this contract. One minor unused type import remains in `src/cli/workflowCommands.ts`.",
+  "findings": [
+    {
+      "id": "W0-integration-review-review-01-F01",
+      "category": "code-hygiene",
+      "severity": "MINOR",
+      "title": "Unused `RawSmartFlowsConfig` type import left in `src/cli/workflowCommands.ts`",
+      "evidence": "Line 4 of `src/cli/workflowCommands.ts` still has `import type { RawSmartFlowsConfig } from '../schemas/config'`, which is no longer referenced in the file after `namedDefaultDiffersFromProject` moved to `src/schemas/workflowCatalog.ts`.",
+      "suggestedFix": "Remove the unused `import type { RawSmartFlowsConfig } from '../schemas/config'` line from `src/cli/workflowCommands.ts`.",
+      "anchor": {
+        "kind": "code_location",
+        "file": "src/cli/workflowCommands.ts",
+        "startLine": 4,
+        "endLine": 4
+      }
+    }
+  ],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "`src/engine/workflowChange.ts` retains its private `stableStringify` and `web/src/model/workflowModel.ts` retains its browser-side `namedDefaultDiffersFromProject` and `workflowSummariesEqual` until Wave 1 subtask T07, as specified by the Master Plan and T01 spec."
+  ],
+  "unsandboxed": true
+}

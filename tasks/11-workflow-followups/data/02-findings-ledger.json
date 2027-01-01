@@ -1,0 +1,178 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-31T08:19:10.788Z",
+  "targetMasterSha256": "9512c3051d6fe0d1ea2e6442e93c287c6b2213729c807f846a33bd9eb8639245",
+  "entries": [
+    {
+      "findingId": "P01-R01-A01",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Keep conflict choices until the candidate commit succeeds",
+      "resolution": "adopted",
+      "targetHeading": "### Conflict choices during a resolution (#11)",
+      "summaryOfChange": "Removes the early clear of `manifest.conflict` in both the `merge` and `accept-candidate` branches. Only a successful `commitMasterPlanWithCas` clears it, so any earlier failure keeps all three choices."
+    },
+    {
+      "findingId": "P01-R01-A02",
+      "sourceId": "P01-R01",
+      "kind": "must_adopt",
+      "title": "Observe and report rejected GitHub intake drains",
+      "resolution": "adopted",
+      "targetHeading": "### GitHub intake (#15 to #19)",
+      "summaryOfChange": "A failed intake pass is caught and raises the warning `github-intake-error-<projectId>`. The next successful pass clears it."
+    },
+    {
+      "findingId": "P01-R01-F01",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "Accepting a candidate still clears the conflict before commit",
+      "resolution": "adopted",
+      "targetHeading": "### Conflict choices during a resolution (#11)",
+      "summaryOfChange": "`accept-candidate` no longer clears the conflict in a separate lock before the commit. It checks the commit's outcome and throws `CommandConflictError` if the plan changed again, with a new conflict recorded and the file untouched."
+    },
+    {
+      "findingId": "P01-R01-F02",
+      "sourceId": "P01-R01",
+      "kind": "finding",
+      "title": "Kick-triggered drain failures can become unhandled rejections",
+      "resolution": "adopted",
+      "targetHeading": "### GitHub intake (#15 to #19)",
+      "summaryOfChange": "`kick()` attaches a rejection handler and `drainPromise` never rejects. A test runs a kicked pass into HTTP 500 and expects an alert, no unhandled rejection and a working later kick."
+    },
+    {
+      "findingId": "P02-R01-A01",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Keep the worst severity per agent, provider and model",
+      "resolution": "adopted",
+      "targetHeading": "### Sandbox login alerts (#1)",
+      "summaryOfChange": "Login results are grouped by agent ID, provider and OpenCode model. The alert is critical if any workflow in the group has no usable fallback, whatever the order of workflows."
+    },
+    {
+      "findingId": "P02-R01-A02",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "A separate `workflowAgentProblems` list next to `agentProblem`",
+      "resolution": "adopted",
+      "targetHeading": "### Build problems per workflow (#2)",
+      "summaryOfChange": "Adds the optional list `workflowAgentProblems`, while `agentProblem` describes only the project's own config. Alerts, `describeSandbox` and `DoctorTab` are updated, and the mirrored types stay equal."
+    },
+    {
+      "findingId": "P02-R01-A03",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Rely on the CAS commit to clear the conflict, also for `accept-candidate`",
+      "resolution": "adopted",
+      "targetHeading": "### Conflict choices during a resolution (#11)",
+      "summaryOfChange": "The commit clears or replaces the conflict atomically for `merge` and `accept-candidate`. This is combined with checks for the same conflict and for a live `master` run."
+    },
+    {
+      "findingId": "P02-R01-A04",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Test matrix with a concrete scenario per finding",
+      "resolution": "adopted",
+      "targetHeading": "### Test matrix",
+      "summaryOfChange": "Lists test files and concrete scenarios for every finding except the comment-only #14, including the `gitExec` hook, a standby host, a broken config at both batch exits and nine scenarios for #11."
+    },
+    {
+      "findingId": "P02-R01-A05",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Mark undefined reviewers in the Implementation editor too",
+      "resolution": "adopted",
+      "targetHeading": "### Settings (#3, #4, #6, #9)",
+      "summaryOfChange": "One shared helper marks unknown agents as `(not defined)` in `PlanningTab`, `PassesTab` and the explicit reviewers of `PassListEditor` in `ImplementationTab`."
+    },
+    {
+      "findingId": "P02-R01-A06",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Disable 'Start planning' for a created task whose workflow is unavailable, but keep 'Open the task' enabled",
+      "resolution": "adopted",
+      "targetHeading": "### New Task form (#8)",
+      "summaryOfChange": "Once the task exists, \"Open the task\" always works, while \"Start planning\" is disabled if the workflow is unavailable. A workflow deleted from the catalog now counts as unavailable too."
+    },
+    {
+      "findingId": "P02-R01-A07",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Refuse `keep-human` and `accept-candidate` while a `master` run is live",
+      "resolution": "adopted",
+      "targetHeading": "### Conflict choices during a resolution (#11)",
+      "summaryOfChange": "`resolveConflict` reaps dead runs first. `keep-human` and `accept-candidate` then check for a live `master` run in the same lock section as their change and are refused with `CommandConflictError` (HTTP 409). A second `merge` is refused too."
+    },
+    {
+      "findingId": "P02-R01-A08",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Catch failures of a kicked intake pass and raise an alert",
+      "resolution": "adopted",
+      "targetHeading": "### GitHub intake (#15 to #19)",
+      "summaryOfChange": "The shared runner reports a failed pass as an intake warning in the same change that makes kicks more frequent. A kick that arrives during a failing pass is kept."
+    },
+    {
+      "findingId": "P02-R01-A09",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Look for the task's manifest at the start of `processOne`",
+      "resolution": "adopted",
+      "targetHeading": "### GitHub intake (#15 to #19)",
+      "summaryOfChange": "Right after the issue and author checks, `processOne` looks for the task's manifest in the indexed worktree. If it exists, workflow selection and both checks are skipped and the alert is cleared, which also repairs records that were already requeued."
+    },
+    {
+      "findingId": "P02-R01-A10",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Attribute save errors in three steps, ending at the `agents` map that lacks the ID",
+      "resolution": "adopted",
+      "targetHeading": "### Where a save error is reported (#5)",
+      "summaryOfChange": "A shared helper reports the workflow slot, then an inherited top-level slot, then the `agents` map that lacks the ID. Top-level slots count only if the workflow inherits them, and bracketed pass-list paths are cut before the lookup."
+    },
+    {
+      "findingId": "P02-R01-A11",
+      "sourceId": "P02-R01",
+      "kind": "must_adopt",
+      "title": "Plan documentation, a closing table per finding and subtasks with separate files",
+      "resolution": "adopted",
+      "targetHeading": "### Documentation",
+      "summaryOfChange": "Names each document to update. The plan also has a closing table under \"Outcome per finding\", with the reason for #14, and a subtask table in which wave 1 subtasks share no files."
+    },
+    {
+      "findingId": "P02-R01-F01",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "Keeping the conflict during a merge lets `keep-human` succeed and then be overwritten",
+      "resolution": "adopted",
+      "targetHeading": "### Conflict choices during a resolution (#11)",
+      "summaryOfChange": "`keep-human` checks for a live `master` run in the lock that changes the manifest. The merge checks the conflict's identity in the lock that registers its run and uses the SHA of the human text it read. The UI offers \"Watch live\" for any live `master` run."
+    },
+    {
+      "findingId": "P02-R01-F02",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "More kicks on a promise without a rejection handler can end the server process",
+      "resolution": "adopted",
+      "targetHeading": "### GitHub intake (#15 to #19)",
+      "summaryOfChange": "`kick()` and `drain()` share one runner that handles rejections and checks for a requested rerun in `finally`, so the check also runs after a failure. Each further pass needs a new kick, so there is no tight loop."
+    },
+    {
+      "findingId": "P02-R01-F03",
+      "sourceId": "P02-R01",
+      "kind": "finding",
+      "title": "`loginForAgent` throws when a fallback chain names an undefined agent",
+      "resolution": "adopted",
+      "targetHeading": "### Sandbox login alerts (#1)",
+      "summaryOfChange": "`loginForAgent` returns `undefined` for agents the config does not define, using an own-property check. A test covers custom `agents` with inherited preset fallbacks and a missing login."
+    },
+    {
+      "findingId": "M-R01-B01",
+      "sourceId": "M-R01",
+      "kind": "master_blocking",
+      "title": "`accept-candidate` leaves `expectedTargetSha256` as freshly-read `diskSha` and checks concurrency outside the commit lock",
+      "resolution": "adopted",
+      "targetHeading": "### Conflict choices during a resolution (#11)",
+      "summaryOfChange": "`accept-candidate` passes `conflict.humanSha256` (or `null` for `(deleted)`) as the expected SHA. The live-`master` and conflict identity checks run inside the lock of `commitMasterPlanWithCas` through the optional `expectedConflict`, and S3 now owns `locks.ts`. `runMaster` throws `CommandConflictError` if the conflict is gone or changed. That check runs in the registration lock instead of after the lease, so no lease needs completing and `onStarted` is never called."
+    }
+  ]
+}

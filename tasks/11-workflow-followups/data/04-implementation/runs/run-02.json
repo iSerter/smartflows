@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T07:57:31.451Z",
+  "id": "run-02",
+  "mode": "local",
+  "baseSha": "fd17fd60ddb0aa2d978a8e2ff4b998ba91921e5c",
+  "startTipSha": "1b701f40f98897ebac89bae96f9a24e8a88749e1",
+  "branch": "smartflows/11-workflow-followups",
+  "backend": "local",
+  "imageDigest": null,
+  "graphSha256": "728294c260de17d9c01cd68641c67baae2af2030e3289233976f54dd42bbf59e",
+  "masterSha256": "9512c3051d6fe0d1ea2e6442e93c287c6b2213729c807f846a33bd9eb8639245",
+  "configHash": "948aca0398e3411cddc89f046b491a5b0cb7fda5aec7daf5551f1d6190831dd3",
+  "selection": {},
+  "unsandboxed": true
+}

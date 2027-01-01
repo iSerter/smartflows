@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T08:12:45.502Z",
+  "id": "build-01",
+  "scopeId": "T02",
+  "runId": "run-02",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "63ff79ffed74b670d49fde1a85e76a81bef29172",
+  "baseTreeSha": "5afe3a5d66dba33ce8b2aef43182da1a4d36ef5d",
+  "startTreeSha": "5afe3a5d66dba33ce8b2aef43182da1a4d36ef5d",
+  "treeSha": "5cb7d1feb71c67cfd0066b666d63cba9757a50da",
+  "codeTreeSha": "36fce37ca444ff676602e36a73172d7aa9016c57",
+  "checkpointRef": "refs/smartflows/11-workflow-followups/T02/build-01",
+  "subtaskSpecSha256": "c0aa1603c904ee857cdcc503a73a1434c00775547c7681eb3b01c54374522757",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/cli/implementCommands.test.ts",
+      "src/cli/implementCommands.ts",
+      "src/engine/alerts.test.ts",
+      "src/engine/alerts.ts",
+      "src/engine/configLoader.implementation.test.ts",
+      "src/engine/configLoader.ts",
+      "src/engine/configLoader.workflows.test.ts",
+      "src/engine/pairing.ts",
+      "web/src/features/settings/DoctorTab.tsx",
+      "web/src/features/settings/implementationSettings.test.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented T02 (findings #1, #2, #5, #14). The five listed test files pass (125 tests) and `pnpm typecheck` is clean. The regression tests failed before the fixes (16 failures). Two of the new tests also had mistakes of their own (a review pass without `defaultReviseRounds`, and an assertion that matched the notice text), which I corrected. I did not run `pnpm test:browser` or the full test suite.\n\n- **#1:** sandbox login alerts now match on agent ID, provider and, for OpenCode, model. Fallbacks the config does not define are skipped. The worst severity wins, and alert IDs get a suffix only when an agent has several bindings.\n- **#2:** `buildingConfigs` is now a list of the exported `BuildingConfig` type. Every workflow with a build problem is reported by name in the alerts, `describeSandbox` and Doctor, and a broken default workflow is named once.\n- **#5:** one helper (`savedIssuePath`) maps save errors to a path that exists in the file, adding the workflow's name to the message when the path does not show it.\n- **#14:** `ProposalForCrossReview` moved above the doc comment.\n\nI did not update `docs/dev-guide/`, the README or `SKILL.md`, because they are outside the owned paths.",
+    "testsAdded": [
+      "src/engine/alerts.test.ts",
+      "src/engine/configLoader.implementation.test.ts",
+      "src/engine/configLoader.workflows.test.ts",
+      "src/cli/implementCommands.test.ts",
+      "web/src/features/settings/implementationSettings.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T09:46:05.175Z",
+  "id": "review-01",
+  "scopeId": "T06",
+  "kind": "code",
+  "runId": "run-02",
+  "buildId": "build-01",
+  "passId": "code-review",
+  "rubric": "builtin:code-review",
+  "reviewerAgentId": "claude-opus-medium",
+  "family": "anthropic",
+  "configuredModel": "opus",
+  "reportedModel": "claude-opus-5-6",
+  "authorAgentIds": [
+    "claude-sonnet"
+  ],
+  "sameFamilyWarning": true,
+  "treeSha": "a41dda5864b1cedd2a020d2e9a31d8459a3e1de0",
+  "codeTreeSha": "91756bca8e7e1f0b30c83cd34246579a45ff54a1",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved with one MINOR finding. By reading the code (I did not run any tests), I compared the diff with the T06 spec, the Master Plan, flattenWorkflow, the server's resolveWorkflow and validateAgentReferences, and the callers AgentsTab, SettingsView and WorkflowsTab.\n\n#3: The project check uses the same flattened config as the server. It falls back to raw.fallbacks only when the default workflow has its own agents. Paths point to where the slot is set, and duplicates are merged in a stable order. Both call forms still work, and there is no runtime import cycle.\n#4: Every select and list named in the spec shows and marks unknown agents. Option values stay plain IDs, the last-agent rule is kept, and new explicit lists start with a defined agent.\n#6: Preset lookups use own properties and accept only strings, and the returned preset field is normalized.\n#9: The selection order matches the spec, and removing a workflow resets the pick to null.\n\nThe new tests assert exact lists and target the changed behaviour. No existing test was weakened.",
+  "findings": [
+    {
+      "id": "T06-build-01-code-review-review-01-F01",
+      "category": "robustness",
+      "severity": "MINOR",
+      "title": "Planning tab now throws when `proposals.agents` is a string in the JSON draft",
+      "evidence": "The raw JSON tab accepts any valid JSON, and SettingsView passes the parsed draft to the tabs before server validation. With `\"proposals\": { \"agents\": \"codex\" }`, computePreviewEffective passes the string through, so `proposalAgents` is a string. `listAgentOptions(agentIds, proposalAgents)` then calls `usedIds.filter`, which strings do not have, so rendering PlanningTab throws a TypeError. Before this change the render only called `cur.includes(id)`, which works on a string. The `string[]` annotation hides this because `effPlan` is `any`. It needs a malformed, unsaved draft, so the impact is small.",
+      "suggestedFix": "Normalize the value: `const proposalAgents: string[] = Array.isArray(effPlan.proposals?.agents) ? effPlan.proposals.agents : []`. Optionally add a render case to unknownAgents.test.ts.",
+      "anchor": {
+        "kind": "code_location",
+        "file": "web/src/features/settings/PlanningTab.tsx",
+        "startLine": 86,
+        "endLine": 86
+      }
+    }
+  ],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "Outside this subtask's files and not introduced here: SettingsView.tsx:136 and :231-233 render `defaultWorkflowName(rawDraft)` as the text of an option. If `defaultWorkflow` is an object in the JSON draft, React rejects it as a child, so the page can still fail although the preview functions now handle that value. This could be a follow-up.",
+    "The last-agent rule and deselecting an unknown agent are implemented, but the static-markup tests cannot exercise clicks. The browser part of row 4, which belongs to T08, is the natural place to cover them."
+  ],
+  "unsandboxed": true
+}

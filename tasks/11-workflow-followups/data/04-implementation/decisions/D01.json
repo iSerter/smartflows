@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-31T10:20:25.254Z",
+  "id": "D01",
+  "by": "human:iserter",
+  "kind": "ack-baseline",
+  "codeTreeSha": "7b6a9aaac4b7af3029347aad86dbe30ce3650c38",
+  "checkPath": "baseline/check-01.json"
+}

@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T09:54:03.682Z",
+  "id": "build-01",
+  "scopeId": "T07",
+  "runId": "run-02",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "1893a38897b4412fd60bc21ea91b35b47268e586",
+  "baseTreeSha": "eeccc5dfefe66bbd2435cc846f0ac1aacbdbce14",
+  "startTreeSha": "eeccc5dfefe66bbd2435cc846f0ac1aacbdbce14",
+  "treeSha": "54e0bfb041fc756b2665a370b2d46790e637337a",
+  "codeTreeSha": "1bcd0afa8c56f23dd467b9417b52cb7a5943e037",
+  "checkpointRef": "refs/smartflows/11-workflow-followups/T07/build-01",
+  "subtaskSpecSha256": "4556839922f719634e30a50124b52cd04292ea51cca81ff139f1d9c07cff21cf",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "web/src/features/home/NewTaskSheet.tsx",
+      "web/src/model/workflowModel.test.ts",
+      "web/src/model/workflowModel.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Implemented T07 in the New Task form.\n\n**Difference hint (#7):** The hint now follows only the server's `differsFromProject` flag, through `showsDiffersFromProjectHint`. I removed `workflowSummariesEqual`, the browser's `namedDefaultDiffersFromProject` and `stringArrayEqual`, with no fallback comparison.\n\n**Availability (#8):**\n- A new pure function, `workflowAvailability`, decides whether the selection is available and gives the reason. A named workflow that has left the catalog is unavailable; \"Project default\" stays available while the catalog is empty or loading.\n- Submit is refused only when the task does not exist yet or planning is requested, so \"Open the task\" works once the task exists.\n- \"Start planning\" and \"Create & start planning\" are disabled while the workflow is unavailable, also for a created task. The run preview stays off then.\n- The summary block now shows the reason for a vanished workflow, and the select keeps showing the picked name as a disabled option.\n\n**Checks:** `pnpm typecheck` passed, and `workflowModel.test.ts` and `guards.test.ts` passed (13 tests). I did not run `pnpm test:browser` or the full suite; the browser test for #8 belongs to T08.",
+    "testsAdded": [
+      "web/src/model/workflowModel.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

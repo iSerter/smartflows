@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T08:50:53.490Z",
+  "id": "review-01",
+  "scopeId": "T04",
+  "kind": "code",
+  "runId": "run-02",
+  "buildId": "build-01",
+  "passId": "code-review",
+  "rubric": "builtin:code-review",
+  "reviewerAgentId": "claude-opus-medium",
+  "family": "anthropic",
+  "configuredModel": "opus",
+  "reportedModel": "claude-opus-5-6",
+  "authorAgentIds": [
+    "claude-sonnet"
+  ],
+  "sameFamilyWarning": true,
+  "treeSha": "f5fb72fb765c66f5987f45c2faa22acb569acd76",
+  "codeTreeSha": "f872b97c22f941737b8a80db8886195808b78bae",
+  "roundSize": 1,
+  "reviewerVerdict": true,
+  "approved": true,
+  "summary": "Approved with no findings. The diff delivers #12 and #13 as the subtask spec describes.\n\nI read both source files, the engine's getTaskStatus and setTaskWorkflow, the server's set-workflow route and the recorded check results. I ran no tests myself.\n\n- **Fallback:** the local write path is used only for a missing token, a server that was offline before the request, or ECONNREFUSED.\n- **Unknown outcome:** other lost connections, and 2xx answers without a readable state, throw ServerOutcomeUnknownError. HTTP errors, 409 refusals and `ok: false` keep their earlier handling.\n- **CLI handling:** the error is caught inside the stale-token handler, so that branch cannot intercept it. The CLI then reads the task through getTaskStatus, which resolves worktree tasks and returns a null choice for a task that follows the project. It sends no second write, and the message matches the spec exactly without exposing the token.\n- **Scope:** delegateActionToServer and delegateWorkflowPreviewToServer are unchanged, and only owned files were edited.\n- **Tests:** they cover every scenario the spec lists, with assertions on write counts and the manifest. No test was removed or weakened.",
+  "findings": [],
+  "unresolvedAnchorFindingIds": [],
+  "nonBlockingNotes": [
+    "The lost-connection tests only use a named target. A `--follow-project` case would also cover the `null` target. From reading the code it works, because `resolveTaskConfigInternal` maps a missing `manifest.workflow` to `null`.",
+    "In `delegateSetWorkflowToServer`, the `!res.json` and `!res.json.state` parts of the last error check now matter only for type narrowing and for an `ok: false` body without a state. The two checks could be merged for readability."
+  ],
+  "unsandboxed": true
+}

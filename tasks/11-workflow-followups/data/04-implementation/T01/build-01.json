@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T08:01:55.378Z",
+  "id": "build-01",
+  "scopeId": "T01",
+  "runId": "run-02",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "1b701f40f98897ebac89bae96f9a24e8a88749e1",
+  "baseTreeSha": "19c74b4cea446856d5adffb90cdf832bcddbfd75",
+  "startTreeSha": "19c74b4cea446856d5adffb90cdf832bcddbfd75",
+  "treeSha": "5afe3a5d66dba33ce8b2aef43182da1a4d36ef5d",
+  "codeTreeSha": "765ee710425a3e6ad514ef20cfd78c23dcb0d20e",
+  "checkpointRef": "refs/smartflows/11-workflow-followups/T01/build-01",
+  "subtaskSpecSha256": "30aac0e73e4a5ab382530ebc9516c5a6c5ecb7a4f8c87f345084ee244bcad5c3",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "src/cli/bin.ts",
+      "src/cli/workflowCommands.ts",
+      "src/schemas/wireTypes.ts",
+      "src/schemas/workflowCatalog.ts",
+      "src/schemas/workflowLayers.test.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "The server and CLI now share one full-config comparison, so the catalog can tell when naming the project's default differs from following the project.\n\n- `stableStringify` (still private) and `namedDefaultDiffersFromProject` (now exported) moved from `src/cli/workflowCommands.ts` to `src/schemas/workflowCatalog.ts`, with the doc comment. No re-export was left behind.\n- `describeWorkflows` sets `differsFromProject: true` only on the available named entry (workflow or preset) that is the project default and whose config differs. Otherwise the key is omitted, and the `project-default` entry never gets it.\n- Added the optional field and its comment to `WorkflowCatalogEntryWire`.\n- `bin.ts` and `workflowCommands.ts` import from the new location, and two imports that became unused were removed. The only CLI output change is the new optional field in `smartflows workflows --json`.\n\n`pnpm typecheck` passes, and the four required test files pass (46 tests). I did not run the full suite or the browser tests. `docs/`, the README and the shipped skill are outside the owned paths, so I did not update them.",
+    "testsAdded": [
+      "src/schemas/workflowLayers.test.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}

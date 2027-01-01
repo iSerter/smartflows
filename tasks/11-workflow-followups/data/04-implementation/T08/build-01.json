@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "createdAt": "2027-01-01T10:21:13.835Z",
+  "id": "build-01",
+  "scopeId": "T08",
+  "runId": "run-02",
+  "cause": "initial",
+  "status": "completed",
+  "requestedAgentId": "claude-sonnet",
+  "agentId": "claude-sonnet",
+  "family": "anthropic",
+  "configuredModel": "sonnet",
+  "reportedModel": "claude-sonnet-5-6",
+  "baseCommitSha": "7e266985a7382817e4a41e1f6e9297ae045a8a0c",
+  "baseTreeSha": "e9d9ab689f69d19c9a9c57645231fe7fa02d3d56",
+  "startTreeSha": "e9d9ab689f69d19c9a9c57645231fe7fa02d3d56",
+  "treeSha": "1239033d9ab93d471b260e3a72d5f0761758a881",
+  "codeTreeSha": "cf984263cd33f3c8f02abb9df13f9a4bca8d2e9f",
+  "checkpointRef": "refs/smartflows/11-workflow-followups/T08/build-01",
+  "subtaskSpecSha256": "9a20bbdad15af2729acaebb5844a50a7ef58fb3048257bd38a1de0cffd24b177",
+  "audit": {
+    "ok": true,
+    "forbidden": [],
+    "protected": [],
+    "unacknowledgedProtected": [],
+    "owned": [
+      "CHANGELOG.md",
+      "docs/dev-guide/architecture.md",
+      "docs/dev-guide/github-automation.md",
+      "docs/dev-guide/quickstart.md",
+      "web/e2e/workflows.e2e.ts"
+    ],
+    "hot": [],
+    "outOfScope": [],
+    "reason": null,
+    "repairMessage": null
+  },
+  "report": {
+    "summary": "Added the three browser tests (4 test cases) for #8 (unavailable and deleted workflow) and #4 (unknown agent) to web/e2e/workflows.e2e.ts. Updated architecture.md, github-automation.md and quickstart.md, and added an \"Unreleased\" section to CHANGELOG.md.\n\nFinal gate: `pnpm typecheck` passed, `pnpm test --maxWorkers=4 --minWorkers=1` passed (2032 tests), and `pnpm test:browser` passed (55 tests). No `workflowSummariesEqual` is left, `buildingConfigs` callers use the new shape, and `resolveConflict` passes no `diskSha` as `expectedTargetSha256`. Smoke scripts were not run.\n\nDeviations: none in earlier subtasks' code. README.md and sandboxing.md are unchanged, because neither describes the changed behavior or the Doctor alerts. quickstart.md also got one sentence on the lost connection during `smartflows workflow` (#12), which the spec did not list. SKILL.md was not edited (listed as manual work).\n\nOutcome per finding (S = subtask):\n| # | Outcome | Fix in one line | S |\n|---|---|---|---|\n| 1 | Fix | Match sandbox logins by agent ID, provider and (OpenCode) model | S2 |\n| 2 | Fix | Report every workflow with a build problem by name | S2 |\n| 3 | Fix | Check agent removal against the configs the server validates | S6 |\n| 4 | Fix | Show unknown agents as `(not defined)` in all three editors | S6 |\n| 5 | Fix | Report the place in the file where the broken setting is | S2 |\n| 6 | Fix | Look up the base preset as an own property | S6 |\n| 7 | Fix | The server sends `differsFromProject`; the browser stops guessing | S1, S7 |\n| 8 | Fix | \"Open the task\" no longer needs an available workflow | S7 |\n| 9 | Fix | Never select a workflow that does not exist | S6 |\n| 10 | Fix | Use one shared gate for `readyToMerge` | S3 |\n| 11 | Fix | Keep the conflict until the commit, and tie every choice to the conflict the user saw | S3 |\n| 12 | Fix | Tell \"never sent\" from \"outcome unknown\", then check the task | S4 |\n| 13 | Fix | Add the missing CLI tests | S4 |\n| 14 | Closed without a test | Move the comment. It has no runtime behavior to test | S2 |\n| 15 | Fix | Look for the existing task before selecting a workflow | S5 |\n| 16 | Fix | Requeue when `createTask` reports a workflow error | S5 |\n| 17 | Fix | Clear the workflow alert on every close path | S5 |\n| 18 | Fix | `kick()` and `drain()` share one runner that never loses a kick | S5 |\n| 19 | Fix | Kick on every reconcile | S5 |\n| 20 | Fix | Fall back to the run's own config when the file cannot be loaded | S3 |\n\n#14 is closed without a test because it only moves a comment.\n\nFollow-up (Explicit Non-Goals): `delegateActionToServer` treats a lost connection as \"offline\" and might start a planning run twice. Runs have no change token, so this needs its own design.",
+    "testsAdded": [
+      "web/e2e/workflows.e2e.ts"
+    ],
+    "findingsLedgerEntries": []
+  },
+  "unsandboxed": true
+}
