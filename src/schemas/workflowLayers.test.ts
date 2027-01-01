@@ -519,6 +519,58 @@ describe('describeWorkflows catalog', () => {
   })
 })
 
+describe('describeWorkflows differsFromProject', () => {
+  const synthesisOverride = { planning: { synthesis: { agent: 'agy-gemini', decomposerAgent: 'claude-opus' } } }
+  const defaults = [
+    {
+      label: 'named workflow',
+      raw: {
+        version: 1 as const,
+        defaultWorkflow: 'mine',
+        workflows: { mine: { extends: 'plan-standard' as const } }
+      },
+      name: 'mine'
+    },
+    {
+      label: 'built-in preset',
+      raw: { version: 1 as const, preset: 'plan-deep' as const },
+      name: 'plan-deep'
+    }
+  ]
+
+  it.each(defaults)('flags only the default $label entry when its full config differs', ({ raw, name }) => {
+    const catalog = describeWorkflows({ ...raw, ...synthesisOverride })
+    const follow = catalog.find((e) => e.choice === null)!
+    const named = catalog.find((e) => e.choice === name)!
+
+    // The difference is invisible in the summaries
+    expect(named.summary).toEqual(follow.summary)
+    expect(named.differsFromProject).toBe(true)
+    expect(catalog.filter((e) => 'differsFromProject' in e)).toEqual([named])
+  })
+
+  it.each(defaults)('omits the key when the default $label equals following the project', ({ raw }) => {
+    for (const entry of describeWorkflows(raw)) {
+      expect('differsFromProject' in entry).toBe(false)
+    }
+  })
+
+  it('neither throws nor flags when the default workflow is broken', () => {
+    const catalog = describeWorkflows({
+      version: 1,
+      defaultWorkflow: 'broken',
+      ...synthesisOverride,
+      workflows: {
+        broken: { extends: 'plan-standard', planning: { proposals: { agents: ['ghost'] } } }
+      }
+    })
+    expect(catalog.find((e) => e.choice === 'broken')!.available).toBe(false)
+    for (const entry of catalog) {
+      expect('differsFromProject' in entry).toBe(false)
+    }
+  })
+})
+
 describe('flattenWorkflow finalChecks', () => {
   const raw = {
     version: 1 as const,

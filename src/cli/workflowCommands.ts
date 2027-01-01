@@ -2,7 +2,6 @@ import type { Command } from 'commander'
 import { loadProjectConfig } from '../engine/configLoader'
 import { WorkflowChangeRefusedError } from '../engine/workflowChange'
 import type { RawSmartFlowsConfig } from '../schemas/config'
-import { resolveWorkflow } from '../schemas/presets'
 import type {
   TaskWorkflowWire,
   WorkflowCatalogEntryWire,
@@ -10,50 +9,13 @@ import type {
   WorkflowIssueWire,
   WorkflowPassRefWire
 } from '../schemas/wireTypes'
-import { describeWorkflows } from '../schemas/workflowCatalog'
-import { defaultWorkflowName, type WorkflowChoice } from '../schemas/workflowLayers'
+import { describeWorkflows, namedDefaultDiffersFromProject } from '../schemas/workflowCatalog'
+import type { WorkflowChoice } from '../schemas/workflowLayers'
 import type { CliContext } from './implementCommands'
 import {
   delegateSetWorkflowToServer,
   delegateWorkflowPreviewToServer
 } from './serverClient'
-
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value)
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => stableStringify(item)).join(',')}]`
-  }
-  const obj = value as Record<string, unknown>
-  const keys = Object.keys(obj).sort()
-  const parts: string[] = []
-  for (const key of keys) {
-    const v = obj[key]
-    if (v === undefined) continue
-    parts.push(`${JSON.stringify(key)}:${stableStringify(v)}`)
-  }
-  return `{${parts.join(',')}}`
-}
-
-/**
- * True when explicitly naming `workflowName` (which happens to be the project's default)
- * yields a different effective config than following the project (because the project has
- * top-level process overrides that named workflows ignore).
- */
-export function namedDefaultDiffersFromProject(
-  raw: RawSmartFlowsConfig,
-  workflowName: string
-): boolean {
-  if (workflowName !== defaultWorkflowName(raw)) return false
-  try {
-    const named = resolveWorkflow(raw, workflowName).config
-    const following = resolveWorkflow(raw, null).config
-    return stableStringify(named) !== stableStringify(following)
-  } catch {
-    return false
-  }
-}
 
 export function formatNamedDefaultHint(workflowName: string): string {
   return `Note: Naming '${workflowName}' ignores top-level project process overrides and differs from following the project.`

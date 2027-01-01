@@ -38,9 +38,9 @@ import { waitForTask } from './waitForTask'
 import {
   formatNamedDefaultHint,
   formatTaskWorkflowStatus,
-  namedDefaultDiffersFromProject,
   registerWorkflowCommands
 } from './workflowCommands'
+import { namedDefaultDiffersFromProject } from '../schemas/workflowCatalog'
 
 function parseAgentList(raw?: string): string[] | undefined {
   if (!raw) return undefined
