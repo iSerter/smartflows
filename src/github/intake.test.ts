@@ -9,7 +9,7 @@ import {
   type CliRunRequest
 } from '@iserter/cli-agents'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { saveProjectConfig } from '../engine/configLoader'
+import { loadProjectConfig, saveProjectConfig } from '../engine/configLoader'
 import { readIndex, type GitAsyncRunner } from '../engine/taskWorktrees'
 import { computeRepoId } from '../engine/utils'
 import { SmartFlowsEngine } from '../engine/workflows'
@@ -1266,5 +1266,371 @@ describe('IntakeWorker workflow selection and queue resilience', () => {
       'security'
     ])
     expect(status.state.masterPlanState.allPassesVerifiedOnLatestAgentRevision).toBe(true)
+  })
+})
+
+describe('IntakeWorker existing tasks, close paths and runner', () => {
+  vi.setConfig({ testTimeout: 120_000 })
+
+  let tmpDir: string
+  let homeDir: string
+  let primary: string
+  let parentRepoId: string
+  let fake: FakeGhTransport
+  let engine: SmartFlowsEngine
+  let store: GithubStateStore
+  let alerts: Map<string, DoctorAlert>
+  let calls: Array<{ prompt: string }>
+  const coords = { owner: 'acme', name: 'app', fullName: 'acme/app' }
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-intake-run-'))
+    homeDir = path.join(tmpDir, 'home')
+    primary = createPrimaryRepoWithBareRemote(path.join(tmpDir, 'repos')).primary
+    parentRepoId = computeRepoId(primary)
+    fake = new FakeGhTransport({ login: 'alice', defaultBranch: 'main' })
+    const patterns = makePatternRegistry()
+    calls = patterns.calls
+    engine = new SmartFlowsEngine({ repoRoot: primary, homeDir, registry: patterns.registry })
+    store = new GithubStateStore({ homeDir, parentRepoId, repo: 'acme/app' })
+    alerts = new Map()
+  })
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  const config = (overrides: Record<string, unknown> = {}) =>
+    resolveEffectiveConfig({
+      version: 1,
+      github: {
+        enabled: true,
+        allowedActors: ['alice'],
+        maxIntakesPerHour: 20,
+        maxConcurrentIssueTasks: 10,
+        ...overrides
+      }
+    }).github
+
+  const makeWorker = (overrides: Partial<ConstructorParameters<typeof IntakeWorker>[0]> = {}) =>
+    new IntakeWorker({
+      projectId: parentRepoId,
+      parentEngine: engine,
+      primaryRepoRoot: primary,
+      parentRepoId,
+      homeDir,
+      coords,
+      transport: fake,
+      store,
+      getConfig: () => config(),
+      onAlert: (a) => alerts.set(a.id, a),
+      onClearAlert: (id) => alerts.delete(id),
+      countInFlightIssueTasks: async () => 0,
+      ...overrides
+    })
+
+  async function queue(issueNumber: number) {
+    await store.update((s) => {
+      s.issues[String(issueNumber)] = {
+        triggerId: `label:${issueNumber}`,
+        actor: 'alice',
+        stage: 'queued',
+        queuedAt: `2026-12-21T12:${String(issueNumber).padStart(2, '0')}:00.000Z`
+      }
+    })
+  }
+
+  async function queueNew(issueNumber: number) {
+    fake.addIssue('acme/app', { number: issueNumber, title: `Issue ${issueNumber}`, author: 'alice' })
+    await queue(issueNumber)
+  }
+
+  const writeConfig = (raw: unknown) =>
+    fs.writeFileSync(path.join(primary, 'smartflows.json'), JSON.stringify(raw), 'utf-8')
+  const withWorkflow = { version: 1, workflows: { temp: { extends: 'plan-standard' } } }
+  const workflowAlert = (n: number) => `github-workflow-${parentRepoId}-${n}`
+  const errorAlert = () => `github-intake-error-${parentRepoId}`
+  const record = (n: number) => store.read().issues[String(n)]!
+  const staleAlert = (n: number) =>
+    alerts.set(workflowAlert(n), {
+      id: workflowAlert(n), severity: 'warning', source: 'automation', title: 't', detail: 'd'
+    })
+
+  /** Leaves issue 1 with a created task but no `task-created` stage. */
+  async function crashAfterCreateTask() {
+    writeConfig(withWorkflow)
+    await queueNew(1)
+    const create = engine.createTask.bind(engine)
+    const spy = vi.spyOn(engine, 'createTask').mockImplementationOnce(async (params) => {
+      await create(params)
+      throw new Error('crash after createTask')
+    })
+    const worker = makeWorker({ getConfig: () => config({ workflow: 'temp' }) })
+    await expect(worker.drain()).rejects.toThrow('crash after createTask')
+    spy.mockRestore()
+    expect(record(1).stage).toBe('worktree-ready')
+  }
+
+  it('does not requeue an existing task whose workflow was removed (#15)', async () => {
+    await crashAfterCreateTask()
+    writeConfig({ version: 1 })
+    const worker = makeWorker()
+    await worker.drain()
+    await worker.waitForIdle()
+    expect(record(1).stage).toBe('running')
+    expect(alerts.has(workflowAlert(1))).toBe(false)
+  })
+
+  it('repairs a record that was already requeued with its slug (#15)', async () => {
+    await crashAfterCreateTask()
+    writeConfig({ version: 1 })
+    await store.update((s) => {
+      const rec = s.issues['1']!
+      rec.stage = 'queued'
+      delete rec.workflow
+    })
+    staleAlert(1)
+    const create = vi.spyOn(engine, 'createTask')
+    const worker = makeWorker({ getConfig: () => config({ workflow: 'temp' }) })
+    await worker.drain()
+    await worker.waitForIdle()
+    expect(record(1).stage).toBe('running')
+    expect(alerts.has(workflowAlert(1))).toBe(false)
+    expect(create).not.toHaveBeenCalled()
+    expect(fake.getComments('acme/app', 1)).toHaveLength(1)
+  })
+
+  it('starts no second planning batch for a task with proposals (#15)', async () => {
+    await queueNew(1)
+    const first = makeWorker()
+    await first.drain()
+    await first.waitForIdle()
+    const proposals = () => calls.filter((c) => c.prompt.includes('authoring Plan Proposal')).length
+    const before = proposals()
+    expect(before).toBeGreaterThan(0)
+    await store.update((s) => void (s.issues['1']!.stage = 'queued'))
+    const plan = vi.spyOn(engine, 'runPlanBatch')
+    const second = makeWorker()
+    await second.drain()
+    await second.waitForIdle()
+    expect(record(1).stage).toBe('running')
+    expect(plan).not.toHaveBeenCalled()
+    expect(proposals()).toBe(before)
+  })
+
+  it('requeues with an alert when the workflow is removed while the worktree is created (#16)', async () => {
+    writeConfig(withWorkflow)
+    await queueNew(1)
+    await queueNew(2)
+    const gitExec: GitAsyncRunner = (args, opts) => {
+      if (args[0] === 'worktree' && args[1] === 'add') writeConfig({ version: 1 })
+      return new Promise((resolve, reject) => {
+        execFile('git', args, { cwd: opts.cwd, encoding: 'utf-8' }, (err, stdout, stderr) =>
+          err ? reject(new Error(stderr || err.message)) : resolve({ stdout, stderr })
+        )
+      })
+    }
+    // Only issue 1 carries the workflow that disappears.
+    fake.addLabelEvent('acme/app', { id: 1, issueNumber: 1, label: 'wf', actor: 'alice' })
+    const worker = makeWorker({
+      gitExec,
+      getConfig: () => config({ workflowLabels: { wf: 'temp' } })
+    })
+    await worker.drain()
+    await worker.waitForIdle()
+    expect(record(1)).toMatchObject({ stage: 'queued', slug: 'gh-1-issue-1' })
+    expect(record(1).workflow).toBeUndefined()
+    expect(alerts.get(workflowAlert(1))).toMatchObject({
+      title: "GitHub issue #1 cannot use workflow 'temp'",
+      detail: expect.stringContaining('Valid workflows:')
+    })
+    expect(record(2).stage).toBe('running')
+  })
+
+  it.each([
+    ['the issue is gone', async () => {}],
+    [
+      'the issue is a pull request',
+      async () => void fake.addIssue('acme/app', { number: 1, title: 'PR', isPullRequest: true })
+    ],
+    [
+      'the author is rejected',
+      async () => void fake.addIssue('acme/app', { number: 1, title: 'x', author: 'mallory' })
+    ]
+  ])('clears the workflow alert when %s (#17)', async (_name, prepare) => {
+    await prepare()
+    await queue(1)
+    staleAlert(1)
+    await makeWorker({ getConfig: () => config({ requireAllowlistedAuthor: true }) }).drain()
+    expect(record(1).stage).toBe('closed')
+    expect(alerts.has(workflowAlert(1))).toBe(false)
+  })
+
+  it.each([404, 410, 'lost'] as const)('clears the workflow alert on claim result %s (#17)', async (result) => {
+    await queueNew(1)
+    if (result === 'lost') {
+      fake.addComment('acme/app', {
+        id: 10,
+        issueNumber: 1,
+        actor: 'alice',
+        body: claimMarker({ issue: 1, instanceId: 'other', triggerId: 'label:1' })
+      })
+    }
+    // The alert is raised during the pass, after the workflow check cleared older ones.
+    const transport = {
+      authStatus: () => fake.authStatus(),
+      api: async (req: Parameters<FakeGhTransport['api']>[0], signal?: AbortSignal) => {
+        if (req.method === 'POST' && req.path.endsWith('/comments')) {
+          staleAlert(1)
+          if (result !== 'lost') return { status: result, headers: {}, json: {} }
+        }
+        return fake.api(req, signal)
+      }
+    }
+    await makeWorker({ transport }).drain()
+    expect(record(1).stage).toBe('closed')
+    expect(record(1).githubPostingDisabled).toBe(result === 'lost' ? undefined : true)
+    expect(alerts.has(workflowAlert(1))).toBe(false)
+  })
+
+  /** A transport whose issue requests wait until `release` is called. */
+  function gatedTransport() {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    let active = 0
+    const seen = { max: 0, requests: 0 }
+    return {
+      release,
+      seen,
+      authStatus: () => fake.authStatus(),
+      api: async (req: Parameters<FakeGhTransport['api']>[0], signal?: AbortSignal) => {
+        seen.requests++
+        seen.max = Math.max(seen.max, ++active)
+        try {
+          await gate
+          return await fake.api(req, signal)
+        } finally {
+          active--
+        }
+      }
+    }
+  }
+
+  /** Counts passes: each pass reads the store once at its start, and an empty queue reads no more. */
+  const countReads = () => vi.spyOn(store, 'read')
+
+  it('runs again for a kick that arrives during drain() (#18)', async () => {
+    await queueNew(1)
+    const transport = gatedTransport()
+    const worker = makeWorker({ transport })
+    const running = worker.drain()
+    await vi.waitFor(() => expect(transport.seen.requests).toBe(1))
+    await queueNew(2)
+    worker.kick()
+    transport.release()
+    await running
+    await worker.waitForIdle()
+    expect(record(2).stage).toBe('running')
+  })
+
+  it('keeps a kick that arrives during a failing pass (#18)', async () => {
+    await queueNew(1)
+    const transport = gatedTransport()
+    const worker = makeWorker({ transport })
+    fake.failNext(500)
+    const running = worker.drain()
+    await vi.waitFor(() => expect(transport.seen.requests).toBe(1))
+    worker.kick()
+    transport.release()
+    await expect(running).rejects.toThrow('HTTP 500')
+    await worker.waitForIdle()
+    expect(record(1).stage).toBe('running')
+    expect(alerts.has(errorAlert())).toBe(false)
+  })
+
+  it('raises a warning for a failed kicked pass and clears it after a good one (#18)', async () => {
+    await queueNew(1)
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      const worker = makeWorker()
+      fake.failNext(500)
+      worker.kick()
+      await worker.waitForIdle()
+      await new Promise((r) => setImmediate(r))
+      expect(alerts.get(errorAlert())).toMatchObject({
+        severity: 'warning',
+        source: 'automation',
+        detail: expect.stringContaining('HTTP 500')
+      })
+      worker.kick()
+      await worker.waitForIdle()
+      expect(alerts.has(errorAlert())).toBe(false)
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
+  it('keeps the original error when reporting it fails (#18)', async () => {
+    await queueNew(1)
+    const worker = makeWorker({
+      onAlert: () => {
+        throw new Error('alert sink broke')
+      }
+    })
+    fake.failNext(500)
+    await expect(worker.drain()).rejects.toThrow('HTTP 500')
+    await worker.drain()
+    await worker.waitForIdle()
+    expect(record(1).stage).toBe('running')
+  })
+
+  it('only warns when smartflows.json is broken during a kick (#18)', async () => {
+    await queueNew(1)
+    fs.writeFileSync(path.join(primary, 'smartflows.json'), '{', 'utf-8')
+    const worker = makeWorker({
+      getConfig: () => loadProjectConfig(primary).effective.github
+    })
+    worker.kick()
+    await worker.waitForIdle()
+    expect([...alerts.values()].map((a) => a.severity)).toEqual(['warning'])
+  })
+
+  it('never overlaps passes after an aborted drain(signal) with a kick and a waiting drain() (#18)', async () => {
+    await queueNew(1)
+    const transport = gatedTransport()
+    const worker = makeWorker({ transport })
+    const ac = new AbortController()
+    const first = worker.drain(ac.signal).catch((err: unknown) => err)
+    await vi.waitFor(() => expect(transport.seen.requests).toBe(1))
+    const second = worker.drain()
+    worker.kick()
+    ac.abort()
+    transport.release()
+    expect(await first).toBeInstanceOf(Error)
+    await second
+    await worker.waitForIdle()
+    expect(transport.seen.max).toBe(1)
+    expect(record(1).stage).toBe('running')
+    expect(alerts.has(errorAlert())).toBe(false)
+  })
+
+  it('does nothing more after stop() with a pending rerun (#18)', async () => {
+    await queueNew(1)
+    const transport = gatedTransport()
+    const worker = makeWorker({ transport })
+    worker.kick()
+    await vi.waitFor(() => expect(transport.seen.requests).toBe(1))
+    worker.kick()
+    const stopping = worker.stop()
+    const reads = countReads()
+    transport.release()
+    await stopping
+    await worker.waitForIdle()
+    // The aborted pass ends without reading the queue again.
+    expect(reads).not.toHaveBeenCalled()
+    expect(transport.seen.requests).toBe(1)
+    expect(alerts.has(errorAlert())).toBe(false)
   })
 })

@@ -1000,6 +1000,9 @@ export class GateSyncer {
       if (postingDisabled) c.githubPostingDisabled = true
     })
 
+    if (nextStage === 'closed') {
+      this.opts.onClearAlert?.(`github-workflow-${this.opts.projectId}-${issueNumber}`)
+    }
     this.opts.onClearAlert?.(`github-push-blocked-${this.opts.projectId}-${slug}`)
     this.opts.onClearAlert?.(`github-diverged-${this.opts.projectId}-${slug}`)
     this.opts.onClearAlert?.(`github-sync-error-${this.opts.projectId}-${slug}`)
